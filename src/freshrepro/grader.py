@@ -44,7 +44,8 @@ WEAK_EXCEPTIONS = frozenset(
 DEFAULT_TEST_CMD = "pytest -q {test_files}"
 PLUGIN_MODULE = "freshrepro_outcomes"
 _PLUGIN_SOURCE = Path(__file__).with_name("pytest_plugin.py")
-_ASSERTING_CALLS = {"raises", "warns", "deprecated_call", "fail"}
+ASSERTING_CALLS = frozenset({"raises", "warns", "deprecated_call", "fail"})
+"""这些调用算断言；另外名字以 assert 开头的调用（self.assertEqual、mock.assert_called）也算。"""
 _CLEAR_PYCACHE = (
     "import pathlib, shutil, sys\n"
     "for p in pathlib.Path(sys.argv[1]).rglob('__pycache__'):\n"
@@ -158,14 +159,15 @@ def _modified(node_id: str, before: str | None, after: str | None) -> bool:
     return _segment(before, old) != _segment(after, new)
 
 
-def _asserts(fn: ast.AST) -> bool:
+def has_assertions(fn: ast.AST) -> bool:
+    """函数里有没有断言：assert 语句，或者 ASSERTING_CALLS / assert* 调用。"""
     for node in ast.walk(fn):
         if isinstance(node, ast.Assert):
             return True
         if isinstance(node, ast.Call):
             func = node.func
             name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-            if name in _ASSERTING_CALLS or name.startswith("assert"):
+            if name in ASSERTING_CALLS or name.startswith("assert"):
                 return True
     return False
 
@@ -176,7 +178,7 @@ def assertion_free(sources: dict[str, str | None], node_ids: list[str]) -> list[
     for node_id in node_ids:
         path = node_id.split("::", 1)[0]
         fn = _definitions(sources.get(path)).get(_qualname(node_id))
-        if fn is not None and not _asserts(fn):
+        if fn is not None and not has_assertions(fn):
             out.append(node_id)
     return out
 
@@ -436,4 +438,4 @@ async def _mutation(
     return out
 
 
-__all__ = ["Grade", "assertion_free", "classify", "grade"]
+__all__ = ["Grade", "assertion_free", "classify", "grade", "has_assertions"]

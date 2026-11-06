@@ -18,8 +18,7 @@
 ## 常用命令
 - uv run pytest
 - uv run ruff check . && uv run ruff format --check .
-- uv run python scripts/check_toy_tasks.py
-- uv run fresh-repro selfcheck（2.4 做完后才有，下同）
-- uv run fresh-repro run --config configs/<name>.yaml
+- uv run fresh-repro selfcheck
+- uv run fresh-repro run --config configs/<name>.yaml（还没有，下同）
 - uv run fresh-repro report results/<run_id>
 - uv run ipandora eval inspect <Inspect 日志目录>

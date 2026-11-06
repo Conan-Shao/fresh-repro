@@ -99,3 +99,17 @@ def changed_lines(text: str) -> dict[str, set[int]]:
             if lines:
                 out[path] = lines
     return out
+
+
+def new_file_patch(path: str, text: str) -> str:
+    """新建一个文件的补丁，git apply 能直接打。"""
+    lines = text.splitlines(keepends=True)
+    if not lines:
+        raise ValueError("a new file needs at least one line")
+    if not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    header = (
+        f"diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n"
+        f"@@ -0,0 +1,{len(lines)} @@\n"
+    )
+    return header + "".join("+" + line for line in lines)

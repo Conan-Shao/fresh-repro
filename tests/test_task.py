@@ -14,6 +14,7 @@ from freshrepro.task import (
     Task,
     TaskDir,
     TaskFormatError,
+    difficulty_of,
     load_task,
     load_tasks,
     parse_task,
@@ -479,3 +480,19 @@ def test_pytest_args(cmd, args):
 def test_pytest_args_uses_the_same_rule_as_the_model():
     with pytest.raises(ValueError, match="must run pytest"):
         pytest_args("tox {test_files}", ["tests/a.py::t"])
+
+
+@pytest.mark.parametrize(
+    "files, lines, expected",
+    [
+        (1, 1, "easy"),
+        (1, 10, "easy"),
+        (1, 11, "medium"),
+        (2, 2, "medium"),
+        (2, 50, "medium"),
+        (2, 51, "hard"),
+        (3, 3, "hard"),
+    ],
+)
+def test_difficulty_follows_plan_4_3(files, lines, expected):
+    assert difficulty_of(files, lines) == expected
