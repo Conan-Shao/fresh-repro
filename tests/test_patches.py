@@ -1,0 +1,71 @@
+"""freshrepro.patches：把补丁按文件拆开，找出改到的行。"""
+
+from freshrepro.patches import changed_lines, patch_stats, patched_paths, split_patch
+
+
+def test_split_patch_keeps_each_file_verbatim(make_repo):
+    repo = make_repo(
+        {"src/calc/ops.py": "x = 1\n", "tests/test_ops.py": "def test_a():\n    pass\n"}
+    )
+    patch = repo.patch(
+        {
+            "src/calc/ops.py": "x = 2\n",
+            "tests/test_ops.py": "def test_a():\n    assert True\n",
+            "tests/test_new.py": "def test_b():\n    assert 1\n",
+        }
+    )
+    parts = split_patch(patch)
+    assert [p.paths for p in parts] == [
+        ("src/calc/ops.py",),
+        ("tests/test_new.py",),
+        ("tests/test_ops.py",),
+    ]
+    assert "".join(p.text for p in parts) == patch
+
+
+def test_split_patch_rename_has_both_paths(make_repo):
+    repo = make_repo({"src/calc/helpers.py": "y = 1\n" * 20})
+    patch = repo.patch({"src/calc/helpers.py": None, "tests/helpers.py": "y = 1\n" * 20})
+    (part,) = split_patch(patch)
+    assert set(part.paths) == {"src/calc/helpers.py", "tests/helpers.py"}
+
+
+def test_split_patch_deleted_file(make_repo):
+    repo = make_repo({"tests/test_old.py": "def test_x():\n    pass\n"})
+    (part,) = split_patch(repo.patch({"tests/test_old.py": None}))
+    assert part.paths == ("tests/test_old.py",)
+
+
+def test_split_patch_empty():
+    assert split_patch("") == []
+
+
+def test_patched_paths_and_stats(make_repo):
+    repo = make_repo({"src/a.py": "a = 1\nb = 2\n"})
+    patch = repo.patch({"src/a.py": "a = 1\nb = 3\nc = 4\n", "src/new.py": "z = 0\n"})
+    assert patched_paths(patch) == ["src/a.py", "src/new.py"]
+    assert patch_stats(patch) == (2, 4)
+
+
+def test_changed_lines_are_new_file_line_numbers(make_repo):
+    base = "".join(f"line{i}\n" for i in range(1, 21))
+    repo = make_repo({"src/a.py": base})
+    after = base.replace("line5\n", "line5\nINSERTED\n").replace("line15\n", "")
+    patch = repo.patch({"src/a.py": after})
+    # INSERTED 是新文件第 6 行；删掉的 line15 记在它前面那一行上（原 line14，新文件第 15 行）
+    assert changed_lines(patch) == {"src/a.py": {6, 15}}
+
+
+def test_changed_lines_skips_deleted_files(make_repo):
+    repo = make_repo({"src/a.py": "a = 1\n", "src/b.py": "b = 1\n"})
+    patch = repo.patch({"src/a.py": None, "src/b.py": "b = 2\n"})
+    assert changed_lines(patch) == {"src/b.py": {1}}
+
+
+def test_changed_lines_on_a_toy_fix():
+    from pathlib import Path
+
+    fix = (Path(__file__).parent.parent / "tasks" / "toy-todostate" / "fix.patch").read_text()
+    lines = changed_lines(fix)
+    assert set(lines) == {"src/todostate/compat.py", "src/todostate/store.py"}
+    assert lines["src/todostate/store.py"] == {35, 36}

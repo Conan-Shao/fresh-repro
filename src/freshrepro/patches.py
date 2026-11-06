@@ -1,0 +1,101 @@
+"""统一 diff 格式的补丁：按文件拆开，列出改到的文件和行。只认 git diff 的输出。"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+_HEADER = re.compile(r"diff --git a/(\S+) b/(\S+)$")
+_HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+@dataclass(frozen=True)
+class FileDiff:
+    """补丁里关于一个文件的那一段。paths 是它碰到的全部路径（改名时有新旧两个）。"""
+
+    paths: tuple[str, ...]
+    text: str
+
+
+def _strip(path: str) -> str | None:
+    path = path.split("\t", 1)[0].strip()
+    if path == "/dev/null":
+        return None
+    return path[2:] if path.startswith(("a/", "b/")) else path
+
+
+def _paths(chunk: list[str]) -> tuple[str, ...]:
+    found: set[str] = set()
+    for line in chunk:
+        if line.startswith("@@"):
+            break
+        header = _HEADER.match(line.rstrip("\n"))
+        if header:
+            found.update(header.groups())
+        elif line.startswith(("--- ", "+++ ")):
+            path = _strip(line[4:])
+            if path:
+                found.add(path)
+        elif line.startswith(("rename from ", "rename to ")):
+            found.add(line.split(" ", 2)[2].strip())
+    return tuple(sorted(found))
+
+
+def split_patch(text: str) -> list[FileDiff]:
+    """按文件拆开，顺序不变，拼回去和原文一字不差。"""
+    chunks: list[list[str]] = []
+    for line in text.splitlines(keepends=True):
+        if line.startswith("diff --git ") or not chunks:
+            chunks.append([])
+        chunks[-1].append(line)
+    return [FileDiff(_paths(c), "".join(c)) for c in chunks if _paths(c)]
+
+
+def _hunk_lines(chunk: str):
+    """逐行给出 (新文件里的行号, '+' 或 '-')。删掉的行记在它前面那一行上。"""
+    line_no, in_hunk = 0, False
+    for line in chunk.splitlines():
+        hunk = _HUNK.match(line)
+        if hunk:
+            line_no, in_hunk = int(hunk.group(1)), True
+        elif not in_hunk or line.startswith("\\"):
+            continue
+        elif line.startswith("+"):
+            yield line_no, "+"
+            line_no += 1
+        elif line.startswith("-"):
+            yield max(line_no - 1, 1), "-"
+        else:
+            line_no += 1
+
+
+def _new_path(chunk: str) -> str | None:
+    for line in chunk.splitlines():
+        if line.startswith("+++ "):
+            return _strip(line[4:])
+        if line.startswith("@@"):
+            break
+    return None
+
+
+def patched_paths(text: str) -> list[str]:
+    """补丁改到的文件，排好序。"""
+    return sorted({p for part in split_patch(text) for p in part.paths})
+
+
+def patch_stats(text: str) -> tuple[int, int]:
+    """(改到的文件数, 增删的行数)。"""
+    lines = sum(1 for part in split_patch(text) for _ in _hunk_lines(part.text))
+    return len(patched_paths(text)), lines
+
+
+def changed_lines(text: str) -> dict[str, set[int]]:
+    """新文件 -> 改到的行号（新文件里的）。删掉的文件不算。"""
+    out: dict[str, set[int]] = {}
+    for part in split_patch(text):
+        path = _new_path(part.text)
+        if path:
+            lines = {n for n, _ in _hunk_lines(part.text)}
+            if lines:
+                out[path] = lines
+    return out
