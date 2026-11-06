@@ -58,3 +58,17 @@ def test_print_commits(make_toy_task, capsys):
     assert main(["selfcheck", "--print-commits", str(task)]) == 0
     out = capsys.readouterr().out
     assert data["base_commit"] in out and data["fix_commit"] in out
+
+
+def test_selfcheck_skips_tasks_without_a_local_workspace(make_toy_task, tmp_path, capsys):
+    tasks = tmp_path / "tasks"
+    tasks.mkdir()
+    shutil.copytree(make_toy_task(), tasks / "toy-calc")
+    shutil.copytree(make_toy_task(), tasks / "calc-12")
+    shutil.rmtree(tasks / "calc-12" / "repo")
+    data = yaml.safe_load((tasks / "calc-12" / "task.yaml").read_text())
+    data.update(id="calc-12", repo="owner/calc")
+    (tasks / "calc-12" / "task.yaml").write_text(yaml.safe_dump(data))
+    assert main(["selfcheck", "--fast", "--tasks-dir", str(tasks)]) == 0
+    out = capsys.readouterr().out
+    assert "skipped" in out and "1 ok, 1 skipped" in out

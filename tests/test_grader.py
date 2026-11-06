@@ -539,3 +539,11 @@ def test_pycache_of_a_virtualenv_in_the_workspace_is_kept(make_repo, tmp_path):
         grade(LocalExecutor(work, tmp_path / "s"), fix_patch="", agent_patch="", after_runs=1)
     )
     assert venv_cache.exists() and not src_cache.exists()
+
+
+def test_weak_flag_is_only_for_runs_without_a_valid_failure(scenario):
+    test = TEST_OPS + ODD + "\n\ndef test_typo():\n    assert halve(3) == 1.5\n"  # noqa: F821
+    g = scenario({"tests/test_ops.py": test})
+    assert g.before[ODD_NODE] == (FAILED, "AssertionError")
+    assert g.before["tests/test_ops.py::test_typo"] == (WEAK, "NameError")
+    assert not g.weak

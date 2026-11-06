@@ -21,7 +21,10 @@ def _task_paths(args: argparse.Namespace) -> list[Path]:
 
 
 def _print(check: TaskCheck) -> None:
-    print(f"{check.task_id:<24} {'ok' if check.ok else 'FAIL'}")
+    status = "FAIL" if not check.ok else ("skipped" if check.skipped else "ok")
+    print(f"{check.task_id:<24} {status}")
+    if check.skipped:
+        print(f"  {check.skipped}")
     for c in check.controls:
         extra = ""
         if c.name.startswith("oracle") and c.grade and c.grade.get("mutation"):
@@ -63,13 +66,18 @@ def _selfcheck(args: argparse.Namespace) -> int:
     )
     for check in results:
         _print(check)
-    passed = sum(c.ok for c in results)
-    print(f"\n{passed}/{len(results)} ok")
+    skipped = sum(c.ok and bool(c.skipped) for c in results)
+    passed = sum(c.ok and not c.skipped for c in results)
+    failed = len(results) - passed - skipped
+    if skipped:
+        print(f"\n{passed} ok, {skipped} skipped, {failed} failed")
+    else:
+        print(f"\n{passed}/{len(results)} ok")
     if args.json:
         args.json.write_text(
             json.dumps([c.to_dict() for c in results], ensure_ascii=False, indent=2)
         )
-    return 0 if passed == len(results) else 1
+    return 0 if failed == 0 else 1
 
 
 def main(argv: list[str] | None = None) -> int:
