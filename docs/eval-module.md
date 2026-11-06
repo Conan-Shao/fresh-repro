@@ -138,17 +138,16 @@ fresh-repro/
 - 工作区由题目镜像建好，不在 solver 里建。在 solver 里建，建工作区的沙箱命令会被记进轨迹（差距 B）。
 - 这个会话的原型用的是 `local` 沙箱、在宿主机临时目录里判分，只为验证接口。agent 只在 Docker 里跑的规则从 2.2 起照常执行。
 
-## 待拍板
+## 已定（2026-11-06）
 
-| 问题 | 建议 |
+下面几项已经定了，也写进了 PLAN.md 的“已定的技术决定”。
+
+| 事项 | 决定 |
 | --- | --- |
-| 配置之间的差值区间 | 用 IntelliPandora 现成的分层 bootstrap（题和题内的 5 次都重采样），不用 PLAN 写的只按题重采样。只按题重采样等于把每题的成功率当成精确已知，区间偏窄（IntelliPandora 决策 13 的追加里有例子） |
-| 命令行 | 用 fresh-repro 自己的命令。CLAUDE.md 的“常用命令”要跟着改：`uv run fresh-repro run / selfcheck / report`，加上 `uv run ipandora eval inspect` |
-| fresh-repro 改成可安装的包 | 2.1 起把代码放进 `src/freshrepro/`，`package = true` |
-| token 和费用怎么取 | 先解析 harness 自己的日志；1.2、1.3 时看 DSH 能不能配 base URL，能的话评估 `sandbox_agent_bridge` |
-
-之前列的另外三处已经不用拍板了：
-
-- 任务格式按 PLAN 用 pydantic：在 fresh-repro 里用不涉及 IntelliPandora 的组件准入，inspect_ai 本来也会把它装进来。
-- 由 fresh-repro 启动 Inspect。
-- 2.1–2.4 在 fresh-repro 里做。
+| 配置之间的差值区间 | 用 IntelliPandora 现成的分层 bootstrap（题和题内的 n 次都重采样），不只按题重采样。只按题重采样等于把每题的成功率当成精确已知，区间偏窄（IntelliPandora 决策 13 的追加里有例子） |
+| 命令行 | 用 fresh-repro 自己的命令：`uv run fresh-repro run / selfcheck / report`，加上 `uv run ipandora eval inspect`。CLAUDE.md 的“常用命令”已改 |
+| 包 | 2.1 起 fresh-repro 改成可安装的包，代码放 `src/freshrepro/`，`package = true` |
+| token 和费用 | 先解析 harness 自己的日志；1.2、1.3 时看 DSH 能不能配 base URL，能的话评估 `sandbox_agent_bridge` |
+| 任务格式 | 按 PLAN 用 pydantic。在 fresh-repro 里用不涉及 IntelliPandora 的组件准入，inspect_ai 本来也会把它装进来 |
+| 谁启动 Inspect | fresh-repro |
+| 2.1–2.4 在哪做 | fresh-repro |
