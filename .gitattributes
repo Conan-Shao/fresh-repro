@@ -1,0 +1,3 @@
+# 题目文件按字节固定：repo/ 快照的提交号写在 task.yaml 里，补丁要原样打上。
+# 不让 git 在任何平台上改换行符。
+tasks/** text eol=lf
