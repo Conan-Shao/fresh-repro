@@ -1,0 +1,13 @@
+diff --git a/tests/test_records.py b/tests/test_records.py
+index 1f69f51..a269fa7 100644
+--- a/tests/test_records.py
++++ b/tests/test_records.py
+@@ -15,3 +15,8 @@ def test_no_record(text):
+ def test_not_an_object():
+     with pytest.raises(RecordError):
+         read_record("[1, 2, 3]")
++
++
++def test_corrupted_record_raises():
++    with pytest.raises(RecordError):
++        read_record('{"id": 7, "name": "la')

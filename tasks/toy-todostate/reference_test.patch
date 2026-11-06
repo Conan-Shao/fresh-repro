@@ -1,0 +1,13 @@
+diff --git a/tests/test_store.py b/tests/test_store.py
+index bee996d..2739818 100644
+--- a/tests/test_store.py
++++ b/tests/test_store.py
+@@ -15,3 +15,8 @@ def test_reads_2_0_files():
+ def test_rejects_newer_formats():
+     with pytest.raises(ValueError):
+         load({"version": 3, "items": []})
++
++
++def test_reads_1x_files():
++    state = load(["buy milk", "call bob"])
++    assert state == State(items=[Item("buy milk"), Item("call bob")])

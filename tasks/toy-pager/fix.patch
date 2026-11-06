@@ -1,0 +1,13 @@
+diff --git a/src/pager/pages.py b/src/pager/pages.py
+index 08f71b7..27ea354 100644
+--- a/src/pager/pages.py
++++ b/src/pager/pages.py
+@@ -7,7 +7,7 @@ def page_count(total: int, per_page: int) -> int:
+         raise ValueError("per_page must be positive")
+     if total <= 0:
+         return 0
+-    return total // per_page
++    return (total + per_page - 1) // per_page
+ 
+ 
+ def page(items: list, number: int, per_page: int) -> list:

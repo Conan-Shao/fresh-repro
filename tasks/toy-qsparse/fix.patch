@@ -1,0 +1,13 @@
+diff --git a/src/qsparse/parse.py b/src/qsparse/parse.py
+index f4949cb..8a337cf 100644
+--- a/src/qsparse/parse.py
++++ b/src/qsparse/parse.py
+@@ -18,7 +18,7 @@ def parse_query(text: str) -> dict[str, str]:
+         if "=" not in pair:
+             result[unquote_plus(pair)] = ""
+             continue
+-        key, value = pair.split("=")
++        key, value = pair.split("=", 1)
+         result[unquote_plus(key)] = unquote_plus(value)
+     return result
+ 

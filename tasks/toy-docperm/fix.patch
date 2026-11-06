@@ -1,0 +1,10 @@
+diff --git a/src/docperm/access.py b/src/docperm/access.py
+index 18d6a01..30e5273 100644
+--- a/src/docperm/access.py
++++ b/src/docperm/access.py
+@@ -17,4 +17,4 @@ def can_view(user: str, doc: Document) -> bool:
+ 
+ def can_edit(user: str, doc: Document) -> bool:
+     """Owners and editors may edit, unless the document is locked."""
+-    return user == doc.owner or user in doc.editors and not doc.locked
++    return (user == doc.owner or user in doc.editors) and not doc.locked

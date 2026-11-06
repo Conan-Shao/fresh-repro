@@ -1,0 +1,11 @@
+diff --git a/tests/test_raw_values.py b/tests/test_raw_values.py
+new file mode 100644
+index 0000000..3dfb119
+--- /dev/null
++++ b/tests/test_raw_values.py
+@@ -0,0 +1,5 @@
++from qsparse import parse_query
++
++
++def test_value_with_unencoded_equals_sign():
++    assert parse_query("token=dG9rZW4=&page=2") == {"token": "dG9rZW4=", "page": "2"}

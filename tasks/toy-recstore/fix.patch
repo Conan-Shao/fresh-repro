@@ -1,0 +1,15 @@
+diff --git a/src/recstore/records.py b/src/recstore/records.py
+index 04db7ae..fa04f4e 100644
+--- a/src/recstore/records.py
++++ b/src/recstore/records.py
+@@ -23,8 +23,8 @@ def read_record(text: str | None) -> dict | None:
+         return None
+     try:
+         data = json.loads(text)
+-    except ValueError:
+-        return None
++    except ValueError as exc:
++        raise RecordError(f"corrupted record: {exc}") from exc
+     if not isinstance(data, dict):
+         raise RecordError(f"expected a JSON object, got {type(data).__name__}")
+     return data
