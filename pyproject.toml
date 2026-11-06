@@ -7,6 +7,7 @@ requires-python = ">=3.12"
 dependencies = [
     "inspect-ai==0.3.283",
     "intellipandora[inspect]",
+    "pydantic>=2.11,<3",
     "pyyaml>=6.0.3",
 ]
 
@@ -16,9 +17,13 @@ dev = [
     "ruff>=0.17.4",
 ]
 
-[tool.uv]
-# 这里只放数据、配置和脚本，不打包
-package = false
+[build-system]
+requires = ["uv_build>=0.11.32,<0.12"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+# 评测代码在 src/freshrepro/（PLAN“已定的技术决定”：2.1 起改成可安装的包）
+module-name = "freshrepro"
 
 [tool.uv.sources]
 # 钉死提交号：IntelliPandora 还在迭代，升级时有意识地改这里并重跑自检。
