@@ -24,7 +24,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shlex
 import shutil
 import subprocess
 import sys
@@ -32,7 +31,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from freshrepro.task import Task, TaskFormatError, load_task
+from freshrepro.task import Task, TaskFormatError, load_task, pytest_args
 from freshrepro.testfiles import is_test_file
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -166,24 +165,16 @@ def classify(records: list[dict], node_id: str) -> tuple[str, str]:
 
 
 def pytest_argv(test_cmd: str, node_ids: list[str]) -> list[str]:
-    """把 task.yaml 的 test_cmd 换成用当前解释器跑的 pytest 命令，{test_files} 换成参考测试。"""
-    argv = shlex.split(test_cmd)
-    if argv[:1] == ["pytest"]:
-        rest = argv[1:]
-    elif argv[:3] in (["python", "-m", "pytest"], ["python3", "-m", "pytest"]):
-        rest = argv[3:]
-    else:
-        raise CheckError(f"test_cmd must run pytest, got {test_cmd!r}")
-    if "{test_files}" not in rest:
-        raise CheckError(f"test_cmd has no {{test_files}}: {test_cmd!r}")
-    expanded: list[str] = []
-    for token in rest:
-        expanded.extend(node_ids if token == "{test_files}" else [token])
+    """用当前解释器跑 test_cmd 里的 pytest，{test_files} 换成参考测试，加上记录结果的插件。"""
+    try:
+        args = pytest_args(test_cmd, node_ids)
+    except ValueError as exc:
+        raise CheckError(f"test_cmd: {exc}") from None
     return [
         sys.executable,
         "-m",
         "pytest",
-        *expanded,
+        *args,
         "-p",
         "pytest_outcome_log",
         "-p",

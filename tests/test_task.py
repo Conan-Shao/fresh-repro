@@ -1,7 +1,7 @@
 """freshrepro.task：task.yaml 的格式和加载器。字段缺失或类型不对直接报错。"""
 
 import copy
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
@@ -9,12 +9,15 @@ import yaml
 
 from freshrepro.task import (
     BUG_TYPES,
+    DIFFICULTIES,
+    SPLITS,
     Task,
     TaskDir,
     TaskFormatError,
     load_task,
     load_tasks,
     parse_task,
+    pytest_args,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -287,7 +290,7 @@ def test_load_task(tmp_path, raw):
     assert isinstance(loaded, TaskDir)
     assert isinstance(loaded.task, Task)
     assert loaded.path == task_dir
-    assert loaded.issue == task_dir / "issue.md"
+    assert loaded.issue_md == task_dir / "issue.md"
     assert loaded.fix_patch == task_dir / "fix.patch"
     assert loaded.reference_test_patch == task_dir / "reference_test.patch"
     assert loaded.dockerfile is None  # 镜像在 4.1 建，加载时不强求
@@ -402,3 +405,77 @@ def test_the_toy_tasks_load():
         "toy-todostate",
     ]
     assert all(t.task.is_toy and t.repo_snapshot for t in tasks)
+
+
+# --- code review 之后补的 -------------------------------------------------------
+
+
+def test_enums_are_what_the_model_accepts(raw):
+    for value in BUG_TYPES:
+        raw["labels"]["bug_type"] = value
+        assert parse_task(raw).labels.bug_type == value
+    for value in DIFFICULTIES:
+        raw["labels"]["difficulty"] = value
+        assert parse_task(raw).labels.difficulty == value
+    for value in SPLITS:
+        raw["split"] = value
+        assert parse_task(raw).split == value
+
+
+@pytest.mark.parametrize("field", ["max_usd", "max_minutes"])
+@pytest.mark.parametrize("value", [float("inf"), float("nan")])
+def test_budget_must_be_finite(raw, field, value):
+    raw["budget"][field] = value
+    assert f"budget.{field}" in problems(raw)
+
+
+def test_datetime_gets_a_hint(raw):
+    # GitHub 给的是时间戳，YAML 里写成 2026-09-14 10:00:00 会读成 datetime
+    raw["merged_at"] = datetime(2026, 9, 14, 10)
+    found = problems(raw)
+    assert "merged_at" in found and "without the time" in found
+
+
+def test_non_utf8_patch_is_fine(tmp_path, raw):
+    # 上游文件不一定是 UTF-8；补丁按字节检查，不解码
+    task_dir = write_task(tmp_path, raw)
+    (task_dir / "fix.patch").write_bytes(b"+caf\xe9\n")
+    assert load_task(task_dir).task.id == "name-1234"
+
+
+def test_unhashable_yaml_key_is_a_format_error(tmp_path, raw):
+    task_dir = write_task(tmp_path, raw)
+    text = (task_dir / "task.yaml").read_text()
+    (task_dir / "task.yaml").write_text(text + "? [a, b]\n: 1\n")
+    with pytest.raises(TaskFormatError, match="not valid YAML"):
+        load_task(task_dir)
+
+
+def test_load_tasks_missing_root(tmp_path):
+    with pytest.raises(TaskFormatError, match="not a directory"):
+        load_tasks(tmp_path / "taks")
+
+
+def test_load_tasks_nothing_matches(tmp_path, raw):
+    write_task(tmp_path, raw)
+    with pytest.raises(TaskFormatError, match="no task"):
+        load_tasks(tmp_path, "toy-*")
+
+
+@pytest.mark.parametrize(
+    "cmd, args",
+    [
+        ("pytest -q {test_files}", ["-q", "tests/a.py::t", "tests/b.py::u"]),
+        (
+            "python -m pytest -x {test_files} -p no:cacheprovider",
+            ["-x", "tests/a.py::t", "tests/b.py::u", "-p", "no:cacheprovider"],
+        ),
+    ],
+)
+def test_pytest_args(cmd, args):
+    assert pytest_args(cmd, ["tests/a.py::t", "tests/b.py::u"]) == args
+
+
+def test_pytest_args_uses_the_same_rule_as_the_model():
+    with pytest.raises(ValueError, match="must run pytest"):
+        pytest_args("tox {test_files}", ["tests/a.py::t"])
