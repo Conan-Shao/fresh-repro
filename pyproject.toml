@@ -5,6 +5,8 @@ description = "测试生成评测数据集，以及 DeepSeek Harness 三种预�
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "inspect-ai==0.3.283",
+    "intellipandora[inspect]",
     "pyyaml>=6.0.3",
 ]
 
@@ -17,6 +19,11 @@ dev = [
 [tool.uv]
 # 这里只放数据、配置和脚本，不打包
 package = false
+
+[tool.uv.sources]
+# 钉死提交号：IntelliPandora 还在迭代，升级时有意识地改这里并重跑自检。
+# inspect-ai 钉在 0.3.283，和 IntelliPandora 锁文件测过的版本一致。见 docs/eval-module.md
+intellipandora = { git = "https://github.com/Conan-Shao/IntelliPandora", rev = "6ebb710964974b1699c0ac2b3bde6761704e86da" }
 
 [tool.pytest.ini_options]
 # 只跑本仓库自己的测试。tasks/*/repo 里是题目的小仓库，参考测试打上之前有的本来就该挂
