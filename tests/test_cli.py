@@ -147,7 +147,7 @@ def test_run_skips_tasks_without_a_snapshot(make_toy_task, tmp_path, capsys):
 
 
 def _real_tasks(tmp_path, sizes):
-    from test_dataset import make_task
+    from conftest import make_real_task as make_task
 
     root = tmp_path / "tasks"
     for repo, n in sizes.items():
@@ -180,7 +180,7 @@ def test_dataset_split_is_a_dry_run_unless_write(tmp_path, capsys):
 
 
 def test_dataset_labels(tmp_path, capsys):
-    from test_dataset import make_task
+    from conftest import make_real_task as make_task
 
     from freshrepro.task import load_task
 
