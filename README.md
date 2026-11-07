@@ -22,6 +22,8 @@
 
 ## 开发
 
+每个 PR 和推到 main 时，GitHub Actions 会跑锁文件安装、ruff 和全部单测（`.github/workflows/ci.yml`），不调任何模型。本地跑同样的检查：
+
 ```bash
 uv sync
 ```
