@@ -259,18 +259,26 @@ class GitHub:
             headers["Authorization"] = f"Bearer {self.token}"
         return headers
 
-    def _request(self, method: str, url: str, body: Any = None) -> tuple[Any, dict[str, str]]:
+    def _request(
+        self, method: str, url: str, body: Any = None, *, accept: str | None = None
+    ) -> tuple[Any, dict[str, str]]:
+        """JSON 响应解析后返回；给了 accept（例如要 diff）时返回原始字节。"""
         data = json.dumps(body).encode() if body is not None else None
         what = f"{method} {url.split('?')[0].removeprefix(self.api)}"
         for attempt in range(self.retries + 1):
             try:
-                status, headers, raw = self.transport(method, url, self._headers(), data)
+                request_headers = self._headers()
+                if accept:
+                    request_headers["Accept"] = accept
+                status, headers, raw = self.transport(method, url, request_headers, data)
             except OSError as exc:  # 连接被重置、超时：和 5xx 一样重试
                 if attempt < self.retries:
                     self.sleep(float(2**attempt))
                     continue
                 raise GitHubError(f"{what}: {exc}") from None
             if status < 300:
+                if accept:
+                    return raw, headers
                 payload = json.loads(raw or b"null")
                 errors = payload.get("errors") if isinstance(payload, dict) else None
                 if not errors or not url.endswith("/graphql"):
@@ -360,6 +368,14 @@ class GitHub:
     def compare_paths(self, repo: str, base: str, head: str) -> set[str]:
         """从 base 到 head 改到的文件。"""
         return {f["filename"] for f in self.get(f"/repos/{repo}/compare/{base}...{head}")["files"]}
+
+    def diff(self, repo: str, base: str, head: str) -> bytes:
+        """base 到 head 的完整 diff（git diff 格式，原始字节）。"""
+        url = f"{self.api}/repos/{repo}/compare/{base}...{head}"
+        return self._request("GET", url, accept="application/vnd.github.diff")[0]
+
+    def issue(self, repo: str, number: int) -> dict:
+        return self.get(f"/repos/{repo}/issues/{number}")
 
     def is_issue(self, repo: str, number: int) -> bool:
         """#number 是 issue 而不是 PR（GitHub 里两者共用编号）。不存在时算不是。"""
