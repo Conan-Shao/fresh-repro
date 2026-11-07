@@ -27,7 +27,8 @@ task: toy-pager
 date: 2026-11-08
 exit_code: 0
 seconds: 95
-session_upload: off           # DSH 默认上传会话日志，录的时候关掉
+session_upload: off           # DSH 默认上传会话日志，已定一律关掉
+how_upload_off: ""            # 怎么关的：配置文件和写法
 notes: ""                     # 超时、出错、看到的异常
 ```
 
