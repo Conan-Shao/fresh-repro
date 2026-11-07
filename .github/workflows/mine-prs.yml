@@ -1,0 +1,134 @@
+# 3.2 挖候选 PR：在 GitHub Actions 上跑 scripts/mine_prs.py，结果推到 data/mining 分支的 mining/ 下。
+# 手动触发：Actions → Mine PRs (3.2) → Run workflow，填时间窗起点（1.4 定的模型发布日期）。
+# 只读公开仓库的 GitHub API，不调任何模型。
+#
+# token：仓库 secret MINING_TOKEN（只读公开仓库的 fine-grained token，每小时 5000 次请求）。
+# 没配就用 Actions 自带的 token（每小时 1000 次，慢一些）。token 只经环境变量交给脚本。
+#
+# 一次最多跑 320 分钟，到时先停下、把已有结果推上去。时间窗不变再触发一次，会从 data/mining 上的
+# 结果接着挖，已经处理过的 PR 跳过；时间窗变了就从头挖。
+name: Mine PRs (3.2)
+
+on:
+  workflow_dispatch:
+    inputs:
+      since:
+        description: "时间窗起点 YYYY-MM-DD（1.4 定的模型发布日期）"
+        required: true
+        type: string
+      until:
+        description: "时间窗终点 YYYY-MM-DD，留空是今天"
+        required: false
+        type: string
+        default: ""
+      repos:
+        description: "只挖这几个仓库（owner/name，空格分开），留空是 scripts/repos.txt 里的全部"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write # 只为把结果推到 data/mining 分支
+
+concurrency:
+  group: mine-prs
+  cancel-in-progress: false
+
+env:
+  RESULTS_BRANCH: data/mining
+
+jobs:
+  mine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.32"
+          enable-cache: true
+
+      - name: Install (versions from uv.lock)
+        run: uv sync --locked
+
+      - name: Resume from earlier results with the same time window
+        env:
+          SINCE: ${{ inputs.since }}
+          UNTIL: ${{ inputs.until }}
+        run: |
+          mkdir -p mining
+          if git fetch --depth=1 origin "$RESULTS_BRANCH"; then
+            git show FETCH_HEAD:mining/window.json > mining/previous-window.json 2>/dev/null || true
+            if python3 -c 'import json, os, sys; w = json.load(open("mining/previous-window.json")); sys.exit(w != {"since": os.environ["SINCE"], "until": os.environ["UNTIL"]})' 2>/dev/null; then
+              for f in candidates.jsonl rejected.jsonl; do
+                git show "FETCH_HEAD:mining/$f" > "mining/$f" 2>/dev/null || true
+              done
+              echo "resuming: $(wc -l < mining/candidates.jsonl) candidates, $(wc -l < mining/rejected.jsonl) rejected so far"
+            else
+              echo "time window changed or no earlier results: starting from scratch"
+            fi
+            rm -f mining/previous-window.json
+          else
+            echo "no earlier results: starting from scratch"
+          fi
+          python3 -c 'import json, os; json.dump({"since": os.environ["SINCE"], "until": os.environ["UNTIL"]}, open("mining/window.json", "w"))'
+
+      - name: Mine
+        env:
+          GITHUB_TOKEN: ${{ secrets.MINING_TOKEN || github.token }}
+          USING_SECRET: ${{ secrets.MINING_TOKEN != '' }}
+          SINCE: ${{ inputs.since }}
+          UNTIL: ${{ inputs.until }}
+          REPOS: ${{ inputs.repos }}
+        run: |
+          if [ "$USING_SECRET" != "true" ]; then
+            echo "::warning::没有 MINING_TOKEN，用 Actions 自带的 token（每小时 1000 次请求，会慢一些）"
+          fi
+          args=(--since "$SINCE")
+          if [ -n "$UNTIL" ]; then args+=(--until "$UNTIL"); fi
+          if [ -n "$REPOS" ]; then
+            read -ra repos <<< "$REPOS"
+            args+=("${repos[@]}")
+          else
+            args+=(--repos-file scripts/repos.txt)
+          fi
+          set +e
+          timeout --signal=INT 320m uv run python scripts/mine_prs.py "${args[@]}" --out mining/candidates.jsonl --rejected mining/rejected.jsonl
+          code=$?
+          set -e
+          if [ "$code" -eq 124 ]; then
+            echo "::warning::跑满 320 分钟先停下了，结果已保存；时间窗不变再触发一次会接着挖"
+            exit 0
+          fi
+          exit "$code"
+
+      - name: Push results to data/mining
+        if: ${{ !cancelled() }}
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          touch mining/candidates.jsonl mining/rejected.jsonl
+          {
+            echo "### 3.2 挖候选 PR"
+            echo
+            echo "$(wc -l < mining/candidates.jsonl) 个候选，$(wc -l < mining/rejected.jsonl) 个不要；时间窗 $(cat mining/window.json)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          results="$(mktemp -d)"
+          if git fetch --depth=1 origin "$RESULTS_BRANCH"; then
+            git worktree add --detach "$results" FETCH_HEAD
+          else
+            git worktree add --detach "$results" HEAD
+          fi
+          rm -rf "$results/mining"
+          cp -r mining "$results/mining"
+          cd "$results"
+          git add -A mining
+          if git diff --cached --quiet; then
+            echo "no new results"
+            exit 0
+          fi
+          git commit -q -m "3.2 挖候选 PR：$(wc -l < mining/candidates.jsonl) 个候选（$RUN_URL）"
+          git push origin HEAD:"refs/heads/$RESULTS_BRANCH"

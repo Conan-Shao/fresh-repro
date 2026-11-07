@@ -690,3 +690,22 @@ def test_one_failing_pr_does_not_stop_the_run(tmp_path):
     # 出错的 PR 不写进文件，下次再跑会重试
     counts, _, _ = _mine(tmp_path, FakeGitHub(_routes(prs)))
     assert counts["candidates"] == 1
+
+
+# --- 续跑：GitHub Actions 上跑满时间会被中断信号停下（.github/workflows/mine-prs.yml）--------
+
+
+def test_resume_drops_a_half_written_last_line(tmp_path):
+    out = tmp_path / "candidates.jsonl"
+    full = json.dumps({"repo": "o/a", "pr": 1}) + "\n" + json.dumps({"repo": "o/a", "pr": 2}) + "\n"
+    out.write_text(full + '{"repo": "o/a", "pr"')
+    assert mining._seen(out) == {("o/a", 1), ("o/a", 2)}
+    # 半截的那行去掉，后面追加的行不会接在它后面
+    assert out.read_text() == full
+
+
+def test_resume_still_rejects_a_broken_line_in_the_middle(tmp_path):
+    out = tmp_path / "candidates.jsonl"
+    out.write_text('{"repo": "o/a", "pr"\n' + json.dumps({"repo": "o/a", "pr": 2}) + "\n")
+    with pytest.raises(json.JSONDecodeError):
+        mining._seen(out)

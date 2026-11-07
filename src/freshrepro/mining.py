@@ -436,10 +436,15 @@ def base_commit(gh: GitHub, repo: str, pr: dict, files: list[dict]) -> tuple[str
 
 
 def _seen(*paths: Path | None) -> set[tuple[str, int]]:
+    """已经处理过的 PR。上次被中途停下、最后一行只写了一半的，去掉那半行（这个 PR 再处理一次）。"""
     keys = set()
     for path in paths:
         if path and path.exists():
-            for line in path.read_text(encoding="utf-8").splitlines():
+            text = path.read_text(encoding="utf-8")
+            if text and not text.endswith("\n"):
+                text = text[: text.rfind("\n") + 1]
+                path.write_text(text, encoding="utf-8")
+            for line in text.splitlines():
                 if line.strip():
                     row = json.loads(line)
                     keys.add((row["repo"], row["pr"]))
