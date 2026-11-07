@@ -204,9 +204,12 @@ def _judge(args: argparse.Namespace) -> int:
             )
             print(
                 f"judged {report['judged']} (unparsed {report['unparsed']}), "
-                f"no tests {report['no_tests']}, already judged {report['cached']}"
+                f"no tests {report['no_tests']}, already judged {report['cached']}, "
+                f"failed {report['failed']}"
             )
-            return 0
+            for error in report.get("errors", []):
+                print(f"  {error}", file=sys.stderr)
+            return 1 if report["failed"] else 0
         if args.action == "sample":
             picked = judge.sample_for_labeling(
                 args.results, args.tasks_dir, n=args.n, seed=args.seed
