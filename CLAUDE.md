@@ -21,4 +21,5 @@
 - uv run fresh-repro selfcheck
 - uv run fresh-repro run --config configs/<name>.yaml（现在只有 oracle、noop）
 - uv run fresh-repro report results/<run_id> -o report/<run_id>
+- uv run fresh-repro workspace tasks/<id> <目录>（云主机上手工跑 harness 用，见 docs/1.2-dsh.md）
 - uv run ipandora eval inspect <Inspect 日志目录>
