@@ -13,6 +13,7 @@ import math
 import os
 import posixpath
 import sys
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -104,7 +105,8 @@ _READ = '[ -f "$1" ] || exit 44; exec cat -- "$1"'
 _WRITE = 'mkdir -p "$(dirname "$1")" && cat > "$1"'
 _MISSING = 44
 _TIMED_OUT = (124, 137)
-"""容器里的 timeout 命令：到时间 TERM 掉是 124，过了 --kill-after 还没退出、被 KILL 掉是 137。"""
+"""容器里的 timeout 命令：到时间 TERM 掉是 124，过了 --kill-after 还没退出、被 KILL 掉是 137。
+这两个退出码别的情况也会有（被 OOM 杀掉也是 137），所以还要看时间到了没有。"""
 
 
 class DockerExecutor:
@@ -144,9 +146,11 @@ class DockerExecutor:
             code, out, err = await _spawn(self._exec(argv, env=env))
         else:
             limit = ["timeout", "--kill-after=10", str(max(1, math.ceil(timeout)))]
+            started = time.monotonic()
             # 本机这边多等一会儿，让容器里的 timeout 先动手
             code, out, err = await _spawn(self._exec(limit + argv, env=env), timeout=timeout + 60)
-            if code in _TIMED_OUT:
+            # 137 也可能是被 OOM 杀掉的：没到时间就照实返回退出码
+            if code in _TIMED_OUT and time.monotonic() - started >= timeout:
                 raise TimeoutError(f"{argv[0]}: over {timeout:g}s")
         return Completed(code, out.decode(errors="replace"), err.decode(errors="replace"))
 

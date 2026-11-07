@@ -361,7 +361,8 @@ while rest[0].startswith("-"):
         env[key] = value
 container, argv = rest[0], rest[1:]
 assert container == "fake-container-id", container
-sys.exit(subprocess.run(argv, cwd=cwd, env=env, stdin=stdin).returncode)
+code = subprocess.run(argv, cwd=cwd, env=env, stdin=stdin).returncode
+sys.exit(128 - code if code < 0 else code)  # 和 docker 一样：被信号杀掉报 128 + 信号
 '''
 
 

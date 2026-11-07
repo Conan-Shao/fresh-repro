@@ -153,3 +153,11 @@ def test_docker_container_is_started_and_removed(tmp_path, fake_docker):
     run, rm = calls()
     assert run[:2] == ["run", "-d"] and "img:latest" in run
     assert rm == ["rm", "-f", "fake-container-id"]  # 出错也要删掉
+
+
+def test_docker_killed_command_is_not_a_timeout(tmp_path, fake_docker):
+    # 退出码 137 也可能是被 OOM 杀掉的：没到时间就不算超时
+    docker, _ = fake_docker
+    ex = _docker_ex(tmp_path, docker)
+    done = asyncio.run(ex.run(["sh", "-c", "kill -KILL $$"], timeout=30))
+    assert done.returncode == 137
