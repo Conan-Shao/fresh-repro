@@ -217,6 +217,28 @@ def test_judge_refuses_deepseek(tmp_path, capsys):
     assert "DeepSeek" in capsys.readouterr().err
 
 
+def test_judge_run_uses_the_default_model(tmp_path, monkeypatch, capsys):
+    from conftest import make_results, run_record
+    from inspect_ai.model import ModelOutput, get_model
+
+    from freshrepro import judge
+
+    run_dir, tasks = make_results(tmp_path, [run_record("aa-1", "dsh-code", 1)])
+    asked = []
+
+    def fake_get_model(name, config):
+        asked.append(name)
+        answer = ModelOutput.from_content(
+            model="mockllm/model", content='{"verdict": "partial", "reason": "r"}'
+        )
+        return get_model("mockllm/model", config=config, custom_outputs=[answer])
+
+    monkeypatch.setattr(judge, "get_model", fake_get_model)
+    assert main(["judge", "run", str(run_dir), "--tasks-dir", str(tasks)]) == 0
+    assert asked == [judge.DEFAULT_MODEL]
+    assert "judged 1" in capsys.readouterr().out
+
+
 def test_judge_sample_and_agreement(tmp_path, capsys):
     from conftest import make_judged_results
 

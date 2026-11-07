@@ -296,3 +296,76 @@ def test_unknown_sample_id_is_reported(tmp_path):
     (run_dir / JUDGE_DIR / "labels.tsv").write_text("sample\thuman\tnote\nL7\ton_target\t\n")
     with pytest.raises(JudgeError, match="L7"):
         agreement(run_dir)
+
+
+# --- 评委模型：Claude Sonnet 5.5（11.07 定）--------------------------------------------
+
+ON_TARGET = json.dumps({"verdict": "on_target", "reason": "tests the reported bug"})
+
+
+def test_default_judge_is_claude_sonnet_5_5():
+    from freshrepro import judge
+
+    assert judge.DEFAULT_MODEL == "anthropic/claude-sonnet-5-5"
+    judge.check_model(judge.DEFAULT_MODEL)
+    # 当前的 Claude 模型不接受 temperature、top_p、top_k（传了就报错），不设
+    config = judge.JUDGE_CONFIG
+    assert config.temperature is None and config.top_p is None and config.top_k is None
+    # 思考默认开着，思考的 token 也算在 max_tokens 里：给够，effort 用 low（三选一的分类）
+    assert config.effort == "low" and config.max_tokens >= 4096
+    assert config.reasoning_tokens is None  # budget_tokens 在 Sonnet 5.5 上会被拒
+
+
+def test_run_judge_builds_the_model_with_the_judge_config(tmp_path, monkeypatch):
+    from inspect_ai.model import get_model
+
+    from freshrepro import judge
+
+    run_dir, tasks = make_results(tmp_path, [run_record("aa-1", "dsh-code", 1)])
+    asked = []
+
+    def fake_get_model(name, config):
+        asked.append((name, config))
+        answer = ModelOutput.from_content(model="mockllm/model", content=ON_TARGET)
+        return get_model("mockllm/model", config=config, custom_outputs=[answer])
+
+    monkeypatch.setattr(judge, "get_model", fake_get_model)
+    judge.run_judge(run_dir, tasks, model_name=judge.DEFAULT_MODEL)
+    ((name, config),) = asked
+    assert name == judge.DEFAULT_MODEL and config == judge.JUDGE_CONFIG
+    (row,) = [json.loads(x) for x in (run_dir / JUDGE_DIR / "judge.jsonl").read_text().splitlines()]
+    # 生成参数跟着每条判定记下来，换了参数看得出来
+    assert row["params"] == {"effort": "low", "max_tokens": judge.JUDGE_CONFIG.max_tokens}
+
+
+def test_anthropic_provider_is_installed(monkeypatch):
+    # 只建客户端，不发请求：缺 anthropic 包或版本太老，Inspect 在这一步就报错
+    from inspect_ai.model import get_model
+
+    from freshrepro import judge
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-real-key")
+    model = get_model(judge.DEFAULT_MODEL, config=judge.JUDGE_CONFIG, memoize=False)
+    assert str(model) == judge.DEFAULT_MODEL
+
+
+def test_unparsed_verdicts_say_why_the_model_stopped(tmp_path):
+    # 拒答（content_filter）或被 max_tokens 截断：判定解析不出来，停止原因要留着，才知道该调什么
+    from inspect_ai.model import get_model
+
+    records = [run_record(f"aa-{i}", "dsh-code", 1) for i in (1, 2, 3)]
+    run_dir, tasks = make_results(tmp_path, records)
+    outputs = [
+        ModelOutput.from_content(model="mockllm/model", content="", stop_reason="content_filter"),
+        ModelOutput.from_content(
+            model="mockllm/model", content='{"verdict": "on_t', stop_reason="max_tokens"
+        ),  # fmt: skip
+        ModelOutput.from_content(model="mockllm/model", content=ON_TARGET),
+    ]
+    model = get_model("mockllm/model", custom_outputs=outputs)
+    run_judge(run_dir, tasks, model=model, concurrency=1)
+    rows = sorted(_rows(run_dir), key=lambda r: r["task"])
+    assert [(r["verdict"], r["stop_reason"]) for r in rows] == [
+        (None, "content_filter"), (None, "max_tokens"), ("on_target", "stop"),
+    ]  # fmt: skip
+    assert rows[1]["raw"] == '{"verdict": "on_t'
