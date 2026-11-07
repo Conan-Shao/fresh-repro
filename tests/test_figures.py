@@ -1,0 +1,308 @@
+"""freshrepro.figures（任务 7.2）：主结果带误差线、成本对成功率、失败类型分布。
+
+图里的数字全部来自 report.build() 的结果（和 metrics.json 同一份），不另算。
+"""
+
+import xml.etree.ElementTree as ET
+
+import matplotlib
+import pytest
+from conftest import outcomes_records, run_record
+from matplotlib.collections import LineCollection
+from matplotlib.patches import Rectangle
+
+from freshrepro import attribution, figures
+from freshrepro.grader import NO_TESTS
+from freshrepro.report import build
+
+CODE = {"toy-a": "11111", "toy-b": "00000", "toy-c": "11100", "toy-d": "00011"}
+OPEN = {name: "11111" for name in CODE}
+
+
+def _part(records, split="test"):
+    return build(records, resamples=200)["splits"][split]
+
+
+def _records(split="test"):
+    return outcomes_records("dsh-code", CODE, split=split, cost_usd=0.2) + outcomes_records(
+        "opencode", OPEN, split=split, cost_usd=0.05
+    )
+
+
+def _texts(fig) -> list[str]:
+    return [t.get_text() for t in fig.findobj(matplotlib.text.Text) if t.get_text()]
+
+
+def _svg_root(path):
+    root = ET.parse(path).getroot()
+    assert root.tag == "{http://www.w3.org/2000/svg}svg"
+    return root
+
+
+# --- 失败类型分组 --------------------------------------------------------------------
+
+
+def test_groups_cover_every_category_once():
+    folded = [c for _, _, cats in figures.GROUPS for c in cats]
+    assert sorted(folded) == sorted(attribution.CATEGORIES)
+    assert len(folded) == len(set(folded))
+    # 分类色最多 8 种，按固定顺序用
+    assert len(figures.GROUPS) <= len(figures.PALETTE) == 8
+
+
+def test_fold_adds_up_the_categories():
+    counts = dict.fromkeys(attribution.CATEGORIES, 0)
+    counts |= {"f2p": 5, "f2p_no_assertions": 1, "f2p_weak_assertions": 2, "weak": 3}
+    counts |= {"passes_before": 4, "timeout": 1, "agent_error": 1, "env": 2, "other": 1}
+    folded = figures.fold(counts)
+    assert list(folded) == [key for key, _, _ in figures.GROUPS]
+    assert sum(folded.values()) == sum(counts.values())
+    assert folded["f2p"] == 5 and folded["f2p_weak"] == 3 and folded["not_reproduced"] == 7
+    assert folded["timeout"] == 2 and folded["env_other"] == 3 and folded["no_tests"] == 0
+
+
+# --- 主结果 --------------------------------------------------------------------------
+
+
+def test_main_figure_plots_rate_and_interval():
+    part = _part(_records())
+    fig = figures.main_figure(part, split="test", level=0.95)
+    ax = fig.axes[0]
+    # 从上到下按配置的顺序
+    assert [t.get_text() for t in ax.get_yticklabels()] == ["dsh-code", "opencode"]
+    assert ax.yaxis_inverted()
+    (dots,) = [line for line in ax.lines if line.get_marker() == "o"]
+    assert list(dots.get_xdata()) == [part["summary"][c]["rate"] for c in part["configs"]]
+    (bars,) = [c for c in ax.collections if isinstance(c, LineCollection)]
+    segments = [tuple(seg[:, 0]) for seg in bars.get_segments()]
+    assert segments == [
+        (part["summary"][c]["low"], part["summary"][c]["high"]) for c in part["configs"]
+    ]
+    texts = _texts(fig)
+    assert "50.0%" in texts and "100.0%" in texts
+    assert any("test split" in t for t in texts) and any("95%" in t for t in texts)
+    assert ax.get_xlim() == (0, 1)
+
+
+def test_main_figure_marks_configs_without_data():
+    # 全是基础设施错误的配置没有成功率，行留着，写“no data”
+    records = _records() + [
+        run_record("toy-a", "zz-broken", 1, exit_reason="infra_error"),
+    ]
+    fig = figures.main_figure(_part(records), split="test", level=0.95)
+    ax = fig.axes[0]
+    assert [t.get_text() for t in ax.get_yticklabels()][-1] == "zz-broken"
+    (dots,) = [line for line in ax.lines if line.get_marker() == "o"]
+    assert len(dots.get_xdata()) == 2
+    assert "no data" in _texts(fig)
+
+
+def test_main_figure_level_follows_the_parameter():
+    fig = figures.main_figure(_part(_records()), split="dev", level=0.9)
+    texts = _texts(fig)
+    assert any("90% interval" in t for t in texts) and any("dev split" in t for t in texts)
+
+
+# --- 成本对成功率 --------------------------------------------------------------------
+
+
+def test_cost_figure_places_each_config():
+    part = _part(_records())
+    fig = figures.cost_figure(part, split="test", level=0.95)
+    ax = fig.axes[0]
+    (dots,) = [line for line in ax.lines if line.get_marker() == "o"]
+    points = list(zip(dots.get_xdata(), dots.get_ydata(), strict=True))
+    assert points == [(0.2, 0.5), (0.05, 1.0)]
+    (bars,) = [c for c in ax.collections if isinstance(c, LineCollection)]
+    lows_highs = [tuple(seg[:, 1]) for seg in bars.get_segments()]
+    assert lows_highs == [
+        (part["summary"][c]["low"], part["summary"][c]["high"]) for c in part["configs"]
+    ]
+    # 点上直接标配置名，不用图例
+    labels = [a.get_text() for a in ax.texts]
+    assert labels == ["dsh-code", "opencode"] and ax.get_legend() is None
+    assert ax.get_xlim()[0] == 0 and ax.get_xlim()[1] > 0.2
+    assert ax.get_ylim() == (0, 1)
+
+
+def _boxes(fig, artists):
+    fig.canvas.draw()  # 图例里的位置画过才定
+    renderer = fig.canvas.get_renderer()
+    return [a.get_window_extent(renderer) for a in artists]
+
+
+def test_cost_labels_avoid_points_bars_and_each_other():
+    # 费用和成功率都很接近的三个配置：名字放在点右边会压到旁边的点
+    records = (
+        outcomes_records("opencode-deepseek", {"toy-a": "11", "toy-b": "10"}, cost_usd=0.17)
+        + outcomes_records("dsh-code", {"toy-a": "11", "toy-b": "10"}, cost_usd=0.215)
+        + outcomes_records("dsh-max", {"toy-a": "11", "toy-b": "11"}, cost_usd=0.5)
+    )
+    fig = figures.cost_figure(_part(records), split="test", level=0.95)
+    ax = fig.axes[0]
+    labels = _boxes(fig, ax.texts)
+    assert [t.get_text() for t in ax.texts] == ["dsh-code", "dsh-max", "opencode-deepseek"]
+    (dots,) = [line for line in ax.lines if line.get_marker() == "o"]
+    centers = ax.transData.transform(list(zip(dots.get_xdata(), dots.get_ydata(), strict=True)))
+    (bars,) = [c for c in ax.collections if isinstance(c, LineCollection)]
+    segments = [ax.transData.transform(seg) for seg in bars.get_segments()]
+    for i, box in enumerate(labels):
+        assert not any(box.overlaps(other) for other in labels[i + 1 :])
+        assert not any(box.contains(x, y) for x, y in centers)
+        for (x, low), (_, high) in segments:  # 竖线：同一个 x，从 low 到 high
+            assert not (box.x0 <= x <= box.x1 and box.y0 <= high and low <= box.y1)
+        # 留在图里
+        assert box.x0 >= 0 and box.x1 <= fig.bbox.x1
+
+
+def test_cost_figure_lists_configs_it_could_not_place():
+    records = _records() + [run_record("toy-a", "zz-broken", 1, exit_reason="infra_error")]
+    fig = figures.cost_figure(_part(records), split="test", level=0.95)
+    (dots,) = [line for line in fig.axes[0].lines if line.get_marker() == "o"]
+    assert len(dots.get_xdata()) == 2
+    assert any("zz-broken" in t and "no data" in t for t in _texts(fig))
+
+
+def test_cost_figure_with_free_configs():
+    # oracle、noop 这样不花钱的配置：横轴不能缩成一个点
+    records = outcomes_records("oracle", OPEN, cost_usd=0.0)
+    fig = figures.cost_figure(_part(records), split="test", level=0.95)
+    low, high = fig.axes[0].get_xlim()
+    assert low == 0 and high > 0
+
+
+# --- 失败类型分布 --------------------------------------------------------------------
+
+
+def _bars(ax):
+    return [p for p in ax.patches if isinstance(p, Rectangle) and p.get_width() > 0]
+
+
+def test_failure_figure_stacks_shares_per_config():
+    records = outcomes_records("dsh-code", CODE) + [
+        run_record("toy-e", "dsh-code", 1, f2p=False, reason=NO_TESTS),
+        run_record("toy-e", "dsh-code", 2, exit_reason="infra_error"),
+        run_record("toy-a", "opencode", 1),
+    ]
+    part = _part(records)
+    fig = figures.failure_figure(part, split="test")
+    ax = fig.axes[0]
+    assert [t.get_text() for t in ax.get_yticklabels()] == ["dsh-code", "opencode"]
+    for row, config in enumerate(part["configs"]):
+        folded = figures.fold(part["attribution"][config])
+        total = sum(folded.values())
+        mine = [b for b in _bars(ax) if round(b.get_y() + b.get_height() / 2) == row]
+        mine.sort(key=lambda b: b.get_x())
+        assert [round(b.get_width(), 9) for b in mine] == [
+            round(n / total, 9) for n in folded.values() if n
+        ]
+        assert mine[0].get_x() == 0 and round(mine[-1].get_x() + mine[-1].get_width(), 9) == 1
+    # 每段旁边有 2px 的底色缝
+    assert {matplotlib.colors.to_hex(b.get_edgecolor()) for b in _bars(ax)} == {figures.SURFACE}
+    assert "n = 22" in _texts(fig) and "n = 1" in _texts(fig)
+
+
+def test_failure_colors_follow_the_group_not_its_rank():
+    # 没有“F→P 断言弱”这一组时，后面的组也不挪颜色
+    records = [
+        run_record("toy-a", "dsh-code", 1),
+        run_record("toy-b", "dsh-code", 1, f2p=False),
+    ]
+    fig = figures.failure_figure(_part(records), split="test")
+    ax = fig.axes[0]
+    colors = {matplotlib.colors.to_hex(b.get_facecolor()) for b in _bars(ax)}
+    index = {key: i for i, (key, _, _) in enumerate(figures.GROUPS)}
+    expected = {figures.PALETTE[index["f2p"]], figures.PALETTE[index["not_reproduced"]]}
+    assert colors == expected
+    # 图例只列出现过的组，顺序和堆叠一样
+    legend = [t.get_text() for t in ax.get_legend().get_texts()]
+    labels = {key: label for key, label, _ in figures.GROUPS}
+    assert legend == [labels["f2p"], labels["not_reproduced"]]
+
+
+def test_failure_legend_reads_row_by_row_in_stacking_order():
+    # 6 组分两行：从左到右、从上到下读，和横条里从左到右的顺序一样
+    kinds = [
+        {},
+        {"no_assertions": ["tests/test_toy_a.py::test_bug"]},
+        {"f2p": False},
+        {"f2p": False, "reason": "not every test passes after the fix"},
+        {"f2p": False, "reason": NO_TESTS},
+        {"f2p": False, "out_of_scope": ["src/calc/ops.py"]},
+    ]
+    records = [run_record("toy-a", "dsh-code", i + 1, **kw) for i, kw in enumerate(kinds)]
+    fig = figures.failure_figure(_part(records), split="test")
+    texts = fig.axes[0].get_legend().get_texts()
+    boxes = _boxes(fig, texts)
+    order = sorted(range(len(texts)), key=lambda i: (-round(boxes[i].y0), boxes[i].x0))
+    reading = [texts[i].get_text() for i in order]
+    assert reading == [label for _, label, _ in figures.GROUPS[:6]]
+    assert len({round(b.y0) for b in boxes}) == 2
+
+
+# --- 写文件 --------------------------------------------------------------------------
+
+
+def test_write_draws_three_figures_per_split(tmp_path):
+    report = build(_records("test") + _records("dev"), resamples=200)
+    drawn = figures.write(report, tmp_path / "figures")
+    assert {split: sorted(kinds) for split, kinds in drawn.items()} == {
+        "test": ["cost", "failures", "main"],
+        "dev": ["cost", "failures", "main"],
+    }
+    assert sorted(p.name for p in (tmp_path / "figures").iterdir()) == [
+        "cost-dev.svg", "cost-test.svg", "failures-dev.svg",
+        "failures-test.svg", "main-dev.svg", "main-test.svg",
+    ]  # fmt: skip
+    for kinds in drawn.values():
+        for path in kinds.values():
+            _svg_root(path)
+    # 文字转成了路径，原文留在注释里，配置名能搜到
+    assert "<!-- dsh-code -->" in drawn["test"]["main"].read_text()
+
+
+def test_figures_are_byte_for_byte_reproducible(tmp_path):
+    report = build(_records(), resamples=200)
+    a = figures.write(report, tmp_path / "a")
+    b = figures.write(report, tmp_path / "b")
+    for kind, path in a["test"].items():
+        assert path.read_bytes() == b["test"][kind].read_bytes()
+
+
+def test_write_leaves_global_matplotlib_settings_alone(tmp_path):
+    report = build(_records(), resamples=200)
+    with matplotlib.rc_context():
+        # 从默认设置开始比：别的测试要是改了全局设置，快照里就已经带着了
+        matplotlib.rcdefaults()
+        before = _settings()
+        figures.main_figure(report["splits"]["test"], split="test", level=0.95)
+        figures.write(report, tmp_path)
+        assert _settings() == before
+
+
+def _settings() -> dict:
+    # backend 起初是“自动选”的占位值，第一次用到时才定下来，不算改了设置
+    return {k: v for k, v in matplotlib.rcParams.copy().items() if k != "backend"}
+
+
+def test_write_skips_figures_without_data(tmp_path):
+    # 全是基础设施错误：没有成功率、没有费用，只剩失败类型分布
+    records = [run_record("toy-a", "dsh-code", 1, exit_reason="infra_error")]
+    drawn = figures.write(build(records, resamples=200), tmp_path)
+    assert {s: list(k) for s, k in drawn.items()} == {"test": ["failures"]}
+    assert [p.name for p in tmp_path.iterdir()] == ["failures-test.svg"]
+
+
+def test_write_removes_stale_figures_only(tmp_path):
+    figures.write(build(_records("test") + _records("dev"), resamples=200), tmp_path)
+    (tmp_path / "notes.svg").write_text("<svg/>")
+    figures.write(build(_records("test"), resamples=200), tmp_path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "cost-test.svg", "failures-test.svg", "main-test.svg", "notes.svg",
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize("kind", ["main", "cost", "failures"])
+def test_figures_use_the_light_surface(tmp_path, kind):
+    drawn = figures.write(build(_records(), resamples=200), tmp_path)
+    assert figures.SURFACE in drawn["test"][kind].read_text()
