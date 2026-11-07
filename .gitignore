@@ -23,6 +23,10 @@ trajectories/
 *.zst
 # fixtures/ 里是挑出来给适配器当测试样例的轨迹，要进 git
 !fixtures/**
+# tasks/ 下是按字节固定的题目快照：碰巧叫 logs/、trajectories/ 或 *.eval 的也要进 git
+!tasks/**/logs/
+!tasks/**/trajectories/
+!tasks/**/*.eval
 
 # API key 只从环境变量读，不落文件
 .env
