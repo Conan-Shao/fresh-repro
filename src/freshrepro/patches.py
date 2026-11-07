@@ -113,3 +113,10 @@ def new_file_patch(path: str, text: str) -> str:
         f"@@ -0,0 +1,{len(lines)} @@\n"
     )
     return header + "".join("+" + line for line in lines)
+
+
+def only_tests(text: str) -> str:
+    """补丁里只改测试文件的部分（判分第 2 步的规则），每个文件的内容原样保留。"""
+    from freshrepro.testfiles import is_test_file
+
+    return "".join(p.text for p in split_patch(text) if all(is_test_file(x) for x in p.paths))
