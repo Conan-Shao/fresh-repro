@@ -11,7 +11,7 @@ from conftest import TOY_TEST
 from freshrepro.agents import AGENTS
 from freshrepro.agents.base import Context, Usage, git
 from freshrepro.grader import NO_TESTS
-from freshrepro.inspect_task import evaluate, prompt, sample
+from freshrepro.inspect_task import GRADE_KEY, evaluate, prompt, records, sample
 from freshrepro.results import Tokens
 from freshrepro.task import load_task
 
@@ -20,7 +20,9 @@ QUICK = {"after_runs": 1, "mutation_score": False}
 
 def _run(task_dir, agent, *, tmp_path, **kwargs):
     kwargs.setdefault("grade_options", QUICK)
-    return evaluate([load_task(task_dir)], agent, "test-agent", log_dir=tmp_path / "logs", **kwargs)
+    done = evaluate([load_task(task_dir)], agent, "test-agent", log_dir=tmp_path / "logs", **kwargs)
+    assert done.finished
+    return done.records
 
 
 # --- Sample --------------------------------------------------------------------------
@@ -140,3 +142,46 @@ def test_grader_exception_is_an_infra_error(make_toy_task, tmp_path, monkeypatch
 def test_only_local_sandbox_for_now(make_toy_task, tmp_path):
     with pytest.raises(NotImplementedError, match="docker"):
         _run(make_toy_task(), AGENTS["oracle"], tmp_path=tmp_path, sandbox="docker")
+
+
+def test_grader_failure_keeps_what_the_agent_spent(make_toy_task, tmp_path, monkeypatch):
+    import freshrepro.inspect_task as it
+
+    async def agent(sb, ctx):
+        u = Usage.zero()
+        return u.model_copy(update={"cost_usd": 0.4, "turns": 3})
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("grader container gone")
+
+    monkeypatch.setattr(it, "grade_in_snapshot", broken)
+    (r,) = _run(make_toy_task(), agent, tmp_path=tmp_path)
+    assert r.infra and r.cost_usd == 0.4 and r.turns == 3 and r.over_budget
+
+
+def _log(tmp_path):
+    from inspect_ai.log import read_eval_log
+
+    (path,) = (tmp_path / "logs").glob("*.eval")
+    return read_eval_log(str(path))
+
+
+def test_unfinished_eval_keeps_only_graded_samples(make_toy_task, tmp_path):
+    td = load_task(make_toy_task())
+    _run(td.path, AGENTS["oracle"], tmp_path=tmp_path, epochs=2)
+    log = _log(tmp_path)
+    del log.samples[1].store[GRADE_KEY]  # 第 2 次还没判完分就被中断
+    assert [r.run for r in records(log, [td], "x", finished_only=True)] == [1]
+    full = records(log, [td], "x")
+    assert [r.exit_reason for r in full] == ["done", "infra_error"]
+
+
+def test_empty_retry_message_still_makes_a_record(make_toy_task, tmp_path):
+    from inspect_ai.log import EvalError
+
+    td = load_task(make_toy_task())
+    _run(td.path, AGENTS["noop"], tmp_path=tmp_path)
+    log = _log(tmp_path)
+    log.samples[0].error_retries = [EvalError(message="", traceback="", traceback_ansi="")]
+    first, second = records(log, [td], "x")
+    assert first.infra and first.error == "sample error" and not second.infra

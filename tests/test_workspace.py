@@ -58,3 +58,19 @@ def test_snapshot_files_are_what_snapshot_copies(tmp_path):
     assert files == copied
     assert files["data/blob.bin"] == b"\xff\x00"
     assert "src/calc/stale.pyc" not in files
+
+
+def test_snapshot_files_only_copies_plain_files(tmp_path):
+    import os
+
+    import pytest
+
+    from freshrepro.workspace import WorkspaceError
+
+    write(tmp_path / "repo", TOY_BASE)
+    (tmp_path / "repo/run.sh").write_text("#!/bin/sh\n")
+    os.chmod(tmp_path / "repo/run.sh", 0o755)
+    (tmp_path / "repo/link.py").symlink_to("src/calc/ops.py")
+    with pytest.raises(WorkspaceError) as info:
+        snapshot_files(tmp_path / "repo")
+    assert "run.sh is executable" in str(info.value) and "link.py is a symlink" in str(info.value)

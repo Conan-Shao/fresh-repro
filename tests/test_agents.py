@@ -9,7 +9,13 @@ import yaml
 from conftest import TOY_BASE, TOY_TEST, write
 
 from freshrepro.agents import AGENTS, AgentConfig, ConfigError, agent_for, load_config
-from freshrepro.agents.base import AgentResult, Usage, check_workspace, collect_patch
+from freshrepro.agents.base import (
+    NOT_CHANGES,
+    AgentResult,
+    Usage,
+    check_workspace,
+    collect_patch,
+)
 from freshrepro.task import load_task
 from freshrepro.workspace import snapshot
 
@@ -159,3 +165,24 @@ def test_collect_patch_excludes_caches_even_when_committed(tmp_path, make_toy_ta
     for junk in ("__pycache__", ".pyc", ".pyo", ".pytest_cache"):
         assert junk not in patch
     assert TOY_BASE["src/calc/ops.py"].strip() not in patch  # 源码没动
+
+
+def test_collect_patch_skips_everything_the_snapshot_skips(tmp_path, make_toy_task):
+    from freshrepro.workspace import IGNORED
+
+    task, work, sb = _workspace(tmp_path, make_toy_task)
+    write(work, TOY_TEST)
+    junk = {
+        "src/calc.egg-info/PKG-INFO": "x",
+        ".venv/bin/activate": "x",
+        ".ruff_cache/x": "x",
+        "src/calc/x.pyc": "x",
+    }
+    write(work, junk)
+    patch = asyncio.run(collect_patch(sb, task.base_commit))
+    assert "test_odd" in patch
+    for name in junk:
+        assert name not in patch
+    for name in IGNORED:
+        if name != ".git":
+            assert any(f"**/{name}" in spec for spec in NOT_CHANGES), name

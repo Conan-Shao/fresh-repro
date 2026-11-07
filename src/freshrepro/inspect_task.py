@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from inspect_ai import Task as InspectTask
@@ -131,33 +132,44 @@ def _first_line(text: str) -> str:
     return (text or "").strip().splitlines()[0] if (text or "").strip() else "unknown error"
 
 
-def records(log: EvalLog, task_dirs: Sequence[TaskDir], config: str) -> list[RunRecord]:
-    """Inspect 日志里的每个样本 -> results/ 的行，按题目和第几次排序。"""
+def records(
+    log: EvalLog, task_dirs: Sequence[TaskDir], config: str, *, finished_only: bool = False
+) -> list[RunRecord]:
+    """Inspect 日志里的每个样本 -> results/ 的行，按题目和第几次排序。
+
+    finished_only：评测没跑完（被中断）时只要判完分的样本；没跑完的样本不算基础设施错误。
+    """
     by_id = {td.task.id: td for td in task_dirs}
-    zero = Usage.zero()
     out: list[RunRecord] = []
     for s in sorted(log.samples or [], key=lambda s: (str(s.id), s.epoch)):
         task = by_id[str(s.id)].task
+        agent, g = s.store.get(AGENT_KEY), s.store.get(GRADE_KEY)
+        if finished_only and g is None:
+            continue
+        # agent 跑完了才有用量；判分器出错时钱也已经花了，照样记上
+        a = AgentResult.model_validate(agent) if agent is not None else None
+        spent = a or Usage.zero()
 
-        def infra(message: str, task=task, run=s.epoch) -> RunRecord:
+        def infra(message: str, task=task, run=s.epoch, spent=spent, a=a) -> RunRecord:
             return make_record(
                 task, config=config, run=run, exit_reason="infra_error", grade=None,
-                tokens=zero.tokens, cost_usd=0.0, seconds=0.0, turns=0, tool_calls=0,
-                error=message,
+                tokens=spent.tokens, cost_usd=spent.cost_usd, seconds=a.seconds if a else 0.0,
+                turns=spent.turns, tool_calls=spent.tool_calls,
+                error=message.strip() or "sample error",
             )  # fmt: skip
 
-        out.extend(infra(retry.message) for retry in s.error_retries or [])
+        out.extend(
+            infra(retry.message, spent=Usage.zero(), a=None) for retry in s.error_retries or []
+        )
         if s.error is not None:
-            out.append(infra(s.error.message or "sample error"))
+            out.append(infra(s.error.message))
             continue
-        agent, g = s.store.get(AGENT_KEY), s.store.get(GRADE_KEY)
-        if agent is None or g is None:
+        if a is None or g is None:
             score = (s.scores or {}).get(SCORER)
             meta = (score.metadata or {}).get(META_KEY, {}) if score else {}
             reason = meta.get("grader_error") or "the sample left no agent result or grade"
             out.append(infra(f"grader: {_first_line(reason)}"))
             continue
-        a = AgentResult.model_validate(agent)
         out.append(
             make_record(
                 task,
@@ -176,6 +188,14 @@ def records(log: EvalLog, task_dirs: Sequence[TaskDir], config: str) -> list[Run
     return out
 
 
+@dataclass(frozen=True)
+class Evaluated:
+    records: list[RunRecord]
+    finished: bool
+    """Inspect 评测有没有跑完；没跑完时 records 只有判完分的样本。"""
+    error: str = ""
+
+
 def evaluate(
     task_dirs: Sequence[TaskDir],
     agent: Agent,
@@ -188,8 +208,11 @@ def evaluate(
     retries: int = 0,
     grade_options: dict | None = None,
     display: str = "none",
-) -> list[RunRecord]:
-    """跑一个配置，返回 results/ 的行（还没写文件）。Inspect 日志写在 log_dir。"""
+) -> Evaluated:
+    """跑一个配置，返回 results/ 的行（还没写文件）。Inspect 日志写在 log_dir。
+
+    评测被中断或出错时不抛异常：已经判完分的样本照样返回，finished 为 False。
+    """
     task = build_task(
         task_dirs, agent, name=f"freshrepro-{config}", sandbox=sandbox, grade_options=grade_options
     )
@@ -203,11 +226,19 @@ def evaluate(
         fail_on_error=False,
         display=display,
     )
-    if log.status != "success":
-        raise RuntimeError(
-            f"the Inspect eval did not finish: {log.error.message if log.error else log.status}"
-        )
-    return records(log, task_dirs, config)
+    finished = log.status == "success"
+    error = "" if finished else (log.error.message if log.error else log.status)
+    return Evaluated(records(log, task_dirs, config, finished_only=not finished), finished, error)
 
 
-__all__ = ["GRADE_KEY", "PROMPT", "build_task", "checks", "evaluate", "prompt", "records", "sample"]
+__all__ = [
+    "GRADE_KEY",
+    "PROMPT",
+    "Evaluated",
+    "build_task",
+    "checks",
+    "evaluate",
+    "prompt",
+    "records",
+    "sample",
+]

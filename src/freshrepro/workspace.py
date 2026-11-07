@@ -60,14 +60,25 @@ def snapshot(repo: Path, work: Path) -> str:
 
 
 def snapshot_files(repo: Path) -> dict[str, bytes]:
-    """snapshot 会拷过去的文件：相对路径 -> 内容。用来在沙箱里建同样的工作区。"""
-    out = {}
+    """snapshot 会拷过去的文件：相对路径 -> 内容。用来在沙箱里建同样的工作区。
+
+    沙箱里只能写出普通文件：碰到符号链接或可执行文件就抛 WorkspaceError，
+    否则沙箱里的提交号会和 snapshot 的不一样。
+    """
+    out, problems = {}, []
     for path in sorted(repo.rglob("*")):
         parts = path.relative_to(repo).parts
         if any(fnmatch.fnmatch(part, pattern) for part in parts for pattern in IGNORED):
             continue
-        if path.is_file():
-            out["/".join(parts)] = path.read_bytes()
+        name = "/".join(parts)
+        if path.is_symlink():
+            problems.append(f"{name} is a symlink")
+        elif path.is_file():
+            if path.stat().st_mode & 0o111:
+                problems.append(f"{name} is executable")
+            out[name] = path.read_bytes()
+    if problems:
+        raise WorkspaceError(f"{repo}: only plain files can be copied: {'; '.join(problems)}")
     return out
 
 

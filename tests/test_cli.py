@@ -127,3 +127,17 @@ def test_run_bad_config(make_toy_task, tmp_path, capsys):
                              sandbox="docker")  # fmt: skip
     assert main(["run", "--config", str(cfg), *common]) == 2
     assert "fixtures" in capsys.readouterr().err
+
+
+def test_run_skips_tasks_without_a_snapshot(make_toy_task, tmp_path, capsys):
+    cfg, common = _run_setup(make_toy_task, tmp_path)
+    real = tmp_path / "tasks" / "calc-12"
+    shutil.copytree(tmp_path / "tasks" / "toy-calc", real)
+    shutil.rmtree(real / "repo")
+    data = yaml.safe_load((real / "task.yaml").read_text())
+    data.update(id="calc-12", repo="someone/calc")
+    (real / "task.yaml").write_text(yaml.safe_dump(data))
+    assert main(["run", "--config", str(cfg), "--run-id", "r3", "--fast", *common]) == 0
+    assert "skipping 1 tasks" in capsys.readouterr().err
+    assert main(["run", "--config", str(cfg), "--run-id", "r4", *common, "calc-12"]) == 2
+    assert "calc-12" in capsys.readouterr().err

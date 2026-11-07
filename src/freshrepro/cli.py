@@ -98,13 +98,27 @@ def _run(args: argparse.Namespace) -> int:
     except (ConfigError, TaskFormatError, NotImplementedError) as exc:
         print(exc, file=sys.stderr)
         return 2
+    if config.sandbox == "local":
+        # local 沙箱的工作区从 repo/ 快照建，只有玩具题有；真实题目在镜像里跑
+        no_snapshot = [td.task.id for td in task_dirs if td.repo_snapshot is None]
+        if no_snapshot and args.tasks:
+            print(f"no repo/ snapshot for the local sandbox: {', '.join(no_snapshot)}",
+                  file=sys.stderr)  # fmt: skip
+            return 2
+        task_dirs = [td for td in task_dirs if td.repo_snapshot is not None]
+        if no_snapshot:
+            print(f"skipping {len(no_snapshot)} tasks without a repo/ snapshot "
+                  "(they run in their image, not the local sandbox)", file=sys.stderr)  # fmt: skip
+        if not task_dirs:
+            print(f"no task in {args.tasks_dir} can run in the local sandbox", file=sys.stderr)
+            return 2
     run_id = args.run_id or f"{config.name}-{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
     out = args.results_dir / run_id
     if runs_file(out).exists():
         print(f"{runs_file(out)} already exists; pick another --run-id", file=sys.stderr)
         return 2
     try:
-        records = evaluate(
+        done = evaluate(
             task_dirs,
             agent,
             config.name,
@@ -116,15 +130,24 @@ def _run(args: argparse.Namespace) -> int:
             grade_options={"after_runs": 1, "mutation_score": False} if args.fast else None,
             display=args.display,
         )
-    except NotImplementedError as exc:
+    except (NotImplementedError, WorkspaceError) as exc:
         print(exc, file=sys.stderr)
         return 2
-    for record in records:
+    logs = args.log_dir / run_id
+    if not done.finished:
+        print(
+            f"the Inspect eval did not finish ({done.error}); writing the "
+            f"{len(done.records)} graded runs. Inspect logs: {logs}",
+            file=sys.stderr,
+        )
+    if not done.records:
+        return 1
+    for record in done.records:
         append_run(out, record)
     loaded, sources = load_results(out)
     print(report.render(report.build(loaded, sources=sources)))
-    print(f"\nresults: {runs_file(out)}\nInspect logs: {args.log_dir / run_id}")
-    return 0
+    print(f"\nresults: {runs_file(out)}\nInspect logs: {logs}")
+    return 0 if done.finished else 1
 
 
 def _report(args: argparse.Namespace) -> int:
