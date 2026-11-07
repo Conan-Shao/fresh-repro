@@ -191,6 +191,7 @@ def _report(args: argparse.Namespace) -> int:
         resamples=args.resamples,
         seed=args.seed,
         level=args.level,
+        weak_score=args.weak_score,
     )
     if args.out:
         for path in report.write(built, args.out):
@@ -252,6 +253,9 @@ def main(argv: list[str] | None = None) -> int:
     rep.add_argument("--resamples", type=int, default=10_000, help="bootstrap 次数")
     rep.add_argument("--seed", type=int, default=0, help="bootstrap 的随机种子")
     rep.add_argument("--level", type=float, default=0.95, help="置信水平")
+    rep.add_argument(
+        "--weak-score", type=float, default=0.5, help="失败归因：变异分数低于它算断言太弱"
+    )
 
     args = parser.parse_args(argv)
     if args.command == "run":
@@ -270,6 +274,8 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--resamples must be at least 1")
         if not 0 < args.level < 1:
             parser.error("--level must be between 0 and 1")
+        if not 0 <= args.weak_score <= 1:
+            parser.error("--weak-score must be between 0 and 1")
         return _report(args)
     if args.runs < 1:
         parser.error("--runs must be at least 1")
