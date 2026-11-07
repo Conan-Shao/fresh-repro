@@ -20,14 +20,15 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import matplotlib
+import matplotlib.style
 from matplotlib.axes import Axes
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.patches import Patch
-from matplotlib.ticker import FormatStrFormatter, PercentFormatter
+from matplotlib.ticker import Formatter, PercentFormatter
 from matplotlib.transforms import Bbox
 
-from freshrepro.report import _level, _pct
+from freshrepro.report import level_text, pct
 
 SURFACE = "#fcfcfb"
 INK = "#0b0b0b"
@@ -80,7 +81,8 @@ _STYLE = {
 
 @contextlib.contextmanager
 def _style() -> Iterator[None]:
-    with matplotlib.rc_context(_STYLE):
+    """先回到 matplotlib 自带的默认设置再套 _STYLE：本机的 matplotlibrc 不影响输出。退出时恢复。"""
+    with matplotlib.style.context(["default", _STYLE]):
         yield
 
 
@@ -189,7 +191,7 @@ def main_figure(part: dict, *, split: str, level: float) -> Figure | None:
         )
         for y, s in have:
             ax.annotate(
-                _pct(s["rate"]),
+                pct(s["rate"]),
                 (s["rate"], y),
                 xytext=(0, 7),
                 textcoords="offset points",
@@ -205,18 +207,26 @@ def main_figure(part: dict, *, split: str, level: float) -> Figure | None:
             ax,
             title=f"F→P success rate by config ({split} split)",
             subtitle="Dot: mean over tasks of each task's F→P share · "
-            f"bar: {_level(level)} interval, bootstrap over tasks",
+            f"bar: {level_text(level)} interval, bootstrap over tasks",
             top=top,
             right=0.35,
         )
     return fig
 
 
-def _money_formatter(ax: Axes) -> FormatStrFormatter:
-    ticks = ax.xaxis.get_majorticklocs()
-    step = ticks[1] - ticks[0] if len(ticks) > 1 else 1
-    digits = max(2, math.ceil(-math.log10(step) - 1e-9))
-    return FormatStrFormatter(f"$%.{digits}f")
+class _Dollars(Formatter):
+    """$0.25 这样的刻度：小数位数按这一组刻度的间隔定，至少两位，够把间隔写准（0.025 要三位）。"""
+
+    digits = 2
+
+    def format_ticks(self, values: list[float]) -> list[str]:
+        locs = sorted(values)
+        step = min((b - a for a, b in zip(locs, locs[1:], strict=False)), default=1.0)
+        self.digits = next((d for d in range(2, 10) if abs(round(step, d) - step) < 1e-12), 10)
+        return [self(x) for x in values]
+
+    def __call__(self, x: float, pos: int | None = None) -> str:
+        return f"${x:.{self.digits}f}"
 
 
 _LABEL_SPOTS = (
@@ -255,12 +265,7 @@ def _label_points(
             )
             box = text.get_window_extent(renderer)
             text.remove()
-            if (
-                area.containsx(box.x0)
-                and area.containsx(box.x1)
-                and area.containsy(box.y0)
-                and area.containsy(box.y1)
-            ):
+            if area.x0 <= box.x0 and box.x1 <= area.x1 and area.y0 <= box.y0 and box.y1 <= area.y1:
                 fits.append(((dx, dy, ha, va), box))
         clear = [f for f in fits if not any(f[1].overlaps(t) for t in taken)]
         (dx, dy, ha, va), box = (clear or fits or [(_LABEL_SPOTS[0], None)])[0]
@@ -289,7 +294,7 @@ def cost_figure(part: dict, *, split: str, level: float) -> Figure | None:
         ax.set_xlim(0, xmax)
         ax.set_ylim(0, 1)
         ax.yaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
-        ax.xaxis.set_major_formatter(_money_formatter(ax))
+        ax.xaxis.set_major_formatter(_Dollars())
         ax.grid(color=GRID, linewidth=0.8)
         ax.set_axisbelow(True)
         ax.vlines(
@@ -321,7 +326,7 @@ def cost_figure(part: dict, *, split: str, level: float) -> Figure | None:
             ax,
             title=f"Cost vs. F→P success rate ({split} split)",
             subtitle="Cost excludes runs with infrastructure errors · "
-            f"bar: {_level(level)} interval, bootstrap over tasks",
+            f"bar: {level_text(level)} interval, bootstrap over tasks",
             top=0.8,
             right=0.3,
             note=note,

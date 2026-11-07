@@ -231,6 +231,11 @@ def test_report_md_links_each_figure_beside_its_table(tmp_path):
         assert f"](figures/cost-{split}.svg)" in _section(text, "成本")
         assert f"](figures/failures-{split}.svg)" in _section(text, "失败归因")
     assert "![F→P 成功率和 95% 区间](figures/main-test.svg)" in md
+    # 图例是英文：每一组都写明对应上表的哪几类
+    (note,) = [line for line in _section(md, "失败归因").splitlines() if line.startswith("图例")]
+    assert "Fails after the fix = 修复后没全过" in note
+    assert "Did not reproduce = 只有弱复现 + 没复现（修复前就通过）" in note
+    assert note.count(" = ") == 8
     for link in md.split("](")[1:]:
         assert (tmp_path / link.split(")")[0]).is_file()
     # 打到标准输出时没有图，也就没有链接
