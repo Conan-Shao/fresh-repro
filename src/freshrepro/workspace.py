@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import shutil
 import subprocess
@@ -20,9 +21,9 @@ GIT_IDENTITY = {
     "GIT_COMMITTER_EMAIL": "toy@fresh-repro.invalid",
     "GIT_COMMITTER_DATE": "2026-01-01T00:00:00+0000",
 }
-_IGNORE = shutil.ignore_patterns(
-    ".git", "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache", "*.egg-info", ".venv"
-)
+IGNORED = (".git", "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache", "*.egg-info", ".venv")
+"""建快照时跳过的文件和目录（按名字匹配，任何一层）。"""
+_IGNORE = shutil.ignore_patterns(*IGNORED)
 
 
 class WorkspaceError(Exception):
@@ -56,6 +57,30 @@ def snapshot(repo: Path, work: Path) -> str:
     shutil.copytree(repo, work, ignore=_IGNORE)
     git(work, "init", "-q", "-b", "main")
     return commit_all(work, "base")
+
+
+def snapshot_files(repo: Path) -> dict[str, bytes]:
+    """snapshot 会拷过去的文件：相对路径 -> 内容。用来在沙箱里建同样的工作区。"""
+    out = {}
+    for path in sorted(repo.rglob("*")):
+        parts = path.relative_to(repo).parts
+        if any(fnmatch.fnmatch(part, pattern) for part in parts for pattern in IGNORED):
+            continue
+        if path.is_file():
+            out["/".join(parts)] = path.read_bytes()
+    return out
+
+
+SETUP_SCRIPT = "\n".join(
+    [
+        *(f"export {k}='{v}'" for k, v in GIT_IDENTITY.items()),
+        "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1",
+        "git init -q -b main",
+        "git add -A",
+        "git commit -q --no-verify -m base",
+    ]
+)
+"""在拷好 snapshot_files 的目录里执行，得到和 snapshot 一样的提交。"""
 
 
 def apply_patch(work: Path, patch: Path) -> None:

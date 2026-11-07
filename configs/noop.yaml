@@ -1,0 +1,4 @@
+# 对照：什么都不改，应该全挂。不调模型。
+name: noop
+agent: noop
+sandbox: local

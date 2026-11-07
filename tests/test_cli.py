@@ -72,3 +72,58 @@ def test_selfcheck_skips_tasks_without_a_local_workspace(make_toy_task, tmp_path
     assert main(["selfcheck", "--fast", "--tasks-dir", str(tasks)]) == 0
     out = capsys.readouterr().out
     assert "skipped" in out and "1 ok, 1 skipped" in out
+
+
+# --- fresh-repro run ------------------------------------------------------------------
+
+
+def _run_setup(make_toy_task, tmp_path, **config):
+    tasks = tmp_path / "tasks"
+    tasks.mkdir()
+    shutil.copytree(make_toy_task(), tasks / "toy-calc")
+    data = {"name": "oracle", "agent": "oracle", "sandbox": "local", **config}
+    cfg = tmp_path / f"{data['name']}.yaml"
+    cfg.write_text(yaml.safe_dump(data))
+    common = ["--tasks-dir", str(tasks), "--results-dir", str(tmp_path / "results")]
+    common += ["--log-dir", str(tmp_path / "logs"), "--display", "none"]
+    return cfg, common
+
+
+def test_run_writes_results_and_prints_the_report(make_toy_task, tmp_path, capsys):
+    cfg, common = _run_setup(make_toy_task, tmp_path)
+    assert main(["run", "--config", str(cfg), "--run-id", "r1", *common]) == 0
+    lines = (tmp_path / "results/r1/runs.jsonl").read_text().splitlines()
+    (record,) = [json.loads(line) for line in lines]
+    assert record["task"] == "toy-calc" and record["config"] == "oracle"
+    assert record["grade"]["f2p"] and record["grade"]["mutation"]["tested"] > 0  # 默认判分选项
+    out = capsys.readouterr().out
+    assert "# 评测结果" in out and "| oracle | 1 | 1 | 100.0% |" in out
+    assert (tmp_path / "logs/r1").is_dir()
+
+
+def test_run_picks_tasks_and_epochs(make_toy_task, tmp_path):
+    cfg, common = _run_setup(make_toy_task, tmp_path)
+    args = ["run", "--config", str(cfg), "--run-id", "r2", "--epochs", "2", "--fast", *common]
+    assert main([*args, "toy-calc"]) == 0
+    assert len((tmp_path / "results/r2/runs.jsonl").read_text().splitlines()) == 2
+
+
+def test_run_refuses_an_existing_run_id(make_toy_task, tmp_path, capsys):
+    cfg, common = _run_setup(make_toy_task, tmp_path)
+    (tmp_path / "results/r1").mkdir(parents=True)
+    (tmp_path / "results/r1/runs.jsonl").write_text("")
+    assert main(["run", "--config", str(cfg), "--run-id", "r1", *common]) == 2
+    assert "already" in capsys.readouterr().err
+
+
+def test_run_unknown_task(make_toy_task, tmp_path, capsys):
+    cfg, common = _run_setup(make_toy_task, tmp_path)
+    assert main(["run", "--config", str(cfg), *common, "toy-nope"]) == 2
+    assert "toy-nope" in capsys.readouterr().err
+
+
+def test_run_bad_config(make_toy_task, tmp_path, capsys):
+    cfg, common = _run_setup(make_toy_task, tmp_path, name="opencode", agent="opencode",
+                             sandbox="docker")  # fmt: skip
+    assert main(["run", "--config", str(cfg), *common]) == 2
+    assert "fixtures" in capsys.readouterr().err
