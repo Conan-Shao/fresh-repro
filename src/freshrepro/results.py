@@ -17,6 +17,7 @@ infra_error 的行只用来算基础设施错误率和实际花掉的钱。
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -27,7 +28,7 @@ from typing import Annotated, Literal, get_args
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from freshrepro.grader import Grade
-from freshrepro.task import Split, Task, TaskId
+from freshrepro.task import Split, Task, TaskId, validation_messages
 
 RUNS_FILE = "runs.jsonl"
 
@@ -133,6 +134,8 @@ class GradeRecord(BaseModel):
                 problems.append("tests: an F→P run has at least one test")
             if self.weak:
                 problems.append("weak: an F→P run is not a weak reproduction")
+            if self.flaky:
+                problems.append("flaky: an F→P run has no flaky tests")
         else:
             if not self.reason.strip():
                 problems.append("reason: say why the run is not F→P")
@@ -268,12 +271,12 @@ def append_run(path: str | Path, record: RunRecord) -> None:
         f.write(record.model_dump_json() + "\n")
 
 
-def _errors(exc: ValidationError) -> str:
-    parts = []
-    for e in exc.errors():
-        loc = ".".join(str(x) for x in e["loc"])
-        parts.append(f"{loc}: {e['msg']}" if loc else e["msg"])
-    return "; ".join(parts)
+def _display(file: Path) -> str:
+    """当前目录下的文件写相对路径，这样报告里的来源不随机器变。"""
+    try:
+        return str(file.resolve().relative_to(Path.cwd().resolve()))
+    except ValueError:
+        return str(file)
 
 
 def load_runs(*paths: str | Path) -> list[RunRecord]:
@@ -282,23 +285,40 @@ def load_runs(*paths: str | Path) -> list[RunRecord]:
     行之间：同一题、同一配置、同一个 run 号只能有一行不是 infra_error；
     同一题在所有行里的 split 和 max_usd 一样。有问题就抛 ResultsError，一次列出全部。
     """
+    return load_results(*paths)[0]
+
+
+def load_results(*paths: str | Path) -> tuple[list[RunRecord], list[dict]]:
+    """load_runs，另外返回每个文件的来源：路径、行数、sha256（就是解析的那份字节）。"""
     problems: list[str] = []
     records: list[tuple[str, RunRecord]] = []
+    sources: list[dict] = []
     for path in paths:
         file = runs_file(path)
         try:
-            lines = file.read_text(encoding="utf-8").splitlines()
+            data = file.read_bytes()
+            lines = data.decode("utf-8").splitlines()
         except OSError as exc:
             problems.append(f"{file}: cannot read: {exc.strerror or exc}")
             continue
+        except UnicodeDecodeError as exc:
+            problems.append(f"{file}: not UTF-8 at byte {exc.start}")
+            continue
+        count = 0
         for number, line in enumerate(lines, 1):
             if not line.strip():
                 continue
+            count += 1
             where = f"{file}:{number}"
             try:
                 records.append((where, RunRecord.model_validate_json(line)))
             except ValidationError as exc:
-                problems.append(f"{where}: {_errors(exc)}")
+                problems.append(
+                    f"{where}: " + "; ".join(validation_messages(exc, yaml_hints=False))
+                )
+        sources.append(
+            {"path": _display(file), "records": count, "sha256": hashlib.sha256(data).hexdigest()}
+        )
 
     seen: dict[tuple[str, str, int], list[str]] = defaultdict(list)
     task_values: dict[str, dict[str, dict[object, str]]] = defaultdict(lambda: defaultdict(dict))
@@ -320,7 +340,7 @@ def load_runs(*paths: str | Path) -> list[RunRecord]:
                 problems.append(f"{task}: {name} differs between lines: {listed}")
     if problems:
         raise ResultsError(problems)
-    return [r for _, r in records]
+    return [r for _, r in records], sources
 
 
 __all__ = [
@@ -334,6 +354,7 @@ __all__ = [
     "RunRecord",
     "Tokens",
     "append_run",
+    "load_results",
     "load_runs",
     "make_record",
     "runs_file",

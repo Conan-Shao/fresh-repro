@@ -149,6 +149,11 @@ def test_one_run_per_task_uses_mcnemar():
     assert c.test == "mcnemar" and c.p == pytest.approx(2 / 2**6)
 
 
+def test_nothing_to_pair():
+    c = compare("a", _outcomes({"toy-a": "11111"}), "b", {})
+    assert c.tasks == 0 and c.test == "none" and c.conclusion == "没有可配对的题"
+
+
 def test_only_tasks_in_both_are_paired():
     base = _outcomes({"toy-a": "11111", "toy-b": "00000"})
     now = _outcomes({"toy-a": "11111", "toy-c": "11111"})

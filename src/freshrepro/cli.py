@@ -83,10 +83,10 @@ def _selfcheck(args: argparse.Namespace) -> int:
 def _report(args: argparse.Namespace) -> int:
     # 统计要导入 IntelliPandora（约 1.5 秒），只在出报告时导入
     from freshrepro import report
-    from freshrepro.results import ResultsError, load_runs
+    from freshrepro.results import ResultsError, load_results
 
     try:
-        records = load_runs(*args.results)
+        records, sources = load_results(*args.results)
     except ResultsError as exc:
         print(f"results are not valid:\n{exc}", file=sys.stderr)
         return 1
@@ -95,7 +95,7 @@ def _report(args: argparse.Namespace) -> int:
         return 1
     built = report.build(
         records,
-        sources=report.describe(args.results),
+        sources=sources,
         k=args.k,
         resamples=args.resamples,
         seed=args.seed,

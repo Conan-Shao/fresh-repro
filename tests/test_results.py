@@ -18,6 +18,7 @@ from freshrepro.results import (
     ResultsError,
     RunRecord,
     append_run,
+    load_results,
     load_runs,
     make_record,
     runs_file,
@@ -191,6 +192,8 @@ def test_grade_invariants():
     assert "tests" in _problems(run_data(f2p=True, tests=[]))
     assert "mutation" in _problems(run_data(f2p=False, mutation=mutation_record(1, 2)))
     assert "weak" in _problems(run_data(f2p=True, weak=True))
+    node = "tests/test_toy_a.py::test_bug"
+    assert "flaky" in _problems(run_data(f2p=True, flaky=[node]))
     assert "flaky" in _problems(run_data(f2p=False, flaky=["tests/test_other.py::test_x"]))
     bad = run_data(f2p=False, no_assertions=["tests/test_other.py::test_x"])
     assert "no_assertions" in _problems(bad)
@@ -319,3 +322,37 @@ def test_missing_path_is_an_error(tmp_path):
     with pytest.raises(ResultsError) as info:
         load_runs(tmp_path / "nope")
     assert "nope" in str(info.value)
+
+
+def test_not_utf8_is_a_problem_not_a_crash(tmp_path):
+    path = tmp_path / RUNS_FILE
+    path.write_bytes(_line().encode() + b"\n\xff\xfe\n")
+    with pytest.raises(ResultsError) as info:
+        load_runs(path)
+    assert "not UTF-8" in str(info.value)
+
+
+def test_messages_have_no_pydantic_prefix_or_yaml_hints(tmp_path):
+    data = run_data(cost_usd=0.6, max_usd=0.5)
+    data["over_budget"] = False
+    data["task"] = 123
+    path = _write(tmp_path / RUNS_FILE, json.dumps(data))
+    with pytest.raises(ResultsError) as info:
+        load_runs(path)
+    text = str(info.value)
+    assert "task: Input should be a valid string" in text
+    assert "Value error" not in text and "YAML" not in text
+
+
+def test_sources_describe_the_bytes_that_were_parsed(tmp_path, monkeypatch):
+    import hashlib
+
+    path = _write(tmp_path / "results" / "r" / RUNS_FILE, _line(run=1), "", _line(run=2))
+    monkeypatch.chdir(tmp_path)
+    records, (source,) = load_results(tmp_path / "results" / "r")
+    assert len(records) == 2
+    assert source == {
+        "path": "results/r/runs.jsonl",  # 当前目录下写相对路径
+        "records": 2,
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }

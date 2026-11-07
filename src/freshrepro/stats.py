@@ -155,7 +155,7 @@ def compare(
     conclusion = {
         ip.BETTER: f"{now} 高于 {base}",
         ip.WORSE: f"{now} 低于 {base}",
-    }.get(verdict, "没有可靠差异")
+    }.get(verdict, "没有可靠差异" if out["tasks"] else "没有可配对的题")
     return Comparison(
         base=base,
         now=now,
