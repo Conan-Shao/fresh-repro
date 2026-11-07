@@ -75,6 +75,7 @@ jobs:
           python3 -c 'import json, os; json.dump({"since": os.environ["SINCE"], "until": os.environ["UNTIL"]}, open("mining/window.json", "w"))'
 
       - name: Mine
+        id: mine
         env:
           GITHUB_TOKEN: ${{ secrets.MINING_TOKEN || github.token }}
           USING_SECRET: ${{ secrets.MINING_TOKEN != '' }}
@@ -107,8 +108,18 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          MINE_OUTCOME: ${{ steps.mine.outcome }}
         run: |
+          if [ ! -f mining/window.json ]; then
+            echo "earlier steps failed before mining started: nothing to push"
+            exit 0
+          fi
           touch mining/candidates.jsonl mining/rejected.jsonl
+          # 挖失败了、又一条结果都没有（比如时间窗填错）：别拿空文件盖掉分支上已有的结果
+          if [ "$MINE_OUTCOME" != "success" ] && [ ! -s mining/candidates.jsonl ] && [ ! -s mining/rejected.jsonl ]; then
+            echo "mining failed without results: leaving $RESULTS_BRANCH as it is"
+            exit 0
+          fi
           {
             echo "### 3.2 挖候选 PR"
             echo

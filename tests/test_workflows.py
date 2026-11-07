@@ -64,6 +64,12 @@ def test_mining_results_go_to_their_own_branch_even_after_a_failure():
     (job,) = wf["jobs"].values()
     (push,) = [s for s in job["steps"] if "git push" in s.get("run", "")]
     assert push["if"] == "${{ !cancelled() }}"
+    # 挖之前就失败了、或者挖失败又一条结果都没有：不推，免得拿空文件盖掉已有的结果
+    assert push["env"]["MINE_OUTCOME"] == "${{ steps.mine.outcome }}"
+    assert (
+        "[ ! -f mining/window.json ]" in push["run"]
+        and '"$MINE_OUTCOME" != "success"' in push["run"]
+    )
     assert wf["env"]["RESULTS_BRANCH"] == "data/mining"
     assert 'HEAD:"refs/heads/$RESULTS_BRANCH"' in push["run"]
     assert "main" not in push["run"]

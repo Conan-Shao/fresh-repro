@@ -709,3 +709,16 @@ def test_resume_still_rejects_a_broken_line_in_the_middle(tmp_path):
     out.write_text('{"repo": "o/a", "pr"\n' + json.dumps({"repo": "o/a", "pr": 2}) + "\n")
     with pytest.raises(json.JSONDecodeError):
         mining._seen(out)
+
+
+def test_resume_keeps_a_complete_last_line_without_newline(tmp_path):
+    # 网页上手改过文件，末尾的换行没了：那行是完整的，留着，补上换行
+    out = tmp_path / "candidates.jsonl"
+    out.write_text(
+        json.dumps({"repo": "o/a", "pr": 1}) + "\n" + json.dumps({"repo": "o/a", "pr": 2})
+    )
+    assert mining._seen(out) == {("o/a", 1), ("o/a", 2)}
+    assert out.read_text().endswith('"pr": 2}\n')
+    single = tmp_path / "one.jsonl"
+    single.write_text('{"repo": "o/a"')  # 只有半行
+    assert mining._seen(single) == set() and single.read_text() == ""
