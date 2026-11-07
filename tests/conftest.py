@@ -328,3 +328,57 @@ def make_judged_results(tmp_path):
     verdicts = [json.dumps({"verdict": VERDICTS[i % 3], "reason": "r"}) for i in range(40)]
     run_judge(run_dir, tasks, model=mock_model(*verdicts))
     return run_dir
+
+
+# --- 假的 docker 命令：exec 在本机执行，记下每次调用（DockerExecutor 和 2.5 用）------------
+
+FAKE_DOCKER = r'''#!/usr/bin/env python3
+"""假的 docker：exec 在本机执行（-w 当工作目录），run/rm 只记一笔。
+
+每次调用写进 $FAKE_DOCKER_LOG。
+"""
+import json, os, subprocess, sys
+
+args = sys.argv[1:]
+with open(os.environ["FAKE_DOCKER_LOG"], "a") as fh:
+    fh.write(json.dumps(args) + "\n")
+command, rest = args[0], args[1:]
+if command == "run":
+    print("fake-container-id")
+    sys.exit(0)
+if command == "rm":
+    sys.exit(0)
+assert command == "exec", args
+cwd, env, stdin = None, dict(os.environ), subprocess.DEVNULL
+while rest[0].startswith("-"):
+    flag = rest.pop(0)
+    if flag == "-i":
+        stdin = None
+    elif flag == "-w":
+        cwd = rest.pop(0)
+    elif flag == "-e":
+        key, _, value = rest.pop(0).partition("=")
+        env[key] = value
+container, argv = rest[0], rest[1:]
+assert container == "fake-container-id", container
+code = subprocess.run(argv, cwd=cwd, env=env, stdin=stdin).returncode
+sys.exit(128 - code if code < 0 else code)  # 和 docker 一样：被信号杀掉报 128 + 信号
+'''
+
+
+@pytest.fixture
+def fake_docker(tmp_path, monkeypatch):
+    """返回 (docker 命令的路径, 读调用记录的函数)。"""
+    script = tmp_path / "bin" / "docker"
+    script.parent.mkdir()
+    script.write_text(FAKE_DOCKER)
+    script.chmod(0o755)
+    log = tmp_path / "docker.jsonl"
+    monkeypatch.setenv("FAKE_DOCKER_LOG", str(log))
+
+    def calls():
+        import json
+
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    return str(script), calls

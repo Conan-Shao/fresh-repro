@@ -55,3 +55,109 @@ def test_cancellation_kills_the_process(tmp_path):
 
     asyncio.run(asyncio.wait_for(go(), 10))
     assert not _alive(int(pid_file.read_text()))
+
+
+# --- DockerExecutor：用一个假的 docker 命令在本机执行，查传给 docker 的参数 -----------------
+
+
+def _docker_ex(tmp_path, docker, **kwargs):
+    from freshrepro.executor import DockerExecutor
+
+    (tmp_path / "w").mkdir(exist_ok=True)
+    return DockerExecutor(
+        "fake-container-id", workdir=str(tmp_path / "w"), scratch=str(tmp_path / "s"),
+        docker=docker, **kwargs,
+    )  # fmt: skip
+
+
+def test_docker_run_read_write(tmp_path, fake_docker):
+    docker, calls = fake_docker
+    ex = _docker_ex(
+        tmp_path, docker, python="/opt/env/bin/python", env={"PATH": os.environ["PATH"]}
+    )
+
+    async def go():
+        await ex.write("a/b.txt", b"hi\x00there")  # 二进制原样写进去
+        done = await ex.run(["cat", "a/b.txt"], env={"X": "1"})
+        shown = await ex.run(["sh", "-c", 'printf "%s" "$X"'], env={"X": "two"})
+        return done, shown, await ex.read("a/b.txt"), await ex.read("missing")
+
+    done, shown, data, missing = asyncio.run(go())
+    assert done.returncode == 0 and done.stdout == "hi\x00there"
+    assert shown.stdout == "two"
+    assert data == b"hi\x00there" and missing is None
+    assert (tmp_path / "w" / "a" / "b.txt").read_bytes() == b"hi\x00there"
+    assert ex.python == "/opt/env/bin/python" and ex.workdir == str(tmp_path / "w")
+    # 每个命令都在 workdir 里执行，带上执行器的环境变量和这次的环境变量
+    execs = [c for c in calls() if c[0] == "exec"]
+    assert all(c[c.index("-w") + 1] == str(tmp_path / "w") for c in execs)
+    run_cat = next(c for c in execs if "cat" in c and "a/b.txt" in c)
+    assert f"PATH={os.environ['PATH']}" in run_cat and "X=1" in run_cat
+
+
+def test_docker_paths_outside_the_workdir(tmp_path, fake_docker):
+    docker, _ = fake_docker
+    ex = _docker_ex(tmp_path, docker)
+    target = tmp_path / "s" / "deep" / "x.txt"
+
+    async def go():
+        await ex.write(str(target), b"abs")
+        return await ex.read(str(target))
+
+    assert asyncio.run(go()) == b"abs" and target.read_bytes() == b"abs"
+
+
+def test_docker_read_of_a_directory_is_none(tmp_path, fake_docker):
+    docker, _ = fake_docker
+    ex = _docker_ex(tmp_path, docker)
+    (tmp_path / "w" / "d").mkdir()
+    assert asyncio.run(ex.read("d")) is None
+
+
+def test_docker_timeout_stops_the_command_in_the_container(tmp_path, fake_docker):
+    docker, calls = fake_docker
+    ex = _docker_ex(tmp_path, docker)
+    with pytest.raises(TimeoutError):
+        asyncio.run(ex.run(["sleep", "30"], timeout=1))
+    # 超时交给容器里的 timeout 命令：只杀本机的 docker exec，容器里的进程还会接着跑
+    (sleep,) = [c for c in calls() if "sleep" in c]
+    assert sleep[sleep.index("fake-container-id") + 1] == "timeout"
+
+
+def test_docker_failure_is_not_a_missing_file(tmp_path, fake_docker):
+    docker, _ = fake_docker
+    from freshrepro.executor import DockerExecutor
+
+    ex = DockerExecutor(
+        "other-container", workdir=str(tmp_path), scratch=str(tmp_path), docker=docker
+    )
+    # 假 docker 不认这个容器，exec 失败：读文件要报错，不能当成文件不存在
+    with pytest.raises(RuntimeError, match="docker exec"):
+        asyncio.run(ex.read("x"))
+    with pytest.raises(RuntimeError, match="docker exec"):
+        asyncio.run(ex.write("x", b""))
+
+
+def test_docker_container_is_started_and_removed(tmp_path, fake_docker):
+    from freshrepro.executor import docker_container
+
+    docker, calls = fake_docker
+
+    async def go():
+        async with docker_container("img:latest", docker=docker) as container:
+            assert container == "fake-container-id"
+            raise RuntimeError("grading failed")
+
+    with pytest.raises(RuntimeError, match="grading failed"):
+        asyncio.run(go())
+    run, rm = calls()
+    assert run[:2] == ["run", "-d"] and "img:latest" in run
+    assert rm == ["rm", "-f", "fake-container-id"]  # 出错也要删掉
+
+
+def test_docker_killed_command_is_not_a_timeout(tmp_path, fake_docker):
+    # 退出码 137 也可能是被 OOM 杀掉的：没到时间就不算超时
+    docker, _ = fake_docker
+    ex = _docker_ex(tmp_path, docker)
+    done = asyncio.run(ex.run(["sh", "-c", "kill -KILL $$"], timeout=30))
+    assert done.returncode == 137
