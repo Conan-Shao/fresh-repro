@@ -1,0 +1,4 @@
+# 对照：直接交官方测试（reference_test.patch），应该 F→P。不调模型。
+name: oracle
+agent: oracle
+sandbox: local
