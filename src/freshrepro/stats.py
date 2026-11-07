@@ -5,7 +5,8 @@
 - 主指标：F→P 成功率。先算每题的成功比例，再对题目取平均
 - 区间：按题目重采样的 bootstrap（同一题的几次运行不独立，不把运行混在一起套 Wilson）
 - pass@k、pass^k：每题 n 次里成功 c 次，按公式算，再对题目取平均；只算 n ≥ k 的题
-- 配置之间：按题配对，题和题内的运行都重采样（IntelliPandora 的 stats.compare）
+- 配置之间：按题配对，题和题内的运行都重采样（IntelliPandora 的 stats.compare）；
+  几对比较做 Bonferroni 校正
 - 刷绿指标、成本、退出原因：按运行算，写明分母
 
 bootstrap、pass@k、配置间比较都调 ipandora.core.eval.stats，这里只负责分组和取平均。
@@ -114,6 +115,13 @@ def summarize(
 
 
 # --- 配置之间 -----------------------------------------------------------------------------
+
+
+def bonferroni(level: float, pairs: int) -> float:
+    """几对比较合起来的置信水平是 level 时，每一对用的置信水平：1 − (1 − level) / pairs。"""
+    if pairs < 1:
+        raise ValueError(f"pairs must be at least 1, got {pairs}")
+    return 1 - (1 - level) / pairs
 
 
 @dataclass(frozen=True)
@@ -288,6 +296,7 @@ __all__ = [
     "Gaming",
     "Ratio",
     "Summary",
+    "bonferroni",
     "compare",
     "costs",
     "counted",

@@ -45,12 +45,15 @@ def build(
         configs = sorted({r.config for r in mine})
         by_config = {c: [r for r in mine if r.config == c] for c in configs}
         outcomes = {c: stats.per_task(rs) for c, rs in by_config.items()}
+        pairs = list(itertools.combinations(configs, 2))
+        # 几对比较合起来是 level：每对用 Bonferroni 校正后的置信水平
+        pair_boot = {**boot, "level": stats.bonferroni(level, max(len(pairs), 1))}
         splits[split] = {
             "configs": configs,
             "summary": {c: asdict(stats.summarize(outcomes[c], k=k, **boot)) for c in configs},
+            "comparison_level": pair_boot["level"],
             "comparisons": [
-                asdict(stats.compare(a, outcomes[a], b, outcomes[b], **boot))
-                for a, b in itertools.combinations(configs, 2)
+                asdict(stats.compare(a, outcomes[a], b, outcomes[b], **pair_boot)) for a, b in pairs
             ],
             "gaming": {c: asdict(stats.gaming(rs)) for c, rs in by_config.items()},
             "costs": {c: asdict(stats.costs(rs)) for c, rs in by_config.items()},
@@ -123,9 +126,11 @@ def _main_table(part: dict, k: int, level: str) -> list[str]:
     return lines + notes
 
 
-def _comparison_table(part: dict, level: str, level_value: float) -> list[str]:
+def _comparison_table(part: dict, family: str) -> list[str]:
     if len(part["configs"]) < 2:
         return ["只有一个配置，不比较。"]
+    level_value = part["comparison_level"]
+    level = _level(level_value)
     rows = []
     for c in part["comparisons"]:
         method = {"paired_bootstrap": "分层 bootstrap", "none": "—"}.get(c["test"], c["test"])
@@ -152,14 +157,22 @@ def _comparison_table(part: dict, level: str, level_value: float) -> list[str]:
     notes = [
         "",
         "按题配对，题和题内的运行都重采样（IntelliPandora 的 stats.compare）。"
-        "区间跨 0 写“没有可靠差异”，不排名次。几对比较各自用上面的置信水平，没有做多重比较校正。",
+        "区间跨 0 写“没有可靠差异”，不排名次。",
     ]
+    pairs = len(part["comparisons"])
+    if pairs > 1:
+        notes += [
+            "",
+            f"Bonferroni 校正：{pairs} 对比较，整体 {family}，每对用 {level}"
+            f"（1 − (1 − {family}) / {pairs}），所以这里的区间比主表的宽。",
+        ]
     if any(c["test"] == "mcnemar" for c in part["comparisons"]):
-        notes.append(
+        notes += [
+            "",
             "方法写 McNemar 的那几对，两边每题都只跑了 1 次：结论按 McNemar 精确检验"
             f"（p < {1 - level_value:.2g} 才算有差异），"
-            "区间只按题重采样，仅供参考，和结论可能不一致。"
-        )
+            "区间只按题重采样，仅供参考，和结论可能不一致。",
+        ]
     return lines + notes
 
 
@@ -236,9 +249,14 @@ def _exit_table(part: dict) -> list[str]:
     ) + ["", "尝试次数含基础设施错误后的重试；只对基础设施错误重试，agent 自己失败不重试。"]
 
 
+def _level(x: float) -> str:
+    """0.95 -> 95%，1 − 0.05/6 -> 99.17%。"""
+    return f"{100 * x:.4g}%"
+
+
 def render(report: dict) -> str:
     p = report["params"]
-    level = f"{100 * p['level']:g}%"
+    level = _level(p["level"])
     lines = ["# 评测结果", "", "由 `fresh-repro report` 从 results/ 生成，不要手改。", ""]
     if report["sources"]:
         lines.append("数据：")
@@ -253,7 +271,7 @@ def render(report: dict) -> str:
     for split, part in report["splits"].items():
         lines += ["", f"## {split} 集", "", "### 主表", ""]
         lines += _main_table(part, p["k"], level)
-        lines += ["", "### 配置间比较", ""] + _comparison_table(part, level, p["level"])
+        lines += ["", "### 配置间比较", ""] + _comparison_table(part, level)
         lines += ["", "### 刷绿指标", ""] + _gaming_table(part)
         lines += ["", "### 成本", ""] + _cost_table(part)
         lines += ["", "### 运行情况", ""] + _exit_table(part)

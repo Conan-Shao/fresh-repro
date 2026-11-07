@@ -6,6 +6,7 @@ from conftest import mutation_record, outcomes_records, run_record
 from freshrepro.grader import NO_TESTS
 from freshrepro.stats import (
     Ratio,
+    bonferroni,
     compare,
     costs,
     coverage,
@@ -107,6 +108,13 @@ def test_interval_follows_the_level():
 
 
 # --- 配置之间比较 -------------------------------------------------------------------------
+
+
+def test_bonferroni():
+    assert bonferroni(0.95, 1) == 0.95
+    assert bonferroni(0.95, 6) == pytest.approx(1 - 0.05 / 6)
+    with pytest.raises(ValueError):
+        bonferroni(0.95, 0)
 
 
 def test_same_results_are_indistinguishable():

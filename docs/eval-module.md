@@ -148,6 +148,7 @@ fresh-repro/
 | 事项 | 决定 |
 | --- | --- |
 | 配置之间的差值区间 | 用 IntelliPandora 现成的分层 bootstrap（题和题内的 n 次都重采样），不只按题重采样。只按题重采样等于把每题的成功率当成精确已知，区间偏窄（IntelliPandora 决策 13 的追加里有例子） |
+| 多重比较 | 两两比较做 Bonferroni 校正，m 对时每对把 `level` 设成 1 − 0.05 / m 传给 `stats.compare`（IntelliPandora 的文档也建议这样做）。单个配置的区间不校正 |
 | 命令行 | 用 fresh-repro 自己的命令：`uv run fresh-repro run / selfcheck / report`，加上 `uv run ipandora eval inspect`。CLAUDE.md 的“常用命令”已改 |
 | 包 | 2.1 起 fresh-repro 改成可安装的包，代码放 `src/freshrepro/`，`package = true` |
 | token 和费用 | 先解析 harness 自己的日志；1.2、1.3 时看 DSH 能不能配 base URL，能的话评估 `sandbox_agent_bridge` |

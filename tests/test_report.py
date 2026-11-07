@@ -76,6 +76,32 @@ def test_comparison_row_comes_from_ipandora():
     assert row.endswith(f"| {expected.conclusion} |")
 
 
+def test_comparisons_use_bonferroni():
+    # 3 个配置两两比较是 3 对，整体 95%，每对用 1 − 0.05 / 3
+    three = {"toy-a": "11000", "toy-b": "10100", "toy-c": "00000", "toy-d": "11111"}
+    records = _records() + outcomes_records("dsh-minimal", three)
+    report = build(records)
+    part = report["splits"]["test"]
+    level = 1 - 0.05 / 3
+    assert part["comparison_level"] == pytest.approx(level)
+    outcomes = {c: per_task([r for r in records if r.config == c]) for c in part["configs"]}
+    for c in part["comparisons"]:
+        expected = compare(c["base"], outcomes[c["base"]], c["now"], outcomes[c["now"]],
+                           resamples=10000, level=level)  # fmt: skip
+        assert c == asdict(expected)
+    text = _section(render(report), "配置间比较")
+    assert "| 98.33% 区间 |" in text
+    assert "Bonferroni 校正：3 对比较，整体 95%，每对用 98.33%" in text
+    # 主表的区间不校正
+    assert "| 95% 区间 |" in _section(render(report), "主表")
+
+
+def test_one_pair_is_not_corrected():
+    part = build(_records())["splits"]["test"]
+    assert part["comparison_level"] == 0.95
+    assert "| 95% 区间 |" in _section(render(build(_records())), "配置间比较")
+
+
 def test_comparison_without_paired_tasks():
     records = outcomes_records("dsh-code", CODE) + [
         run_record("toy-a", "opencode", 1, exit_reason="infra_error")
