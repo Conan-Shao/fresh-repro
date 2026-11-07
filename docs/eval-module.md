@@ -94,7 +94,7 @@ uv run ipandora eval code <工作区> --base <提交> --allow 'tests/**' --tests
 
 ### 4. 人工标注：`ipandora eval samples` / `agreement`
 
-6.3 用：`eval samples report.json -o samples.jsonl -n 50` 导出评委判定，人填好后 `eval agreement samples.jsonl` 算一致率和 Cohen kappa。LLM 评委的判定写成 `Check(..., src="llm_judge")`，报告会把它和确定性判定分开展示，不计入成功率，正好对应 PLAN 的“kappa ≥ 0.6 才写进结论”。这一步还没跑，等有评委再试。
+6.3 原来打算用 `eval samples` 导出、`eval agreement` 算 kappa。实际做的时候改在 fresh-repro 里实现（`fresh-repro judge`，见 `src/freshrepro/judge.py`）：IntelliPandora 的 `annotate.agreement` 只支持是 / 否两档，PLAN 的评委分三档，要多分类的 Cohen's kappa；评委的输入（agent 的测试改动）也在 `results/<run_id>/patches.jsonl`，不在 Inspect 的 report.json 里。评委结果单独存在 `results/<run_id>/judge/`，不进 F→P 判定，kappa ≥ 0.6 才写进结论。
 
 ### 不用的部分
 

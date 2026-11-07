@@ -1,0 +1,20 @@
+repo	domain
+tobymao/sqlglot	SQL 和查询语言
+psf/black	开发工具
+PyCQA/isort	开发工具
+beartype/beartype	开发工具
+pydantic/pydantic	数据校验和序列化
+hgrecco/pint	科学计算
+networkx/networkx	科学计算
+narwhals-dev/narwhals	数据框
+pallets/werkzeug	Web 框架
+Kludex/starlette	Web 框架
+sphinx-doc/sphinx	文档和文本标记
+Python-Markdown/markdown	文档和文本标记
+python-poetry/tomlkit	配置文件
+python-babel/babel	国际化
+pallets/click	命令行
+datamodel-code-generator/datamodel-code-generator	代码生成
+PrefectHQ/fastmcp	AI/LLM 协议框架
+scrapinghub/dateparser	日期和自然语言解析
+fonttools/fonttools	字体和二进制文件格式
