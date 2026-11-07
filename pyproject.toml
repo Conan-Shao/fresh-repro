@@ -11,6 +11,9 @@ dependencies = [
     "pyyaml>=6.0.3",
 ]
 
+[project.scripts]
+fresh-repro = "freshrepro.cli:main"
+
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
@@ -33,7 +36,6 @@ intellipandora = { git = "https://github.com/Conan-Shao/IntelliPandora", rev = "
 [tool.pytest.ini_options]
 # 只跑本仓库自己的测试。tasks/*/repo 里是题目的小仓库，参考测试打上之前有的本来就该挂
 testpaths = ["tests"]
-pythonpath = ["scripts"]
 addopts = "-ra"
 
 [tool.ruff]

@@ -1,6 +1,12 @@
 """freshrepro.patches：把补丁按文件拆开，找出改到的行。"""
 
-from freshrepro.patches import changed_lines, patch_stats, patched_paths, split_patch
+from freshrepro.patches import (
+    changed_lines,
+    new_file_patch,
+    patch_stats,
+    patched_paths,
+    split_patch,
+)
 
 
 def test_split_patch_keeps_each_file_verbatim(make_repo):
@@ -69,3 +75,14 @@ def test_changed_lines_on_a_toy_fix():
     lines = changed_lines(fix)
     assert set(lines) == {"src/todostate/compat.py", "src/todostate/store.py"}
     assert lines["src/todostate/store.py"] == {35, 36}
+
+
+def test_new_file_patch_applies(make_repo):
+    from conftest import git
+
+    repo = make_repo({"src/a.py": "a = 1\n"})
+    patch = new_file_patch("tests/test_new.py", "def test_x():\n    pass")
+    (repo.root.parent / "new.diff").write_text(patch)
+    git(repo.root, "apply", str(repo.root.parent / "new.diff"))
+    assert (repo.root / "tests/test_new.py").read_text() == "def test_x():\n    pass\n"
+    assert patched_paths(patch) == ["tests/test_new.py"]

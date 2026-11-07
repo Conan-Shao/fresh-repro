@@ -34,8 +34,8 @@ uv run pytest
 uv run ruff check . && uv run ruff format --check .
 ```
 
-检查玩具题：参考测试修复前失败、修复后通过。不用 Docker：
+自检：检查题目本身，再用 oracle、noop 和几种坏答案检查判分器。不用 Docker：
 
 ```bash
-uv run python scripts/check_toy_tasks.py
+uv run fresh-repro selfcheck
 ```

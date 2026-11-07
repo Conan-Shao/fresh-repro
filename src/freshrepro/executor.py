@@ -61,9 +61,11 @@ class LocalExecutor:
         )
         try:
             out, err = await asyncio.wait_for(proc.communicate(), timeout)
-        except TimeoutError:
-            proc.kill()
-            await proc.wait()
+        except BaseException:
+            # 超时，或者这次判分被取消（别的题出错、Ctrl-C）：子进程一起结束，不留下来
+            if proc.returncode is None:
+                proc.kill()
+                await asyncio.shield(proc.wait())
             raise
         return Completed(
             proc.returncode, out.decode(errors="replace"), err.decode(errors="replace")
