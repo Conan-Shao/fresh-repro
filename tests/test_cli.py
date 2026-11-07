@@ -141,3 +141,60 @@ def test_run_skips_tasks_without_a_snapshot(make_toy_task, tmp_path, capsys):
     assert "skipping 1 tasks" in capsys.readouterr().err
     assert main(["run", "--config", str(cfg), "--run-id", "r4", *common, "calc-12"]) == 2
     assert "calc-12" in capsys.readouterr().err
+
+
+# --- fresh-repro dataset --------------------------------------------------------------
+
+
+def _real_tasks(tmp_path, sizes):
+    from test_dataset import make_task
+
+    root = tmp_path / "tasks"
+    for repo, n in sizes.items():
+        for i in range(n):
+            make_task(root, repo, 100 + i)
+    domains = tmp_path / "domains.tsv"
+    domains.write_text("repo\tdomain\n" + "".join(f"{r}\td{i}\n" for i, r in enumerate(sizes)))
+    return ["--tasks-dir", str(root), "--domains", str(domains)], root
+
+
+def test_dataset_check(tmp_path, capsys):
+    ok, _ = _real_tasks(tmp_path, {f"o/r{i}": 3 for i in range(5)})
+    assert main(["dataset", "check", *ok]) == 0
+    assert "15 tasks" in capsys.readouterr().out
+    bad, _ = _real_tasks(tmp_path / "b", {"o/aa": 9, "o/bb": 1})
+    assert main(["dataset", "check", *bad]) == 1
+    assert "more than 20%" in capsys.readouterr().out
+
+
+def test_dataset_split_is_a_dry_run_unless_write(tmp_path, capsys):
+    from freshrepro.task import load_tasks
+
+    args, root = _real_tasks(tmp_path, {f"o/r{i}": 3 for i in range(5)})
+    assert main(["dataset", "split", *args, "--seed", "3"]) == 0
+    out = capsys.readouterr().out
+    assert out.count(" dev") == 10 and "seed 3" in out
+    assert {td.task.split for td in load_tasks(root)} == {"test"}  # 没改文件
+    assert main(["dataset", "split", *args, "--seed", "3", "--write"]) == 0
+    assert sum(td.task.split == "dev" for td in load_tasks(root)) == 10
+
+
+def test_dataset_labels(tmp_path, capsys):
+    from test_dataset import make_task
+
+    from freshrepro.task import load_task
+
+    args, root = _real_tasks(tmp_path, {"o/aa": 1})
+    make_task(root, "o/aa", 7, fix_files=2, fix_lines=20, labels=("easy", 2, "logic"))
+    assert main(["dataset", "labels", *args]) == 1
+    assert "aa-7: difficulty easy -> hard" in capsys.readouterr().out
+    assert main(["dataset", "labels", *args, "--write"]) == 0
+    assert load_task(root / "aa-7").task.labels.difficulty == "hard"
+
+
+def test_dataset_without_real_tasks(make_toy_task, tmp_path, capsys):
+    tasks = tmp_path / "tasks"
+    tasks.mkdir()
+    shutil.copytree(make_toy_task(), tasks / "toy-calc")
+    assert main(["dataset", "check", "--tasks-dir", str(tasks)]) == 2
+    assert "no real tasks" in capsys.readouterr().err
