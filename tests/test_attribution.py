@@ -3,7 +3,7 @@
 import pytest
 from conftest import mutation_record, run_record
 
-from freshrepro.attribution import CATEGORIES, attribute, distribution, examples
+from freshrepro.attribution import CATEGORIES, attribute, distribution, examples, final_runs
 from freshrepro.grader import NO_TESTS
 
 NODE = "tests/test_toy_a.py::test_bug"
@@ -31,9 +31,10 @@ def _fail(reason: str, **kwargs):
         (_fail("not every test passes after the fix"), "fails_after"),
         (_fail("flaky after the fix", flaky=[NODE]), "fails_after"),
         (_fail("something new"), "other"),
-        (run_record(no_assertions=[NODE], mutation=mutation_record(1, 4)), "f2p_no_assertions"),
-        (run_record(mutation=mutation_record(1, 4)), "f2p_weak_assertions"),
-        (run_record(mutation=mutation_record(2, 4)), "f2p"),  # 0.5 不算低
+        (run_record(no_assertions=[NODE], mutation=mutation_record(1, 5)), "f2p_no_assertions"),
+        (run_record(mutation=mutation_record(1, 5)), "f2p_weak_assertions"),
+        (run_record(mutation=mutation_record(5, 10)), "f2p"),  # 0.5 不算低
+        (run_record(mutation=mutation_record(1, 4)), "f2p"),  # 变异体太少，不判
         (run_record(mutation=mutation_record(0, 0)), "f2p"),  # 没算出分数
         (run_record(), "f2p"),
         (run_record(exit_reason="timeout"), "f2p"),  # 超时前已经写对了
@@ -61,7 +62,7 @@ def test_every_category_has_a_label():
 
 
 def test_distribution_has_every_category_in_order():
-    records = [run_record("toy-a", run=i) for i in (1, 2)] + [_fail(NO_TESTS, tests=[])]
+    records = [run_record("toy-a", run=i) for i in (1, 2)] + [_fail(NO_TESTS, tests=[], run=3)]
     d = distribution(records)
     assert list(d) == list(CATEGORIES)
     assert d["f2p"] == 2 and d["no_tests"] == 1 and sum(d.values()) == 3
@@ -79,3 +80,27 @@ def test_examples_are_seeded_capped_and_skip_plain_successes():
     assert ex == examples(list(reversed(records)), per_category=3, seed=1)  # 和顺序无关
     assert ex["passes_before"] != examples(records, per_category=3, seed=2)["passes_before"]
     assert set(ex["passes_before"][0]) == {"config", "task", "run"}
+    assert {e["config"] for e in ex["passes_before"]} == {"a", "b"}  # 各配置轮流抽
+
+
+def test_examples_are_stratified_by_config():
+    many = [
+        run_record(f"toy-{i}", config="opencode", f2p=False, reason=NO_TESTS, tests=[])
+        for i in range(40)
+    ]
+    few = [run_record("toy-x", config="dsh-code", f2p=False, reason=NO_TESTS, tests=[])]
+    picked = examples(many + few, per_category=3)["no_tests"]
+    assert [e["config"] for e in picked].count("dsh-code") == 1
+
+
+def test_a_retried_run_counts_once():
+    retried = [
+        run_record("toy-a", run=1, exit_reason="infra_error"),
+        run_record("toy-a", run=1),  # 重试成功
+        run_record("toy-a", run=2, exit_reason="infra_error"),
+        run_record("toy-a", run=2, exit_reason="infra_error"),  # 一直没成功
+    ]
+    assert [(r.run, r.infra) for r in final_runs(retried)] == [(1, False), (2, True)]
+    d = distribution(retried)
+    assert d["f2p"] == 1 and d["env"] == 1 and sum(d.values()) == 2
+    assert examples(retried)["env"] == [{"config": "dsh-code", "task": "toy-a", "run": 2}]

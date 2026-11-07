@@ -275,10 +275,10 @@ def _attribution_table(part: dict, weak_score: float) -> list[str]:
     )
     lines += [
         "",
-        "每次运行（含基础设施错误）归到一个主要原因，按这个顺序取第一个成立的："
-        "环境问题、超时、agent 出错、改了源码、没写测试、只有弱复现、没复现（修复前就通过）、"
-        "修复后没全过（含 flaky）、其他；"
-        f"F→P 的再分零断言、断言太弱（变异分数低于 {weak_score:g}）。超预算不改变原因，见成本表。",
+        "每次运行归到一个主要原因，按表头的顺序取第一个成立的（F→P 的在最后）；"
+        "基础设施错误重试成功的按重试后的结果算，一直没成功的算环境问题。"
+        f"断言太弱：变异分数低于 {weak_score:g}，且至少测了 {attribution.MIN_MUTANTS} 个变异体。"
+        "修复后没全过含 flaky。超预算不改变原因，见成本表。",
     ]
     picked = part["attribution_examples"]
     if picked:
