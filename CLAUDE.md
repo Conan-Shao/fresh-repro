@@ -21,4 +21,5 @@
 - uv run fresh-repro selfcheck
 - uv run fresh-repro run --config configs/<name>.yaml（现在只有 oracle、noop）
 - uv run fresh-repro report results/<run_id> -o report/<run_id>
+- uv run fresh-repro dataset check（数据集约束；labels / split 见 tasks/README.md）
 - uv run ipandora eval inspect <Inspect 日志目录>
