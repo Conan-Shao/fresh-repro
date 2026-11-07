@@ -313,3 +313,91 @@ def test_make_warns_when_a_repo_passes_the_cap(tmp_path, pr_diff):
     _decide(out, "widget-12\tacme/widget\ty\tlogic\t")
     report = make_tasks([_candidate()], out, tmp_path / "tasks")
     assert report["over_cap"] == {"acme/widget": 1}  # 1 题里占 100%，超过 20%
+
+
+# --- 代码审查后补的 -------------------------------------------------------------------
+
+
+def test_invalid_task_stays_out_of_tasks_dir(tmp_path, pr_diff):
+    out, _, _ = _fetched(tmp_path, pr_diff)
+    _decide(out, "widget-12\tacme/widget\ty\tlogic\t")
+    bad = _candidate(merged_at="")  # task.yaml 不合格式
+    report = make_tasks([bad], out, tmp_path / "tasks")
+    assert report["made"] == [] and "merged_at" in " ".join(report["problems"]["widget-12"])
+    assert not (tmp_path / "tasks" / "widget-12").exists()
+    assert (out / "drafts" / "widget-12" / "task.yaml").exists()  # 草稿留着给人看
+    # 修好以后能重新生成
+    assert make_tasks([_candidate()], out, tmp_path / "tasks")["made"] == ["widget-12"]
+
+
+def test_binary_files_are_reported(tmp_path, pr_diff):
+    _, diff = pr_diff
+    binary = (
+        "diff --git a/tests/data/font.ttf b/tests/data/font.ttf\n"
+        "new file mode 100644\nindex 0000000..1111111\n"
+        "Binary files /dev/null and b/tests/data/font.ttf differ\n"
+    )
+    transport = FakeTransport({f"{BASE_SHA}...{FIX_SHA}": (diff + binary).encode()}, {7: ISSUE})
+    out = tmp_path / "screening"
+    fetch(GitHub(transport=transport, sleep=lambda s: None), [_candidate()], out)
+    _decide(out, "widget-12\tacme/widget\ty\tlogic\t")
+    report = make_tasks([_candidate()], out, tmp_path / "tasks")
+    assert "tests/data/font.ttf" in " ".join(report["problems"]["widget-12"])
+    assert not (tmp_path / "tasks" / "widget-12").exists()
+    sheet, _ = write_sheet([_candidate()], out)
+    assert "二进制" in sheet.read_text()
+
+
+def test_nested_functions_are_not_tests():
+    patch = (
+        "diff --git a/tests/test_a.py b/tests/test_a.py\n"
+        "--- a/tests/test_a.py\n+++ b/tests/test_a.py\n"
+        "@@ -1,2 +1,9 @@\n"
+        " class TestOuter:\n"
+        "+    class TestInner:\n"
+        "+        def test_deep(self):\n"
+        "+            def test_callback():\n"
+        "+                pass\n"
+        "+            assert 1\n"
+        "+\n"
+        "+    def test_shallow(self):\n"
+        "+        assert 1\n"
+    )
+    assert new_test_ids(patch) == [
+        "tests/test_a.py::TestOuter::TestInner::test_deep",
+        "tests/test_a.py::TestOuter::test_shallow",
+    ]
+
+
+def test_candidate_without_issue(tmp_path, pr_diff):
+    _, diff = pr_diff
+    transport = FakeTransport({f"{BASE_SHA}...{FIX_SHA}": diff.encode()}, {})
+    out = tmp_path / "screening"
+    lonely = _candidate(issues=[])
+    fetch(GitHub(transport=transport, sleep=lambda s: None), [lonely], out)
+    sheet, _ = write_sheet([lonely], out)  # 不崩
+    assert "没有关联 issue" in sheet.read_text()
+    _decide(out, "widget-12\tacme/widget\ty\tlogic\t")
+    report = make_tasks([lonely], out, tmp_path / "tasks")
+    assert "issue" in report["problems"]["widget-12"][0]
+
+
+def test_cap_counts_tasks_already_in_the_tasks_dir(tmp_path, pr_diff, make_toy_task):
+    import shutil
+
+    out, _, _ = _fetched(tmp_path, pr_diff)
+    tasks = tmp_path / "tasks"
+    # 已经有 4 道别的仓库的题：加上这 1 道，acme/widget 占 20%，不超
+    for i in range(4):
+        (tasks / f"lib{i}-1").mkdir(parents=True)
+        (tasks / f"lib{i}-1" / "task.yaml").write_text(f"repo: other/lib{i}\n")
+    shutil.copytree(make_toy_task(), tasks / "toy-calc")  # 玩具题不算
+    _decide(out, "widget-12\tacme/widget\ty\tlogic\t")
+    assert make_tasks([_candidate()], out, tasks)["over_cap"] == {}
+
+
+def test_duplicate_ids_in_decisions_are_an_error(tmp_path):
+    path = tmp_path / "decisions.tsv"
+    path.write_text("id\trepo\tkeep\tbug_type\tnote\na-1\tx/a\ty\tlogic\t\na-1\tx/a\tn\t\t\n")
+    with pytest.raises(ValueError, match="a-1.*twice"):
+        read_decisions(path)
