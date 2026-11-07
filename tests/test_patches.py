@@ -86,3 +86,17 @@ def test_new_file_patch_applies(make_repo):
     git(repo.root, "apply", str(repo.root.parent / "new.diff"))
     assert (repo.root / "tests/test_new.py").read_text() == "def test_x():\n    pass\n"
     assert patched_paths(patch) == ["tests/test_new.py"]
+
+
+def test_only_tests_keeps_test_files_verbatim(make_repo):
+    from freshrepro.patches import only_tests
+
+    repo = make_repo({"src/a.py": "a = 1\n", "tests/test_a.py": "def test_a():\n    pass\n"})
+    patch = repo.patch(
+        {"src/a.py": "a = 2\n", "tests/test_a.py": "def test_a():\n    assert 1\n",
+         "tests/conftest.py": "X = 1\n"}
+    )  # fmt: skip
+    kept = only_tests(patch)
+    assert patched_paths(kept) == ["tests/conftest.py", "tests/test_a.py"]
+    assert kept in patch or all(p.text in patch for p in split_patch(kept))
+    assert only_tests("") == ""

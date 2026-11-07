@@ -179,3 +179,16 @@ def test_load_domains_rejects_missing_cells(tmp_path):
     path.write_text("o/aa\tweb\n")
     with pytest.raises(DatasetError, match="header"):
         load_domains(path)
+
+
+def test_largest_remainder():
+    from freshrepro.dataset import largest_remainder
+
+    assert largest_remainder({"a": 20, "b": 10, "c": 5, "d": 5}, 10) == {
+        "a": 5,
+        "b": 3,
+        "c": 1,
+        "d": 1,
+    }
+    assert largest_remainder({"a": 1, "b": 1}, 5) == {"a": 1, "b": 1}  # 不够时全取
+    assert largest_remainder({}, 3) == {}

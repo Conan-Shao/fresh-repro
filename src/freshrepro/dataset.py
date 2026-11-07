@@ -165,6 +165,22 @@ def write_labels(task_dirs: list[TaskDir], fixes: dict[str, dict[str, tuple]]) -
 # --- 4.4 划分 ------------------------------------------------------------------------
 
 
+def largest_remainder(sizes: dict, n: int) -> dict:
+    """把 n 个名额按 sizes 的比例分：先取整数部分，剩下的按小数部分从大到小给（相同时按键）。
+
+    n 不小于总数时每组全取。
+    """
+    total = sum(sizes.values())
+    if n >= total:
+        return dict(sizes)
+    quota = {k: n * size / total for k, size in sorted(sizes.items())}
+    seats = {k: math.floor(q) for k, q in quota.items()}
+    left = n - sum(seats.values())
+    for k in sorted(quota, key=lambda k: (-(quota[k] - seats[k]), k))[:left]:
+        seats[k] += 1
+    return seats
+
+
 def split(task_dirs: list[TaskDir], *, dev: int = DEFAULT_DEV, seed: int = DEFAULT_SEED) -> dict:
     """id -> "dev" / "test"。dev 名额按仓库的题数比例分，仓库里用种子随机抽。"""
     tds = real(task_dirs)
@@ -173,11 +189,7 @@ def split(task_dirs: list[TaskDir], *, dev: int = DEFAULT_DEV, seed: int = DEFAU
     by_repo: dict[str, list[str]] = {}
     for td in tds:
         by_repo.setdefault(td.task.repo, []).append(td.task.id)
-    quota = {repo: dev * len(ids) / len(tds) for repo, ids in sorted(by_repo.items())}
-    seats = {repo: math.floor(q) for repo, q in quota.items()}
-    left = dev - sum(seats.values())
-    for repo in sorted(quota, key=lambda r: (-(quota[r] - seats[r]), r))[:left]:
-        seats[repo] += 1
+    seats = largest_remainder({repo: len(ids) for repo, ids in by_repo.items()}, dev)
     rng = random.Random(seed)
     out = {td.task.id: "test" for td in tds}
     for repo, ids in sorted(by_repo.items()):
@@ -201,6 +213,7 @@ __all__ = [
     "Report",
     "check",
     "label_fixes",
+    "largest_remainder",
     "load_domains",
     "real",
     "split",
