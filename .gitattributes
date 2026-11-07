@@ -1,0 +1,4 @@
+# 题目文件按字节固定：repo/ 快照的提交号写在 task.yaml 里，补丁要原样打上。
+# -text：git 不做任何换行符转换。上游文件里的 CRLF 原样进补丁，否则补丁就打不上了。
+# （text eol=lf 正相反：提交时会把 CRLF 改成 LF。）
+tasks/** -text

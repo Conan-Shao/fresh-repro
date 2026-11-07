@@ -1,0 +1,13 @@
+diff --git a/tests/test_locking.py b/tests/test_locking.py
+new file mode 100644
+index 0000000..8d048ca
+--- /dev/null
++++ b/tests/test_locking.py
+@@ -0,0 +1,7 @@
++from docperm import Document, can_edit, can_view
++
++
++def test_owner_cannot_edit_locked_document():
++    doc = Document(owner="ann", locked=True)
++    assert not can_edit("ann", doc)
++    assert can_view("ann", doc)

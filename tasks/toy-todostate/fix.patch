@@ -1,0 +1,26 @@
+diff --git a/src/todostate/compat.py b/src/todostate/compat.py
+index f938af5..f3e0000 100644
+--- a/src/todostate/compat.py
++++ b/src/todostate/compat.py
+@@ -13,3 +13,8 @@ def upgrade_item(raw: dict) -> dict:
+     if "completed" in item:
+         item["done"] = item.pop("completed")
+     return item
++
++
++def from_v1(titles: list) -> dict:
++    """A 1.x file in the 2.x layout. 1.x had no way to mark an item done."""
++    return {"version": 1, "items": [{"title": title} for title in titles]}
+diff --git a/src/todostate/store.py b/src/todostate/store.py
+index c93ec7c..358eb02 100644
+--- a/src/todostate/store.py
++++ b/src/todostate/store.py
+@@ -32,6 +32,8 @@ def load(data) -> State:
+ 
+     compat.py lists the formats earlier releases wrote.
+     """
++    if isinstance(data, list):
++        data = compat.from_v1(data)
+     if data["version"] > FORMAT_VERSION:
+         raise ValueError(f"format {data['version']} is newer than this release understands")
+     return State(items=[Item(**compat.upgrade_item(raw)) for raw in data["items"]])
