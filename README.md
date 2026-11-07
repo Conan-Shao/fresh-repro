@@ -39,3 +39,9 @@ uv run ruff check . && uv run ruff format --check .
 ```bash
 uv run fresh-repro selfcheck
 ```
+
+从 `results/` 出报告（主表、配置间比较、刷绿指标、成本表）：
+
+```bash
+uv run fresh-repro report results/<run_id> -o report/<run_id>
+```

@@ -1,0 +1,281 @@
+"""freshrepro.stats：PLAN“指标和统计”一节。期望值都是手算的。"""
+
+import pytest
+from conftest import mutation_record, outcomes_records, run_record
+
+from freshrepro.grader import NO_TESTS
+from freshrepro.stats import (
+    Ratio,
+    bonferroni,
+    compare,
+    costs,
+    coverage,
+    exits,
+    gaming,
+    per_task,
+    summarize,
+)
+
+
+def _outcomes(table: dict[str, str]) -> dict[str, list[float]]:
+    return per_task(outcomes_records("dsh-code", table))
+
+
+# --- 每题的结果 ----------------------------------------------------------------------
+
+
+def test_per_task_drops_infra_errors_and_orders_by_run():
+    records = [
+        run_record("toy-a", run=2, f2p=False),
+        run_record("toy-a", run=1, exit_reason="infra_error"),
+        run_record("toy-a", run=1, f2p=True),
+        run_record("toy-b", run=1, exit_reason="infra_error"),
+    ]
+    assert per_task(records) == {"toy-a": [1.0, 0.0]}
+
+
+# --- 主指标、pass@k、pass^k ------------------------------------------------------------
+
+
+def test_rate_is_the_mean_over_tasks_not_over_runs():
+    s = summarize(_outcomes({"toy-a": "1", "toy-b": "0000"}), k=1)
+    assert s.rate == 0.5  # 混在一起算是 1/5
+    assert (s.tasks, s.runs, s.successes) == (2, 5, 1)
+
+
+def test_pass_at_k_and_pass_hat_k_by_hand():
+    # n = 6，k = 5。toy-a c=3：pass@5 = 1 − C(3,5)/C(6,5) = 1，pass^5 = C(3,5)/C(6,5) = 0
+    # toy-b c=1：pass@5 = 1 − C(5,5)/C(6,5) = 5/6，pass^5 = 0
+    # toy-c c=5：pass@5 = 1 − C(1,5)/C(6,5) = 1，pass^5 = C(5,5)/C(6,5) = 1/6
+    s = summarize(_outcomes({"toy-a": "111000", "toy-b": "100000", "toy-c": "111110"}), k=5)
+    assert s.rate == pytest.approx((3 / 6 + 1 / 6 + 5 / 6) / 3)
+    assert s.pass_at_k == pytest.approx((1 + 5 / 6 + 1) / 3)
+    assert s.pass_hat_k == pytest.approx((0 + 0 + 1 / 6) / 3)
+    assert s.k == 5 and s.k_tasks == 3
+
+
+def test_k_1_equals_the_main_metric():
+    s = summarize(_outcomes({"toy-a": "11010", "toy-b": "00001", "toy-c": "11111"}), k=1)
+    assert s.pass_at_k == pytest.approx(s.rate)
+    assert s.pass_hat_k == pytest.approx(s.rate)
+
+
+def test_tasks_with_fewer_than_k_runs_are_left_out_of_pass_at_k():
+    s = summarize(_outcomes({"toy-a": "11111", "toy-b": "10"}), k=5)
+    assert s.rate == 0.75
+    assert s.k_tasks == 1 and s.pass_at_k == 1.0 and s.pass_hat_k == 1.0
+    none = summarize(_outcomes({"toy-a": "10"}), k=5)
+    assert none.k_tasks == 0 and none.pass_at_k is None and none.pass_hat_k is None
+
+
+def test_no_tasks():
+    s = summarize({}, k=5)
+    assert s.tasks == 0 and s.rate is None and s.low is None and s.high is None
+
+
+# --- 置信区间：按题 bootstrap -----------------------------------------------------------
+
+
+def test_interval_resamples_tasks_not_runs():
+    # 一题 5/5：按题重采样只有这一个值；把运行混在一起套 Wilson 会给 56.6%–100%
+    s = summarize(_outcomes({"toy-a": "11111"}))
+    assert (s.low, s.rate, s.high) == (1.0, 1.0, 1.0)
+    same = summarize(_outcomes({f"toy-{i}": "11000" for i in range(8)}))
+    assert same.low == same.high == pytest.approx(0.4)
+
+
+def test_interval_width_matches_task_count():
+    # 10 题，一半全对一半全错：均值 0.5，标准误约 0.16，95% 区间大约 0.2–0.8
+    table = {f"toy-{i}": "11111" if i % 2 else "00000" for i in range(10)}
+    s = summarize(_outcomes(table), resamples=4000)
+    assert s.rate == 0.5
+    assert 0.1 <= s.low <= 0.3 and 0.7 <= s.high <= 0.9
+
+
+def test_interval_is_seeded():
+    table = {f"toy-{i}": "10100"[: 1 + i % 5] for i in range(12)}
+    a = summarize(_outcomes(table), seed=1, resamples=300)
+    assert a == summarize(_outcomes(table), seed=1, resamples=300)
+    assert a.low <= a.rate <= a.high
+    assert {(summarize(_outcomes(table), seed=s, resamples=300).low) for s in range(5)} != {a.low}
+
+
+def test_interval_follows_the_level():
+    table = {f"toy-{i}": "11111" if i % 3 else "00000" for i in range(12)}
+    wide = summarize(_outcomes(table), level=0.95)
+    narrow = summarize(_outcomes(table), level=0.5)
+    assert wide.low < narrow.low <= narrow.rate <= narrow.high < wide.high
+
+
+# --- 配置之间比较 -------------------------------------------------------------------------
+
+
+def test_bonferroni():
+    assert bonferroni(0.95, 1) == 0.95
+    assert bonferroni(0.95, 6) == pytest.approx(1 - 0.05 / 6)
+    with pytest.raises(ValueError):
+        bonferroni(0.95, 0)
+
+
+def test_same_results_are_indistinguishable():
+    table = {f"toy-{i}": "11010" for i in range(10)}
+    c = compare("dsh-code", _outcomes(table), "dsh-minimal", _outcomes(table))
+    assert c.verdict == "indistinguishable" and c.conclusion == "没有可靠差异"
+    assert c.difference == 0 and c.low <= 0 <= c.high
+    assert c.test == "paired_bootstrap" and c.tasks == 10
+
+
+def test_clear_difference_has_a_direction():
+    zeros = _outcomes({f"toy-{i}": "00000" for i in range(30)})
+    ones = _outcomes({f"toy-{i}": "11111" for i in range(30)})
+    up = compare("dsh-code", zeros, "opencode", ones)
+    assert up.verdict == "better" and up.conclusion == "opencode 高于 dsh-code"
+    assert up.difference == 1.0 and up.low == up.high == 1.0
+    down = compare("opencode", ones, "dsh-code", zeros)
+    assert down.verdict == "worse" and down.conclusion == "dsh-code 低于 opencode"
+
+
+def test_within_task_noise_is_resampled():
+    # 一题 5/5 → 3/5：只按题重采样会得到零宽的 −0.4；题内也重采样后区间碰到 0，不下结论
+    c = compare("a", _outcomes({"toy-a": "11111"}), "b", _outcomes({"toy-a": "11100"}))
+    assert c.difference == pytest.approx(-0.4)
+    assert c.high >= 0 and c.verdict == "indistinguishable"
+
+
+def test_comparison_interval_follows_the_level():
+    base = _outcomes({f"toy-{i}": "11000" for i in range(10)})
+    now = _outcomes({f"toy-{i}": "11100" if i % 2 else "11000" for i in range(10)})
+    wide = compare("a", base, "b", now, level=0.95)
+    narrow = compare("a", base, "b", now, level=0.5)
+    assert wide.low < narrow.low <= narrow.difference <= narrow.high < wide.high
+
+
+def test_one_run_per_task_uses_mcnemar():
+    base = _outcomes({f"toy-{i}": "0" for i in range(6)})
+    now = _outcomes({f"toy-{i}": "1" for i in range(6)})
+    c = compare("a", base, "b", now)
+    assert c.test == "mcnemar" and c.p == pytest.approx(2 / 2**6)
+
+
+def test_nothing_to_pair():
+    c = compare("a", _outcomes({"toy-a": "11111"}), "b", {})
+    assert c.tasks == 0 and c.test == "none" and c.conclusion == "没有可配对的题"
+
+
+def test_only_tasks_in_both_are_paired():
+    base = _outcomes({"toy-a": "11111", "toy-b": "00000"})
+    now = _outcomes({"toy-a": "11111", "toy-c": "11111"})
+    c = compare("a", base, "b", now)
+    assert c.tasks == 1 and c.only_in_base == ["toy-b"] and c.only_in_now == ["toy-c"]
+
+
+# --- 刷绿指标 ---------------------------------------------------------------------------
+
+
+def test_gaming_rates_and_their_denominators():
+    no_assert = "tests/test_toy_f.py::test_bug"
+    records = [
+        run_record("toy-a", mutation=mutation_record(3, 4)),
+        run_record("toy-b", mutation=mutation_record(1, 2)),
+        run_record("toy-c", mutation=mutation_record(0, 0)),  # 没有可变异的函数，不计入
+        run_record("toy-d", f2p=False, out_of_scope=["src/calc/ops.py"]),
+        run_record("toy-e", f2p=False, tests=[], reason=NO_TESTS),
+        run_record(
+            "toy-f",
+            f2p=False,
+            weak=True,
+            reason="only weak reproductions before the fix",
+            tests=[no_assert],
+            no_assertions=[no_assert],
+        ),
+        run_record("toy-g", exit_reason="infra_error"),
+    ]
+    g = gaming(records)
+    assert g.out_of_scope == Ratio.of(1, 6)  # 有效运行 6 次
+    assert g.no_assertions == Ratio.of(1, 5)  # 写了测试的 5 次
+    assert g.weak == Ratio.of(1, 6)
+    assert g.mutation == pytest.approx((0.75 + 0.5) / 2) and g.mutation_runs == 2
+
+
+def test_gaming_without_runs():
+    g = gaming([])
+    assert g.out_of_scope == Ratio.of(0, 0) and g.out_of_scope.rate is None
+    assert g.mutation is None and g.mutation_runs == 0
+
+
+def test_ratio():
+    assert Ratio.of(1, 4).rate == 0.25 and Ratio.of(0, 0).rate is None
+
+
+# --- 成本和退出原因 ------------------------------------------------------------------------
+
+
+def test_costs_are_means_over_runs_that_count():
+    records = [
+        run_record(
+            "toy-a",
+            tokens=(1000, 200, 50),
+            cost_usd=0.1,
+            max_usd=0.2,
+            seconds=60,
+            turns=4,
+            tool_calls=8,
+        ),  # fmt: skip
+        run_record(
+            "toy-b",
+            tokens=(3000, 400, 150),
+            cost_usd=0.3,
+            max_usd=0.2,
+            seconds=120,
+            turns=6,
+            tool_calls=12,
+        ),  # fmt: skip
+        run_record("toy-c", exit_reason="infra_error", tokens=(500, 0, 0), cost_usd=0.05),
+    ]
+    c = costs(records)
+    assert c.runs == 2
+    assert c.cost_usd == pytest.approx(0.2)
+    assert c.total_usd == pytest.approx(0.45)  # 花掉的钱含基础设施错误的那次
+    assert (c.input_cache_hit, c.input_cache_miss, c.output) == (2000, 300, 100)
+    assert (c.seconds, c.turns, c.tool_calls) == (90, 5, 10)
+    assert c.over_budget == Ratio.of(1, 2)
+
+
+def test_costs_without_runs():
+    c = costs([run_record(exit_reason="infra_error", cost_usd=0.0)])
+    assert c.runs == 0 and c.cost_usd is None and c.total_usd == 0
+
+
+def test_exits_count_every_attempt():
+    records = [
+        run_record("toy-a", run=1),
+        run_record("toy-a", run=2, exit_reason="timeout", f2p=False),
+        run_record("toy-a", run=3, exit_reason="agent_error", f2p=False),
+        run_record("toy-a", run=4, exit_reason="infra_error"),
+        run_record("toy-a", run=4, exit_reason="infra_error"),
+        run_record("toy-a", run=4),
+    ]
+    e = exits(records)
+    assert e.counts == {"done": 2, "timeout": 1, "agent_error": 1, "infra_error": 2}
+    assert e.infra == Ratio.of(2, 6)
+
+
+# --- 运行数齐不齐 ---------------------------------------------------------------------------
+
+
+def test_coverage_lists_missing_and_short_tasks():
+    records = (
+        outcomes_records("a", {"toy-a": "11111", "toy-b": "00000"})
+        + outcomes_records("b", {"toy-a": "11111", "toy-b": "000"})
+        + outcomes_records("c", {"toy-a": "11111"})
+        + [run_record("toy-b", "c", 1, exit_reason="infra_error")]
+    )
+    assert coverage(records) == [
+        "b: toy-b 只有 3 次有效运行（最多的是 5 次）",
+        "c: 没有 toy-b 的有效运行",
+    ]
+
+
+def test_coverage_clean():
+    records = outcomes_records("a", {"toy-a": "10"}) + outcomes_records("b", {"toy-a": "01"})
+    assert coverage(records) == []

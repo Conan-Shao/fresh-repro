@@ -225,7 +225,8 @@ def _where(loc: tuple) -> str:
     return out
 
 
-def _messages(exc: ValidationError) -> list[str]:
+def validation_messages(exc: ValidationError, *, yaml_hints: bool = True) -> list[str]:
+    """pydantic 的报错，一条一行：“字段: 信息”。yaml_hints 加上 YAML 常见写错的提示。"""
     out = []
     for error in exc.errors(include_url=False):
         where = _where(error["loc"])
@@ -233,7 +234,7 @@ def _messages(exc: ValidationError) -> list[str]:
         if not where:  # 模型级的检查，信息里自己带了字段名
             out.append(message)
         else:
-            out.append(f"{where}: {message}{_hint(error)}")
+            out.append(f"{where}: {message}{_hint(error) if yaml_hints else ''}")
     return out
 
 
@@ -244,7 +245,7 @@ def parse_task(data: Any, source: str | Path = "task.yaml") -> Task:
     try:
         return Task.model_validate(data)
     except ValidationError as exc:
-        raise TaskFormatError(source, _messages(exc)) from None
+        raise TaskFormatError(source, validation_messages(exc)) from None
 
 
 # --- YAML -----------------------------------------------------------------------
