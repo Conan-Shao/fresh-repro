@@ -47,6 +47,7 @@ fresh-repro/                    # 先私有
     agents/                     # dsh.py  opencode.py  oracle.py  noop.py
     results.py                  # results/ 的一行 JSON
     stats.py                    # 按题 bootstrap；pass@k、pass^k、配置间比较调 ipandora 的 stats
+    report.py                   # 主表、配置间比较、刷绿指标、成本表，只从 results/ 生成
     judge.py                    # LLM 评委
     selfcheck.py                # 自检：oracle、noop、坏答案
     cli.py                      # fresh-repro run / selfcheck / report

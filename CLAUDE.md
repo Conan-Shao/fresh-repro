@@ -19,6 +19,6 @@
 - uv run pytest
 - uv run ruff check . && uv run ruff format --check .
 - uv run fresh-repro selfcheck
-- uv run fresh-repro run --config configs/<name>.yaml（还没有，下同）
-- uv run fresh-repro report results/<run_id>
+- uv run fresh-repro report results/<run_id> -o report/<run_id>
+- uv run fresh-repro run --config configs/<name>.yaml（还没有）
 - uv run ipandora eval inspect <Inspect 日志目录>
