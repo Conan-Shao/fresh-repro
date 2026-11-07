@@ -49,6 +49,9 @@ def test_closing_refs(body, expected):
         ("news/45.bugfix.rst", True),
         (".github/workflows/ci.yml", True),
         ("CHANGELOG", True),  # 没有扩展名，靠名字认
+        ("docs/notes.txt", True),
+        ("requirements.txt", False),  # 依赖变了，不是文档
+        ("constraints.txt", False),
         ("AUTHORS", True),
         ("src/widget/core.py", False),
         ("setup.cfg", False),
@@ -232,7 +235,7 @@ class FakeGitHub:
 
     def __init__(self, routes, graphql=None):
         self.routes = routes
-        self.graphql = graphql or {}
+        self.graphql = graphql if graphql is not None else {}
         self.calls = []
         self.fail_next = []  # [(status, headers)]：下一次请求先这样失败
 
@@ -384,6 +387,8 @@ def _routes(prs):
             "sha": pr["merge_commit_sha"],
             "parents": [{"sha": "b" * 40}, {"sha": "e" * 40}],
         }
+    for number in range(1, 20):
+        routes.setdefault(f"/repos/acme/widget/issues/{number}", {"number": number})
     return routes
 
 
@@ -411,7 +416,7 @@ def test_mine_writes_candidates_and_rejections(tmp_path):
         12: (_pr(number=12, base={"ref": "1.x"}), FILES),
     }
     counts, candidates, rejected = _mine(tmp_path, FakeGitHub(_routes(prs)))
-    assert counts == {"candidates": 1, "rejected": 2}
+    assert counts == {"candidates": 1, "rejected": 2, "errors": 0}
     (c,) = candidates
     assert c["pr"] == 10 and c["base_commit"] == "b" * 40 and c["fix_commit"] == "c" * 40
     assert {r["pr"]: r["reasons"] for r in rejected} == {
@@ -433,7 +438,7 @@ def test_mine_resumes_where_it_stopped(tmp_path):
     _mine(tmp_path, FakeGitHub(_routes(prs)))
     fake = FakeGitHub(_routes(prs))
     counts, candidates, rejected = _mine(tmp_path, fake)
-    assert counts == {"candidates": 0, "rejected": 0}  # 都处理过了
+    assert counts == {"candidates": 0, "rejected": 0, "errors": 0}  # 都处理过了
     assert len(candidates) == 1 and len(rejected) == 1  # 没有重复写
     assert not any("/pulls/" in url for _, url, _, _ in fake.calls)
 
@@ -465,7 +470,7 @@ def test_main_reads_the_token_from_the_environment(tmp_path, monkeypatch):
 
     def fake_mine(gh, repos, **kwargs):
         seen["token"], seen["repos"] = gh.token, repos
-        return {"candidates": 0, "rejected": 0}
+        return {"candidates": 0, "rejected": 0, "errors": 0}
 
     monkeypatch.setattr(mining, "mine", fake_mine)
     monkeypatch.setenv("GITHUB_TOKEN", "from-env")
@@ -501,9 +506,20 @@ def test_base_commit_of_a_merge_commit():
     )
 
 
+def _compare(files):
+    return {"files": [{"filename": f} for f in files]}
+
+
+PATHS = [f["filename"] for f in FILES]
+
+
 def test_base_commit_of_a_squash_merge():
-    paths = [f["filename"] for f in FILES]
-    fake = FakeGitHub({"/repos/acme/widget/commits/s": _commit("s", ["base"], paths)})
+    fake = FakeGitHub(
+        {
+            "/repos/acme/widget/commits/s": _commit("s", ["base"]),
+            "/repos/acme/widget/compare/base...s": _compare(PATHS),
+        }
+    )
     gh = GitHub(transport=fake, sleep=lambda s: None)
     assert mining.base_commit(gh, REPO, _pr(merge_commit_sha="s", commits=3), FILES) == (
         "base",
@@ -512,17 +528,36 @@ def test_base_commit_of_a_squash_merge():
 
 
 def test_base_commit_of_a_rebase_merge_walks_back_every_commit():
-    # rebase 合并：合并提交只是 PR 的最后一个提交，修复前的状态在 k 个提交之前
+    # rebase 合并：合并提交只是 PR 的最后一个提交，修复前的状态在 k 个提交之前。
+    # 用 compare 核对：从候选的 base 到合并提交的改动，要和 PR 的改动是同一批文件
     fake = FakeGitHub(
         {
-            "/repos/acme/widget/commits/r2": _commit("r2", ["r1"], ["tests/test_core.py"]),
-            "/repos/acme/widget/commits/r1": _commit("r1", ["base"], ["src/widget/core.py"]),
+            "/repos/acme/widget/commits/r2": _commit("r2", ["r1"]),
+            "/repos/acme/widget/commits/r1": _commit("r1", ["base"]),
+            "/repos/acme/widget/compare/r1...r2": _compare(["tests/test_core.py"]),
+            "/repos/acme/widget/compare/base...r2": _compare(PATHS),
         }
     )
     gh = GitHub(transport=fake, sleep=lambda s: None)
     assert mining.base_commit(gh, REPO, _pr(merge_commit_sha="r2", commits=2), FILES) == (
         "base",
         "rebase",
+    )
+
+
+def test_base_commit_that_cannot_be_verified():
+    fake = FakeGitHub(
+        {
+            "/repos/acme/widget/commits/u2": _commit("u2", ["u1"]),
+            "/repos/acme/widget/commits/u1": _commit("u1", ["u0"]),
+            "/repos/acme/widget/compare/u1...u2": _compare(["a.py"]),
+            "/repos/acme/widget/compare/u0...u2": _compare(["b.py"]),
+        }
+    )
+    gh = GitHub(transport=fake, sleep=lambda s: None)
+    assert mining.base_commit(gh, REPO, _pr(merge_commit_sha="u2", commits=2), FILES) == (
+        "u1",
+        "unverified",
     )
 
 
@@ -538,3 +573,120 @@ def test_base_commit_of_a_single_commit_pr():
 def test_a_moved_test_function_is_not_new():
     patch = "@@ -1,4 +1,4 @@\n-def test_moved():\n-    pass\n+def test_moved():\n+    assert 1\n"
     assert mining.new_test_functions(patch) == []
+
+
+# --- code review 之后补的 -------------------------------------------------------
+
+
+def test_a_renamed_file_counts_once_toward_the_limit():
+    renamed = dict(
+        _file("src/widget/new.py", status="renamed"), previous_filename="src/widget/old.py"
+    )
+    files = [renamed, _file("src/widget/a.py"), _file("src/widget/b.py"), FILES[1]]
+    candidate, reasons = evaluate(files=files)
+    assert reasons == [] and len(candidate["src_files"]) == 4
+
+
+def test_a_test_moved_to_another_file_is_not_new():
+    moved_out = _file("tests/test_a.py", patch="@@ -1,2 +0,0 @@\n-def test_parse():\n-    pass\n")
+    moved_in = _file("tests/test_b.py", patch="@@ -0,0 +1,2 @@\n+def test_parse():\n+    pass\n")
+    candidate, reasons = evaluate(files=[FILES[0], moved_out, moved_in])
+    assert candidate is None and "no new test function" in reasons
+
+
+def test_graphql_errors_are_not_read_as_no_issue():
+    fake = FakeGitHub(
+        {},
+        graphql={
+            10: {"data": None, "errors": [{"type": "NOT_FOUND", "message": "Could not resolve"}]}
+        },
+    )
+    with pytest.raises(GitHubError, match="Could not resolve"):
+        GitHub(token="t", transport=fake, sleep=lambda s: None).closing_issues(REPO, 10)
+
+
+def test_graphql_rate_limit_waits_and_retries():
+    slept = []
+    answers = iter(
+        [
+            {
+                "data": None,
+                "errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded"}],
+            },
+            {
+                "data": {
+                    "repository": {
+                        "pullRequest": {
+                            "closingIssuesReferences": {
+                                "nodes": [
+                                    {"number": 9, "repository": {"nameWithOwner": "acme/widget"}}
+                                ]
+                            }
+                        }
+                    }
+                }
+            },
+        ]
+    )
+
+    class Answers(dict):
+        def get(self, key, default=None):
+            return next(answers)
+
+    fake = FakeGitHub({}, graphql=Answers())
+    gh = GitHub(token="t", transport=fake, sleep=slept.append)
+    assert gh.closing_issues(REPO, 10) == [9] and len(slept) == 1
+
+
+def test_network_errors_are_retried():
+    calls = []
+
+    def flaky(method, url, headers, body):
+        calls.append(url)
+        if len(calls) < 3:
+            raise ConnectionResetError("reset by peer")
+        return 200, {}, json.dumps({"default_branch": "main"}).encode()
+
+    assert GitHub(transport=flaky, sleep=lambda s: None).default_branch(REPO) == "main"
+
+    def dead(method, url, headers, body):
+        raise TimeoutError("timed out")
+
+    with pytest.raises(GitHubError, match="timed out"):
+        GitHub(transport=dead, sleep=lambda s: None).default_branch(REPO)
+
+
+def test_incomplete_search_results_are_retried_then_raised():
+    answers = iter(
+        [
+            {"total_count": 1, "incomplete_results": True, "items": []},
+            {"total_count": 1, "incomplete_results": False, "items": [{"number": 7}]},
+        ]
+    )
+    fake = FakeGitHub({"/search/issues": lambda q: next(answers)})
+    gh = GitHub(transport=fake, sleep=lambda s: None)
+    assert list(gh.merged_prs(REPO, SINCE, date(2026, 11, 30))) == [7]
+    stuck = {"total_count": 1, "incomplete_results": True, "items": []}
+    gh = GitHub(transport=FakeGitHub({"/search/issues": stuck}), sleep=lambda s: None)
+    with pytest.raises(GitHubError, match="incomplete"):
+        list(gh.merged_prs(REPO, SINCE, date(2026, 11, 30)))
+
+
+def test_a_body_reference_to_a_pull_request_is_not_an_issue(tmp_path):
+    prs = {10: (_pr(body="Fixes #3"), FILES)}
+    routes = _routes(prs)
+    routes["/repos/acme/widget/issues/3"] = {"number": 3, "pull_request": {"url": "..."}}
+    counts, candidates, rejected = _mine(tmp_path, FakeGitHub(routes))
+    assert candidates == [] and rejected[0]["reasons"] == ["no linked issue"]
+
+
+def test_one_failing_pr_does_not_stop_the_run(tmp_path):
+    prs = {10: (_pr(), FILES), 11: (_pr(number=11), FILES)}
+    routes = _routes(prs)
+    del routes["/repos/acme/widget/pulls/10/files"]  # 404
+    counts, candidates, rejected = _mine(tmp_path, FakeGitHub(routes))
+    assert counts == {"candidates": 1, "rejected": 0, "errors": 1}
+    assert [c["pr"] for c in candidates] == [11]
+    # 出错的 PR 不写进文件，下次再跑会重试
+    counts, _, _ = _mine(tmp_path, FakeGitHub(_routes(prs)))
+    assert counts["candidates"] == 1
