@@ -646,10 +646,11 @@ wheels = [
 [[package]]
 name = "fresh-repro"
 version = "0.1.0"
-source = { virtual = "." }
+source = { editable = "." }
 dependencies = [
     { name = "inspect-ai" },
     { name = "intellipandora", extra = ["inspect"] },
+    { name = "pydantic" },
     { name = "pyyaml" },
 ]
 
@@ -663,6 +664,7 @@ dev = [
 requires-dist = [
     { name = "inspect-ai", specifier = "==0.3.283" },
     { name = "intellipandora", extras = ["inspect"], git = "https://github.com/Conan-Shao/IntelliPandora?rev=6ebb710964974b1699c0ac2b3bde6761704e86da" },
+    { name = "pydantic", specifier = ">=2.11,<3" },
     { name = "pyyaml", specifier = ">=6.0.3" },
 ]
 
