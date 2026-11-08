@@ -1,0 +1,21 @@
+# code 预设 = DSH 的 PTC 模式（模型写 TypeScript 程序，通过 run_code 调用工具），叠在 headless 上。
+# 前三行照抄 DSH 仓库 apps/cli/config/examples/ptc.yml（0.2.2-rc.1，main@fcc0ad4）；
+# 后两行照 Web 端 PTC 预设（packages/bundle/web-app/presets/ptc.patch.yml）关掉 workflow，
+# CLI 示例没关这两行，run_code 里就还能调 workflow，和 Web 端的 PTC 模式不一样。
+
+- id: tool-executor-native
+  disabled: true
+
+- id: tool-executor-ptc
+  disabled: false
+
+# 0.2.2-rc.1 的 headless 里 tool-fs 本来就是这个 config，这一行不改变什么，照抄留着。
+- id: tool-fs
+  config:
+    applyPatch: false
+
+- id: workflow-ptc
+  disabled: true
+
+- id: tool-workflow
+  disabled: true

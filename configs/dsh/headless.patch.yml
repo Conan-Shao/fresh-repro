@@ -1,0 +1,28 @@
+# standard、code 两个预设叠加（headless profile）。模型和参数是 1.4 定的，见 PLAN“已定的技术决定”。
+# DSH 的补丁整块替换一行的 config，不合并。下面每行都对照过 0.2.2-rc.1 headless 的原值：
+# 原来没有 config，或者原有的项照抄进来了。升级 DSH 要用 --dump-config 再核一遍。
+
+# 模型：写死，不靠默认值。
+- id: agent-default-model
+  config:
+    provider: deepseek-official
+    model: deepseek-flash
+
+# 思考模式开（推理强度不是 off 就开）、推理强度 high、最大输出 256000（都是 DSH 的默认值，写明）。
+# 不设 temperature、top_p：思考模式下 temperature 不起作用。
+- id: llm-deepseek
+  config:
+    reasoningEffort: high
+    maxTokens: 256000
+
+# 会话日志不压缩，和 sdk-minimal 一样存成 session.v4.jsonl（headless 默认是 session.v4.jsonl.zstd）：
+# 适配器只用读一种格式，fixtures 也能直接 grep 查有没有 key。root 照抄原值（补丁整块替换 config）。
+- id: session-persistence-jsonl
+  config:
+    root: !!js dshHomePath('sessions')
+    compression: none
+
+# 关掉用模型起会话标题的辅助请求：它的用量不记进会话日志（只记标题），开着会漏算费用。
+# 不影响 agent 解题；minimal（sdk-minimal profile）本来就没有这一项。标题退回用第一条消息的前几个词。
+- id: session-title-llm
+  disabled: true
