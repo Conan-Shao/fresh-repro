@@ -20,10 +20,11 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
-from freshrepro.agents import dsh, opencode
+from freshrepro.agents import dsh, harness, opencode
 from freshrepro.agents.base import Agent
 from freshrepro.agents.noop import noop
 from freshrepro.agents.oracle import oracle
+from freshrepro.frozen import FrozenError
 from freshrepro.results import ConfigName
 from freshrepro.task import TaskFormatError, read_yaml, validation_messages
 
@@ -83,6 +84,22 @@ def load_config(path: str | Path) -> AgentConfig:
     return config
 
 
+def launch_problems(config: AgentConfig) -> list[str]:
+    """harness 的命令和配置文件准备不准备得出来（configs/frozen.yaml 读得懂、补丁文件都在）。
+
+    `fresh-repro run` 起容器前查：不然每个样本都会以基础设施错误失败、重试。对照组没有 harness。
+    """
+    try:
+        if config.agent == "dsh":
+            assert config.preset is not None  # AgentConfig 已经查过
+            dsh.launch(config.preset, "/work")
+        elif config.agent == "opencode":
+            opencode.launch()
+    except (harness.HarnessInfraError, FrozenError) as exc:
+        return [str(exc)]
+    return []
+
+
 def agent_for(config: AgentConfig) -> Agent:
     if config.agent in AGENTS:
         return AGENTS[config.agent]
@@ -92,4 +109,12 @@ def agent_for(config: AgentConfig) -> Agent:
     return opencode.opencode()
 
 
-__all__ = ["AGENTS", "CONTROLS", "AgentConfig", "ConfigError", "agent_for", "load_config"]
+__all__ = [
+    "AGENTS",
+    "CONTROLS",
+    "AgentConfig",
+    "ConfigError",
+    "agent_for",
+    "launch_problems",
+    "load_config",
+]

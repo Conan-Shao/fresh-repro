@@ -18,10 +18,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import re
 import shlex
+import subprocess
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from pathlib import Path
@@ -184,17 +184,13 @@ async def grade_in_image(
         )
 
 
-async def missing_images(images: list[str], *, docker: str = "docker") -> list[str]:
-    """本机没有的镜像（docker image inspect 失败的）。"""
-    missing = []
-    for image in dict.fromkeys(images):
-        proc = await asyncio.create_subprocess_exec(
-            docker, "image", "inspect", image,
-            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-        )  # fmt: skip
-        if await proc.wait():
-            missing.append(image)
-    return missing
+def missing_images(images: list[str], *, docker: str = "docker") -> list[str]:
+    """本机没有的镜像（docker image inspect 失败的）。docker 命令不存在时抛 OSError。"""
+    return [
+        image
+        for image in dict.fromkeys(images)
+        if subprocess.run([docker, "image", "inspect", image], capture_output=True).returncode
+    ]
 
 
 __all__ = [

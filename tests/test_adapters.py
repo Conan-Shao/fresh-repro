@@ -446,6 +446,8 @@ def test_dsh_adapter_end_to_end(ctx):
     assert (out / "stdout.txt").read_bytes() == b'{"type":"final"}\n'
     meta = json.loads((out / "meta.json").read_text())
     assert meta["harness"] == "dsh" and meta["preset"] == "standard" and meta["exit_code"] == 0
+    assert meta["tokens"] == usage_.tokens.model_dump() and meta["cost_usd"] == usage_.cost_usd
+    assert (meta["turns"], meta["tool_calls"], meta["exit_reason"]) == (1, 1, "done")
 
 
 def test_dsh_adapter_saves_the_trajectory_before_an_infra_error(ctx):
@@ -456,6 +458,10 @@ def test_dsh_adapter_saves_the_trajectory_before_an_infra_error(ctx):
     with pytest.raises(harness.HarnessInfraError, match="RATE_LIMIT"):
         asyncio.run(dsh_mod.dsh("code")(FakeSandbox(_dsh_run(log, code=1)), c))
     assert (c.trajectory_dir / "sessions/-work-/s1/session.v4.jsonl").exists()
+    # 钱已经花了：results/ 里重试的那一行不带它，记在轨迹里
+    meta = json.loads((c.trajectory_dir / "meta.json").read_text())
+    assert meta["exit_reason"] == "infra_error" and "RATE_LIMIT" in meta["error"]
+    assert meta["tokens"] == tokens(miss=5).model_dump() and meta["cost_usd"] > 0
 
 
 def test_dsh_adapter_with_an_unreadable_log_is_an_infra_error(ctx):
@@ -667,6 +673,9 @@ def test_opencode_adapter_end_to_end(ctx, tmp_path):
     # 提示作为参数，标准输入关掉
     script = sb.harness_exec()["cmd"][2]
     assert f'"$(cat {harness.PROMPT})"' in script and "< /dev/null" in script
+    meta = json.loads((c.trajectory_dir / "meta.json").read_text())
+    assert meta["harness"] == "opencode" and meta["exit_reason"] == "done"
+    assert meta["tokens"] == usage_.tokens.model_dump()
     saved = json.loads((c.trajectory_dir / "opencode.json").read_text())
     assert [s["id"] for s in saved["sessions"]] == ["ses_root", "ses_child"]
     assert not (c.trajectory_dir / "opencode.db").exists()
@@ -682,3 +691,28 @@ def test_opencode_adapter_without_a_database_is_an_infra_error(ctx):
     with pytest.raises(harness.HarnessInfraError, match="unknown model"):
         asyncio.run(oc_mod.opencode()(FakeSandbox(on_run), c))
     assert (c.trajectory_dir / "stderr.txt").read_text() == "Error: unknown model\n"
+
+
+def test_add_meta_merges_and_skips_without_a_dir(ctx):
+    c = ctx()
+    harness.save(c, {}, {"a": 1})
+    harness.add_meta(c, b=2)
+    assert json.loads((c.trajectory_dir / "meta.json").read_text()) == {"a": 1, "b": 2}
+    harness.add_meta(ctx(trajectories=False), b=2)
+
+
+def test_launch_problems_catch_a_broken_checkout(monkeypatch, tmp_path):
+    from freshrepro.agents import launch_problems
+
+    def config(name, agent, preset=None):
+        return AgentConfig(name=name, agent=agent, preset=preset, sandbox="docker")
+
+    assert launch_problems(config("dsh-code", "dsh", "code")) == []
+    assert launch_problems(config("opencode", "opencode")) == []
+    assert launch_problems(AgentConfig(name="noop", agent="noop", sandbox="local")) == []
+    monkeypatch.setattr(harness, "ROOT", tmp_path)  # 补丁文件不在
+    (problem,) = launch_problems(config("dsh-code", "dsh", "code"))
+    assert "configs/dsh/common.patch.yml: not found" in problem
+    monkeypatch.setattr(harness, "FROZEN", tmp_path / "frozen.yaml")
+    (problem,) = launch_problems(config("opencode", "opencode"))
+    assert "frozen.yaml" in problem

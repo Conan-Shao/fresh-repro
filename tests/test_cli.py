@@ -155,7 +155,7 @@ DOCKER_STUB = """#!/usr/bin/env bash
 case "$1 $2" in
   "image inspect") [[ " $IMAGES " == *" $3 "* ]] ;;
   "network inspect") [ "$EGRESS" = up ] ;;
-  "container inspect") [ "$EGRESS" = up ] && echo true ;;
+  "container inspect") [ "$EGRESS" = up ] && echo "true bridge fresh-repro-agents" ;;
   *) exit 99 ;;
 esac
 """
@@ -191,8 +191,15 @@ def test_run_an_agent_needs_egress_and_the_key(make_toy_task, tmp_path, monkeypa
     assert "images not built" not in err
     assert "fresh-repro egress up" in err and "DEEPSEEK_API_KEY is not set" in err
     _stub_docker(tmp_path, monkeypatch, images="fresh-repro/toy-calc:v1", egress="up")
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test-not-real")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key-not-real")
     assert main(["run", "--config", str(cfg), "--preflight", *common]) == 0
+
+
+def test_preflight_runs_the_local_checks_too(make_toy_task, tmp_path, capsys):
+    cfg, common = _run_setup(make_toy_task, tmp_path)
+    assert main(["run", "--config", str(cfg), "--preflight", *common]) == 0
+    assert "oracle: 1 tasks, local sandbox ready" in capsys.readouterr().out
+    assert main(["run", "--config", str(cfg), "--preflight", *common, "nope"]) == 2
 
 
 def test_agents_cannot_be_switched_to_the_local_sandbox(make_toy_task, tmp_path, capsys):

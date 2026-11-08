@@ -37,7 +37,7 @@ from inspect_ai.util import SandboxEnvironment
 from freshrepro.agents import harness
 from freshrepro.agents.base import Agent, Context, Usage
 from freshrepro.frozen import load_frozen
-from freshrepro.pricing import Call, from_millis, totals
+from freshrepro.pricing import Call, from_millis
 from freshrepro.results import Tokens
 
 Preset = Literal["standard", "code", "minimal"]
@@ -265,15 +265,12 @@ def dsh(preset: Preset) -> Agent:
             parsed = parse_sessions(logs)
         except (SessionLogError, UnicodeDecodeError, KeyError, TypeError, ValueError) as exc:
             raise harness.HarnessInfraError(f"DSH session log: {exc}") from exc
-        exit_reason, error = outcome(parsed, ran)
-        tokens, cost = totals(parsed.calls)
-        return Usage(
-            tokens=tokens,
-            cost_usd=cost,
+        return harness.settle(
+            ctx,
+            parsed.calls,
             turns=parsed.steps,
             tool_calls=parsed.tool_calls,
-            exit_reason=exit_reason,
-            error=error,
+            decide=lambda: outcome(parsed, ran),
         )
 
     agent.__name__ = f"dsh_{preset}"

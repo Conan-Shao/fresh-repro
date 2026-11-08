@@ -60,13 +60,19 @@ def up(*, docker: str = "docker", image: str = BASE_IMAGE) -> None:
 
 
 def ready(*, docker: str = "docker") -> list[str]:
-    """agent 能不能起：网络在、转发容器在跑。返回问题（`fresh-repro run` 起 agent 前查）。"""
+    """agent 能不能起：网络在、转发容器在跑而且接在网络上。返回问题（`fresh-repro run` 起 agent
+    前查）。"""
     problems = []
     if _docker(docker, "network", "inspect", NETWORK).returncode:
         problems.append(f"the agent network {NETWORK} does not exist")
-    done = _docker(docker, "container", "inspect", "-f", "{{.State.Running}}", RELAY)
-    if done.returncode or done.stdout.strip() != "true":
+    form = "{{.State.Running}}{{range $name, $_ := .NetworkSettings.Networks}} {{$name}}{{end}}"
+    done = _docker(docker, "container", "inspect", "-f", form, RELAY)
+    running, *networks = done.stdout.split() if not done.returncode else ["false"]
+    if running != "true":
         problems.append(f"the relay container {RELAY} is not running")
+    elif NETWORK not in networks:
+        # 网络删了重建、转发容器还在时：agent 连不上 API（up 会把它接回去）
+        problems.append(f"the relay container {RELAY} is not attached to {NETWORK}")
     return problems
 
 

@@ -93,7 +93,14 @@ def _selfcheck(args: argparse.Namespace) -> int:
 def _run(args: argparse.Namespace) -> int:
     # Inspect 和 IntelliPandora 导入要一两秒，只在用到时导入
     from freshrepro import report
-    from freshrepro.agents import CONTROLS, AgentConfig, ConfigError, agent_for, load_config
+    from freshrepro.agents import (
+        CONTROLS,
+        AgentConfig,
+        ConfigError,
+        agent_for,
+        launch_problems,
+        load_config,
+    )
     from freshrepro.inspect_task import evaluate
     from freshrepro.results import append_patch, append_run, load_results, runs_file
 
@@ -115,17 +122,14 @@ def _run(args: argparse.Namespace) -> int:
         print(exc, file=sys.stderr)
         return 2
     network = config.agent not in CONTROLS
+    problems = launch_problems(config)
     if config.sandbox == "docker":
-        problems = _docker_problems([td.task.image for td in task_dirs], network=network)
-        if problems:
-            print("cannot start the docker sandbox:", file=sys.stderr)
-            for problem in problems:
-                print(f"  - {problem}", file=sys.stderr)
-            return 2
-    if args.preflight:
-        where = f"{config.sandbox} sandbox" + (", egress network and key" if network else "")
-        print(f"{config.name}: {len(task_dirs)} tasks, {where} ready")
-        return 0
+        problems += _docker_problems([td.task.image for td in task_dirs], network=network)
+    if problems:
+        print(f"cannot start {config.name}:", file=sys.stderr)
+        for problem in problems:
+            print(f"  - {problem}", file=sys.stderr)
+        return 2
     if config.sandbox == "local":
         # local 沙箱的工作区从 repo/ 快照建，只有玩具题有；真实题目在镜像里跑
         no_snapshot = [td.task.id for td in task_dirs if td.repo_snapshot is None]
@@ -140,6 +144,10 @@ def _run(args: argparse.Namespace) -> int:
         if not task_dirs:
             print(f"no task in {args.tasks_dir} can run in the local sandbox", file=sys.stderr)
             return 2
+    if args.preflight:
+        where = f"{config.sandbox} sandbox" + (", egress network and key" if network else "")
+        print(f"{config.name}: {len(task_dirs)} tasks, {where} ready")
+        return 0
     run_id = args.run_id or f"{config.name}-{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
     out = args.results_dir / run_id
     if runs_file(out).exists():
@@ -194,7 +202,7 @@ def _docker_problems(images: list[str], *, network: bool, docker: str = "docker"
 
     problems = []
     try:
-        missing = asyncio.run(missing_images(images, docker=docker))
+        missing = missing_images(images, docker=docker)
     except OSError as exc:
         return [f"cannot run {docker}: {exc}"]
     if missing:
