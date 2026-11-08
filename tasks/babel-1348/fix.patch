@@ -1,0 +1,24 @@
+diff --git a/babel/messages/catalog.py b/babel/messages/catalog.py
+index 21af7dfe1..0e7417020 100644
+--- a/babel/messages/catalog.py
++++ b/babel/messages/catalog.py
+@@ -18,6 +18,7 @@
+ from difflib import SequenceMatcher
+ from email import message_from_string
+ from heapq import nlargest
++from itertools import groupby
+ from string import Formatter
+ from typing import TYPE_CHECKING, TypedDict
+ 
+@@ -181,8 +182,9 @@ def __init__(
+             self.flags.add('python-brace-format')
+         else:
+             self.flags.discard('python-brace-format')
+-        self.auto_comments = list(dict.fromkeys(auto_comments)) if auto_comments else []
+-        self.user_comments = list(dict.fromkeys(user_comments)) if user_comments else []
++        # Collapse consecutive repeats without losing repeated wrapped fragments.
++        self.auto_comments = [comment for comment, _ in groupby(auto_comments)] if auto_comments else []
++        self.user_comments = [comment for comment, _ in groupby(user_comments)] if user_comments else []
+         if previous_id:
+             if isinstance(previous_id, str):
+                 self.previous_id = [previous_id]

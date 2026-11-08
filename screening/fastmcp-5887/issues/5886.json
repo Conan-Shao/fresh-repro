@@ -1,0 +1,30 @@
+{
+ "number": 5886,
+ "title": "fastmcp install claude-desktop fails when claude_desktop_config.json does not exist yet",
+ "body": "On a fresh Claude Desktop install the application's config directory exists, but `claude_desktop_config.json` does not: Claude Desktop only writes it once the user opens Settings, Developer, Edit Config. In that state `fastmcp install claude-desktop` refuses to install and prints a message that does not describe the real situation, since there is no config file to fix. The same happens when the file exists but is empty, and for `fastmcp install cursor --workspace` when `.cursor/mcp.json` is an empty file. Anyone installing a server into Claude Desktop for the first time hits this.\r\n\r\nReproduction:\r\n\r\n```python\r\n# server.py\r\nfrom fastmcp import FastMCP\r\n\r\nmcp = FastMCP(\"demo\")\r\n```\r\n\r\n```\r\nmkdir Claude\r\nfastmcp install claude-desktop server.py --config-path Claude\r\n```\r\n\r\nActual output:\r\n\r\n```\r\nFailed to install server: No MCP servers defined in the config: Claude/claude_desktop_config.json\r\n```\r\n\r\nExpected: the exit code is 0 and the config file is created containing the new server, the same way `fastmcp install cursor --workspace` already behaves when `.cursor/mcp.json` is missing.\r\n\r\n`install_claude_desktop` explicitly handles a missing or empty file when it merges environment variables, so both states look intended to be supported, but the later call to `update_config_file` raises `ValueError` for them.\r\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5886",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

@@ -1,0 +1,41 @@
+{
+ "number": 5573,
+ "title": "Goose Streamable HTTP extensions are omitted from CLI discovery",
+ "body": "Goose Streamable HTTP servers are silently absent from `fastmcp discover`, although Goose is a supported discovery source and its [official config format](https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/config-files.md) uses `streamable_http` for remote extensions.\n\nPut this in the Goose config file (`~/.config/goose/config.yaml` on Linux, `%APPDATA%/Block/goose/config/config.yaml` on Windows):\n\n```yaml\nextensions:\n  remote:\n    enabled: true\n    type: streamable_http\n    uri: https://example.com/mcp\n    headers:\n      X-Tenant: test-only\n```\n\nRun `fastmcp discover --source goose` from a directory without an `mcp.json`. Expected: `goose:remote`, resolvable as HTTP with the configured headers. Actual: no entry for this extension. No server at the example URI is needed to reproduce discovery, and existing stdio extensions are still discovered.\n\nReproduced on current main `5baeacfe20eca735cb949564b4915f93a622b916`, Python 3.12.8, MCP 2.0.0, Windows 11. Temporary-config tests also reproduce the omission with the Linux config-path branch. This is an offline reproduction, not a production outage report. Generated with Codex.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5573",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11739863688,
+   "node_id": "LA_kwDONWxnec8AAAACu8AaiA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/low-priority",
+   "name": "low-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

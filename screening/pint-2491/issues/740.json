@@ -1,0 +1,7 @@
+{
+ "number": 740,
+ "title": "Defining a unit a second time does not override the original definition",
+ "body": "Hey guys,\r\n\r\nFirst off, thank you for building pint! Its simplicity and power are a pleasure to work with. :)\r\n\r\nI recently stumbled on a use-case where I do the following:\r\n\r\n1. Define a new unit\r\n2. Redefine it differently\r\n\r\nThe redefinition does not work.\r\n\r\nSee for instance:\r\n\r\n```python\r\nfrom pint import UnitRegistry\r\n\r\nureg = UnitRegistry(on_redefinition='warn')\r\n\r\n# define a new unit\r\nureg.define('eyespan = 2 cm')\r\n\r\n# this works as expected\r\nprint(ureg.Quantity(1.0, 'eyespan').to('cm'))  # should be 2.0 cm\r\nprint(ureg.Quantity(1.0, 'cm').to('eyespan'))  # should be 0.5 eyespan\r\n\r\n# redefine it\r\nureg.define('eyespan = 5 cm')\r\n\r\n# this doesn't work as expected\r\nprint(ureg.Quantity(1.0, 'eyespan').to('cm'))  # should be 5.0 cm\r\nprint(ureg.Quantity(1.0, 'cm').to('eyespan'))  # should be 0.2 eyespan\r\n```\r\n\r\nA bit of debugging led to the `_get_root_units` method in the file `registry.py`. In [this line](https://github.com/hgrecco/pint/blob/e49c777fed6a276d6e0f568aacf37e8f28743dd2/pint/registry.py#L623), if a conversion is cached, its cached value is returned. Plus, I couldn't find a way to _not_ use the cache.\r\n\r\nI'm sorry if I've missed a workaround.",
+ "html_url": "https://github.com/hgrecco/pint/issues/740",
+ "labels": []
+}

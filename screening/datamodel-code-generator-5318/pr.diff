@@ -1,0 +1,1541 @@
+diff --git a/docs/architecture.md b/docs/architecture.md
+index eb6d3e83d4..9eeefcf624 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -407,7 +407,7 @@ Single-file output has one module, so "per module" then means the whole graph.
+ | prepare | `override_required_field` (`parser/_passes/_shared.py`) | inherited placeholders, base models (any module) | replaces placeholders by copies of inherited fields, required, defaults |
+ | prepare | `replace_unique_list_to_set` (`parser/_passes/modules.py`) | `uniqueItems`, defaults | list to set (`_create_set_from_list`), set defaults |
+ | prepare | `change_from_import` (`parser/_passes/modules.py`) | references to other modules, in field and base types, in the types of schema validator rules and in backend settings (TypedDict `extra_items`); not of stand-ins, nor of the bases that name them | module imports, `data_type.alias` |
+-| prepare | `extract_inherited_enum` (`parser/_passes/modules.py`) | field-less models with Enum bases | replaces the model by a new Enum with the same `Reference`, of the class of its first Enum base (`decide_enum_kind`), without the `None` member of the other Enums when that class is an `IntEnum` or a `StrEnum` |
++| prepare | `extract_inherited_enum` (`parser/_passes/modules.py`) | field-less models with Enum bases | replaces the model by a new Enum with the same `Reference`, of the class of its first Enum base (`decide_enum_kind`), without the members of the other Enums that class cannot hold (`holds_inherited_member_value`: a value `int()` refuses in an `IntEnum`, as `None` or `'bad'`; a value that is no str in a `StrEnum`) when that class is an `IntEnum` or a `StrEnum` |
+ | process | `set_reference_default_value_to_field` (`parser/_passes/modules.py`) | defaults of referenced models | field defaults |
+ | process | `reuse_model` (`parser/_passes/modules.py`) | rendered model text and union tags of this module's models | replaces duplicates by empty subclasses (users in this module redirected) or removes them (Enums, `--collapse-reuse-models`: users in every module redirected) |
+ | process | `collapse_root_models` (`parser/_passes/modules.py`) | root models referenced from this module (any module), circular paths from L4, the module of each inner model (found by identity in the live module lists) | inlines root types, merges constraints, calls `process_const()` again, redirects references to a root model's inner model and imports it where this module does not emit it, renames (the `parent` strategy names the inner model of any module after the root it replaces, decided at the root's first holder; from then on the root is no member of its module for `change_from_import` and `import_renamed_types`), marks unused roots (not a root that a schema validator rule names); inlining a root's tree under a data type that the tree reaches would make that data type contain itself, so collapse raises `_CollapseRootModelsRecursionError` before it and `_parse_generation` parses again with every circular root model kept named (a `RecursionError` in collapse takes the same retry and is a `MODEL_GRAPH` check violation) |
+diff --git a/docs/llms-full.txt b/docs/llms-full.txt
+index 85807dde41..36bb43b38e 100644
+--- a/docs/llms-full.txt
++++ b/docs/llms-full.txt
+@@ -66732,7 +66732,7 @@ Single-file output has one module, so "per module" then means the whole graph.
+ | prepare | `override_required_field` (`parser/_passes/_shared.py`) | inherited placeholders, base models (any module) | replaces placeholders by copies of inherited fields, required, defaults |
+ | prepare | `replace_unique_list_to_set` (`parser/_passes/modules.py`) | `uniqueItems`, defaults | list to set (`_create_set_from_list`), set defaults |
+ | prepare | `change_from_import` (`parser/_passes/modules.py`) | references to other modules, in field and base types, in the types of schema validator rules and in backend settings (TypedDict `extra_items`); not of stand-ins, nor of the bases that name them | module imports, `data_type.alias` |
+-| prepare | `extract_inherited_enum` (`parser/_passes/modules.py`) | field-less models with Enum bases | replaces the model by a new Enum with the same `Reference`, of the class of its first Enum base (`decide_enum_kind`), without the `None` member of the other Enums when that class is an `IntEnum` or a `StrEnum` |
++| prepare | `extract_inherited_enum` (`parser/_passes/modules.py`) | field-less models with Enum bases | replaces the model by a new Enum with the same `Reference`, of the class of its first Enum base (`decide_enum_kind`), without the members of the other Enums that class cannot hold (`holds_inherited_member_value`: a value `int()` refuses in an `IntEnum`, as `None` or `'bad'`; a value that is no str in a `StrEnum`) when that class is an `IntEnum` or a `StrEnum` |
+ | process | `set_reference_default_value_to_field` (`parser/_passes/modules.py`) | defaults of referenced models | field defaults |
+ | process | `reuse_model` (`parser/_passes/modules.py`) | rendered model text and union tags of this module's models | replaces duplicates by empty subclasses (users in this module redirected) or removes them (Enums, `--collapse-reuse-models`: users in every module redirected) |
+ | process | `collapse_root_models` (`parser/_passes/modules.py`) | root models referenced from this module (any module), circular paths from L4, the module of each inner model (found by identity in the live module lists) | inlines root types, merges constraints, calls `process_const()` again, redirects references to a root model's inner model and imports it where this module does not emit it, renames (the `parent` strategy names the inner model of any module after the root it replaces, decided at the root's first holder; from then on the root is no member of its module for `change_from_import` and `import_renamed_types`), marks unused roots (not a root that a schema validator rule names); inlining a root's tree under a data type that the tree reaches would make that data type contain itself, so collapse raises `_CollapseRootModelsRecursionError` before it and `_parse_generation` parses again with every circular root model kept named (a `RecursionError` in collapse takes the same retry and is a `MODEL_GRAPH` check violation) |
+diff --git a/src/datamodel_code_generator/model/_decisions/enum_kind.py b/src/datamodel_code_generator/model/_decisions/enum_kind.py
+index b847c70287..b96db87785 100644
+--- a/src/datamodel_code_generator/model/_decisions/enum_kind.py
++++ b/src/datamodel_code_generator/model/_decisions/enum_kind.py
+@@ -31,6 +31,7 @@
+     "LiteralValueKind",
+     "decide_enum_kind",
+     "enum_as_literal",
++    "holds_inherited_member_value",
+     "holds_member_value",
+     "is_literal_kind",
+     "is_tag_kind",
+@@ -83,8 +84,9 @@ class fails at import) gives this row.
+ * ``legacy-inherited-first-base-class``: the merged enum takes the class of the first enum it extends and none of
+   their value type bases, instead of a kind decided from the merged members.
+ * ``legacy-inherited-specialized-without-member-check``: the first enum it extends is an ``IntEnum`` or a
+-  ``StrEnum``, which the merged enum keeps whatever the members of the other enums are (a ``StrEnum`` holding ``1.5``),
+-  except a ``None`` member, which no class with a value base holds, so the merged enum leaves it out.
++  ``StrEnum``, which the merged enum keeps whatever the members of the other enums are (an ``IntEnum`` holding ``2.5``
++  as ``2``), except a member the class cannot hold (``holds_inherited_member_value``), as ``None`` or ``'bad'`` in an
++  ``IntEnum``, which the merged enum leaves out.
+ """
+ 
+ LiteralSetting: TypeAlias = Literal["all", "one", "none"]
+@@ -231,6 +233,15 @@ def holds_member_value(value_type: str, value: object, /, *, keep_member_values:
+     return _constructs(value_type, value)
+ 
+ 
++def holds_inherited_member_value(value_type: str, value: object, /) -> bool:
++    """Return whether the ``IntEnum`` (``int``) or ``StrEnum`` (``str``) a merged enum keeps imports with the value.
++
++    An ``IntEnum`` constructs a member with ``int(value)``, as ``holds_member_value`` does without
++    ``--keep-enum-member-values``; a ``StrEnum`` takes only a str, whatever ``str(value)`` gives.
++    """
++    return isinstance(value, str) if value_type == "str" else _constructs(value_type, value)
++
++
+ def keeps_member_value(value_type: str, value: object, /) -> bool:
+     """Return whether a member of an enum whose class subclasses the value type keeps its value as written.
+ 
+diff --git a/src/datamodel_code_generator/parser/_passes/modules.py b/src/datamodel_code_generator/parser/_passes/modules.py
+index bd000a9742..a0d819f04a 100644
+--- a/src/datamodel_code_generator/parser/_passes/modules.py
++++ b/src/datamodel_code_generator/parser/_passes/modules.py
+@@ -39,7 +39,7 @@
+ from datamodel_code_generator._url_redaction import redact_reference
+ from datamodel_code_generator.enums import DefaultValueType
+ from datamodel_code_generator.imports import IMPORT_OPTIONAL, IMPORT_UNION, Import
+-from datamodel_code_generator.model._decisions.enum_kind import decide_enum_kind
++from datamodel_code_generator.model._decisions.enum_kind import decide_enum_kind, holds_inherited_member_value
+ from datamodel_code_generator.model._decisions.literal_default import decide_literal_default
+ from datamodel_code_generator.model._decisions.tag_value import (
+     is_tag_value,
+@@ -1481,14 +1481,15 @@ def extract_inherited_enum(models: list[DataModel]) -> None:
+             if isinstance(source_model, Enum):
+                 enums.append(source_model)
+         if enums:
+-            specialized = isinstance(enums[0], (IntEnum, StrEnum))
+-            kind = decide_enum_kind("merged", first_specialized=specialized)
++            value_type = "int" if isinstance(enums[0], IntEnum) else "str" if isinstance(enums[0], StrEnum) else None
++            kind = decide_enum_kind("merged", first_specialized=value_type is not None)
+             merged_enum = _enum_class(kind, enums[0].__class__)(
+                 fields=[
+                     f
+                     for e in enums
+                     for f in e.fields
+-                    if not (specialized and get_raw_enum_member_value(f.default) is None)
++                    if value_type is None
++                    or holds_inherited_member_value(value_type, get_raw_enum_member_value(f.default))
+                 ],
+                 description=model.description,
+                 reference=model.reference,
+diff --git a/src/datamodel_code_generator/parser/jsonschema.py b/src/datamodel_code_generator/parser/jsonschema.py
+index 0c4a37607b..10c3955f44 100644
+--- a/src/datamodel_code_generator/parser/jsonschema.py
++++ b/src/datamodel_code_generator/parser/jsonschema.py
+@@ -10447,10 +10447,10 @@ def _all_of_enum_site_schema(self, obj: JsonSchemaObject) -> JsonSchemaObject |
+         """Return the schema of an allOf site of enum references whose merged enum leaves out what its parts enforce.
+ 
+         Such a site gets a model without fields that ``extract_inherited_enum`` writes as one enum of the members of
+-        every referenced enum, in the class of the first, without the ``None`` member a class with a value base cannot
+-        hold. That enum stays where each referenced enum lists exactly the values the parts admit together, and where
+-        the parts are no value schemas or are not intersected here. Where they admit no value in common (warned
+-        about), it stays where it is generated and imports, else the site takes its first part. Elsewhere, under
++        every referenced enum, in the class of the first, without the members a class with a value base cannot hold.
++        That enum stays where each referenced enum lists exactly the values the parts admit together, and where the
++        parts are no value schemas or are not intersected here. Where they admit no value in common (warned about), it
++        stays where its class holds every member, else the site takes its first part. Elsewhere, under
+         ``--use-site-models-for-constrained-refs``, the site is the intersection of its parts.
+         """
+         if (
+@@ -10491,12 +10491,13 @@ def _all_of_enum_site_schema(self, obj: JsonSchemaObject) -> JsonSchemaObject |
+         )
+ 
+     def _merged_enum_fails(self, enums: Sequence[JsonSchemaObject]) -> bool:
+-        """Return whether the enum merged from the members of ``enums``, in the class of the first, fails at import.
++        """Return whether the enum merged from ``enums``, in the class of the first, takes a member it cannot hold.
+ 
+-        A class with a value base (``IntEnum``, ``StrEnum``) fails on a member its value type does not hold. Its
+-        ``None`` member is left out by ``extract_inherited_enum``, so ``None`` fails the merge only with
+-        --intersect-allof-keywords, where the site then takes its first part. An output that writes the first enum as
+-        a ``Literal`` or as its const merges no enum class.
++        A class with a value base (``IntEnum``, ``StrEnum``) cannot hold a member its value type does not hold.
++        ``extract_inherited_enum`` leaves out the members it cannot construct (``holds_inherited_member_value``), so
++        the merge imports; this decides only whether a site whose parts admit no value in common takes its first part,
++        as it did when the merge failed at import. A ``None`` member counts only with --intersect-allof-keywords. An
++        output that writes the first enum as a ``Literal`` or as its const merges no enum class.
+         """
+         first = enums[0]
+         if self.should_parse_enum_as_literal(first) or self._reads_enum_as_const(first):
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-default].py b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-default].py
+new file mode 100644
+index 0000000000..c98789749a
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-default].py
+@@ -0,0 +1,38 @@
++# generated by datamodel-codegen:
++#   filename:  enum_refs_unholdable.json
++
++from __future__ import annotations
++
++from dataclasses import dataclass
++from enum import Enum, IntEnum
++
++
++class Level(IntEnum):
++    integer_1 = 1
++    integer_2 = 2
++
++
++class Mixed(Enum):
++    int_1 = 1
++    bad = 'bad'
++
++
++class Words(Enum):
++    bad = 'bad'
++
++
++class Number(IntEnum):
++    integer_1 = 1
++    integer_2 = 2
++    int_1 = 1
++
++
++class Disjoint(IntEnum):
++    integer_1 = 1
++    integer_2 = 2
++
++
++@dataclass
++class Model:
++    number: Number | None = None
++    disjoint: Disjoint | None = None
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-default].warnings.txt b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-default].warnings.txt
+new file mode 100644
+index 0000000000..9a7387b999
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-default].warnings.txt
+@@ -0,0 +1 @@
++enum_refs_unholdable.json#/$defs/Disjoint: no value satisfies every part of this schema (its allOf members and its own keywords), since no value meets all of their `enum`; the generated code keeps its earlier `enum`.
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-use-site-models-for-constrained-refs].py b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-use-site-models-for-constrained-refs].py
+new file mode 100644
+index 0000000000..a5bd2d100c
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-use-site-models-for-constrained-refs].py
+@@ -0,0 +1,36 @@
++# generated by datamodel-codegen:
++#   filename:  enum_refs_unholdable.json
++
++from __future__ import annotations
++
++from dataclasses import dataclass
++from enum import Enum, IntEnum
++
++
++class Level(IntEnum):
++    integer_1 = 1
++    integer_2 = 2
++
++
++class Mixed(Enum):
++    int_1 = 1
++    bad = 'bad'
++
++
++class Words(Enum):
++    bad = 'bad'
++
++
++class Number(IntEnum):
++    integer_1 = 1
++
++
++class Disjoint(IntEnum):
++    integer_1 = 1
++    integer_2 = 2
++
++
++@dataclass
++class Model:
++    number: Number | None = None
++    disjoint: Disjoint | None = None
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-msgspec.Struct-collapse-root-models].py b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-msgspec.Struct-collapse-root-models].py
+new file mode 100644
+index 0000000000..2354307e96
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-msgspec.Struct-collapse-root-models].py
+@@ -0,0 +1,38 @@
++# generated by datamodel-codegen:
++#   filename:  enum_refs_unholdable.json
++
++from __future__ import annotations
++
++from enum import Enum, IntEnum
++
++from msgspec import UNSET, Struct, UnsetType
++
++
++class Level(IntEnum):
++    integer_1 = 1
++    integer_2 = 2
++
++
++class Mixed(Enum):
++    int_1 = 1
++    bad = 'bad'
++
++
++class Words(Enum):
++    bad = 'bad'
++
++
++class Number(IntEnum):
++    integer_1 = 1
++    integer_2 = 2
++    int_1 = 1
++
++
++class Disjoint(IntEnum):
++    integer_1 = 1
++    integer_2 = 2
++
++
++class Model(Struct):
++    number: Number | UnsetType = UNSET
++    disjoint: Disjoint | UnsetType = UNSET
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-msgspec.Struct-collapse-root-models].warnings.txt b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-msgspec.Struct-collapse-root-models].warnings.txt
+new file mode 100644
+index 0000000000..03ac0a4d8b
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-msgspec.Struct-collapse-root-models].warnings.txt
+@@ -0,0 +1,2 @@
++enum_refs_unholdable.json#/$defs/Disjoint: no value satisfies every part of this schema (its allOf members and its own keywords), since no value meets all of their `enum`; the generated code keeps its earlier `enum`.
++msgspec cannot decode the enum Mixed: its values are neither all str nor all int. Pass --enum-field-as-literal all to write enums as Literal values, which msgspec decodes.
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-msgspec.Struct-use-site-models-for-constrained-refs].py b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-msgspec.Struct-use-site-models-for-constrained-refs].py
+new file mode 100644
+index 0000000000..956abf993d
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-msgspec.Struct-use-site-models-for-constrained-refs].py
+@@ -0,0 +1,36 @@
++# generated by datamodel-codegen:
++#   filename:  enum_refs_unholdable.json
++
++from __future__ import annotations
++
++from enum import Enum, IntEnum
++
++from msgspec import UNSET, Struct, UnsetType
++
++
++class Level(IntEnum):
++    integer_1 = 1
++    integer_2 = 2
++
++
++class Mixed(Enum):
++    int_1 = 1
++    bad = 'bad'
++
++
++class Words(Enum):
++    bad = 'bad'
++
++
++class Number(IntEnum):
++    integer_1 = 1
++
++
++class Disjoint(IntEnum):
++    integer_1 = 1
++    integer_2 = 2
++
++
++class Model(Struct):
++    number: Number | UnsetType = UNSET
++    disjoint: Disjoint | UnsetType = UNSET
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-collapse-root-models].py b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-collapse-root-models].py
+new file mode 100644
+index 0000000000..7557a5ab6f
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-collapse-root-models].py
+@@ -0,0 +1,38 @@
++# generated by datamodel-codegen:
++#   filename:  enum_refs_unholdable.json
++
++from __future__ import annotations
++
++from enum import Enum, IntEnum
++
++from pydantic import BaseModel
++
++
++class Level(IntEnum):
++    integer_1 = 1
++    integer_2 = 2
++
++
++class Mixed(Enum):
++    int_1 = 1
++    bad = 'bad'
++
++
++class Words(Enum):
++    bad = 'bad'
++
++
++class Number(IntEnum):
++    integer_1 = 1
++    integer_2 = 2
++    int_1 = 1
++
++
++class Disjoint(IntEnum):
++    integer_1 = 1
++    integer_2 = 2
++
++
++class Model(BaseModel):
++    number: Number | None = None
++    disjoint: Disjoint | None = None
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-coll~d2020550.py b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-coll~d2020550.py
+new file mode 100644
+index 0000000000..93eae5ae73
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-coll~d2020550.py
+@@ -0,0 +1,36 @@
++# generated by datamodel-codegen:
++#   filename:  enum_refs_unholdable.json
++
++from __future__ import annotations
++
++from enum import Enum, IntEnum
++
++from pydantic import BaseModel
++
++
++class Level(IntEnum):
++    integer_1 = 1
++    integer_2 = 2
++
++
++class Mixed(Enum):
++    int_1 = 1
++    bad = 'bad'
++
++
++class Words(Enum):
++    bad = 'bad'
++
++
++class Number(IntEnum):
++    integer_1 = 1
++
++
++class Disjoint(IntEnum):
++    integer_1 = 1
++    integer_2 = 2
++
++
++class Model(BaseModel):
++    number: Number | None = None
++    disjoint: Disjoint | None = None
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.dataclass-default].py b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.dataclass-default].py
+new file mode 100644
+index 0000000000..02f3d5047d
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.dataclass-default].py
+@@ -0,0 +1,39 @@
++# generated by datamodel-codegen:
++#   filename:  enum_refs_unholdable.json
++
++from __future__ import annotations
++
++from enum import Enum, IntEnum
++
++from pydantic.dataclasses import dataclass
++
++
++class Level(IntEnum):
++    integer_1 = 1
++    integer_2 = 2
++
++
++class Mixed(Enum):
++    int_1 = 1
++    bad = 'bad'
++
++
++class Words(Enum):
++    bad = 'bad'
++
++
++class Number(IntEnum):
++    integer_1 = 1
++    integer_2 = 2
++    int_1 = 1
++
++
++class Disjoint(IntEnum):
++    integer_1 = 1
++    integer_2 = 2
++
++
++@dataclass
++class Model:
++    number: Number | None = None
++    disjoint: Disjoint | None = None
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.dataclass-use-site-models-for-constrained-refs].py b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.dataclass-use-site-models-for-constrained-refs].py
+new file mode 100644
+index 0000000000..6d97c989b2
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.dataclass-use-site-models-for-constrained-refs].py
+@@ -0,0 +1,37 @@
++# generated by datamodel-codegen:
++#   filename:  enum_refs_unholdable.json
++
++from __future__ import annotations
++
++from enum import Enum, IntEnum
++
++from pydantic.dataclasses import dataclass
++
++
++class Level(IntEnum):
++    integer_1 = 1
++    integer_2 = 2
++
++
++class Mixed(Enum):
++    int_1 = 1
++    bad = 'bad'
++
++
++class Words(Enum):
++    bad = 'bad'
++
++
++class Number(IntEnum):
++    integer_1 = 1
++
++
++class Disjoint(IntEnum):
++    integer_1 = 1
++    integer_2 = 2
++
++
++@dataclass
++class Model:
++    number: Number | None = None
++    disjoint: Disjoint | None = None
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-typing.TypedDict-default].py b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-typing.TypedDict-default].py
+new file mode 100644
+index 0000000000..ad644927a8
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-typing.TypedDict-default].py
+@@ -0,0 +1,29 @@
++# generated by datamodel-codegen:
++#   filename:  enum_refs_unholdable.json
++
++from __future__ import annotations
++
++from typing import Literal, TypeAlias, TypedDict
++
++from typing_extensions import NotRequired
++
++Level: TypeAlias = Literal[1, 2]
++
++
++Mixed: TypeAlias = Literal[1, 'bad']
++
++
++Words: TypeAlias = Literal['bad']
++
++
++class Number(TypedDict):
++    pass
++
++
++class Disjoint(TypedDict):
++    pass
++
++
++class Model(TypedDict):
++    number: NotRequired[Number]
++    disjoint: NotRequired[Disjoint]
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-typing.TypedDict-use-site-models-for-constrained-refs].py b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-typing.TypedDict-use-site-models-for-constrained-refs].py
+new file mode 100644
+index 0000000000..8c149b9f47
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-typing.TypedDict-use-site-models-for-constrained-refs].py
+@@ -0,0 +1,28 @@
++# generated by datamodel-codegen:
++#   filename:  enum_refs_unholdable.json
++
++from __future__ import annotations
++
++from typing import Literal, TypeAlias, TypedDict
++
++from typing_extensions import NotRequired
++
++Level: TypeAlias = Literal[1, 2]
++
++
++Mixed: TypeAlias = Literal[1, 'bad']
++
++
++Words: TypeAlias = Literal['bad']
++
++
++Number: TypeAlias = Literal[1]
++
++
++class Disjoint(TypedDict):
++    pass
++
++
++class Model(TypedDict):
++    number: NotRequired[Number]
++    disjoint: NotRequired[Disjoint]
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-dataclasses.dataclass-default].py b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-dataclasses.dataclass-default].py
+new file mode 100644
+index 0000000000..854ef581e1
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-dataclasses.dataclass-default].py
+@@ -0,0 +1,31 @@
++# generated by datamodel-codegen:
++#   filename:  enum_refs_unholdable_str.json
++
++from __future__ import annotations
++
++from dataclasses import dataclass
++from enum import Enum
++
++
++class Name(Enum):
++    a = 'a'
++    b = 'b'
++
++
++class Other(Enum):
++    other_a = 'a'
++    other_float = 1.5
++    other_none = None
++
++
++class Text(Enum):
++    a = 'a'
++    b = 'b'
++    other_a = 'a'
++    other_float = 1.5
++    other_none = None
++
++
++@dataclass
++class Model:
++    text: Text | None = None
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-dataclasses.dataclass-use-site-models-for-constrained-refs].py b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-dataclasses.dataclass-use-site-models-for-constrained-refs].py
+new file mode 100644
+index 0000000000..3a460cede3
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-dataclasses.dataclass-use-site-models-for-constrained-refs].py
+@@ -0,0 +1,27 @@
++# generated by datamodel-codegen:
++#   filename:  enum_refs_unholdable_str.json
++
++from __future__ import annotations
++
++from dataclasses import dataclass
++from enum import Enum
++
++
++class Name(Enum):
++    a = 'a'
++    b = 'b'
++
++
++class Other(Enum):
++    other_a = 'a'
++    other_float = 1.5
++    other_none = None
++
++
++class Text(Enum):
++    other_a = 'a'
++
++
++@dataclass
++class Model:
++    text: Text | None = None
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-collapse-root-models].py b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-collapse-root-models].py
+new file mode 100644
+index 0000000000..eae60e65af
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-collapse-root-models].py
+@@ -0,0 +1,31 @@
++# generated by datamodel-codegen:
++#   filename:  enum_refs_unholdable_str.json
++
++from __future__ import annotations
++
++from enum import Enum
++
++from msgspec import UNSET, Struct, UnsetType
++
++
++class Name(Enum):
++    a = 'a'
++    b = 'b'
++
++
++class Other(Enum):
++    other_a = 'a'
++    other_float = 1.5
++    other_none = None
++
++
++class Text(Enum):
++    a = 'a'
++    b = 'b'
++    other_a = 'a'
++    other_float = 1.5
++    other_none = None
++
++
++class Model(Struct):
++    text: Text | UnsetType = UNSET
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-collapse-root-models].warnings.txt b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-collapse-root-models].warnings.txt
+new file mode 100644
+index 0000000000..043be08cd2
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-collapse-root-models].warnings.txt
+@@ -0,0 +1,2 @@
++msgspec cannot decode the enum Other: its values are neither all str nor all int. Pass --enum-field-as-literal all to write enums as Literal values, which msgspec decodes. A float value, which a msgspec Literal does not hold, is written as float.
++msgspec cannot decode the enum Text: its values are neither all str nor all int.
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-target-python-version].py b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-target-python-version].py
+new file mode 100644
+index 0000000000..7b0372c393
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-target-python-version].py
+@@ -0,0 +1,29 @@
++# generated by datamodel-codegen:
++#   filename:  enum_refs_unholdable_str.json
++
++from __future__ import annotations
++
++from enum import Enum, StrEnum
++
++from msgspec import UNSET, Struct, UnsetType
++
++
++class Name(StrEnum):
++    a = 'a'
++    b = 'b'
++
++
++class Other(Enum):
++    other_a = 'a'
++    other_float = 1.5
++    other_none = None
++
++
++class Text(StrEnum):
++    a = 'a'
++    b = 'b'
++    other_a = 'a'
++
++
++class Model(Struct):
++    text: Text | UnsetType = UNSET
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-target-python-version].warnings.txt b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-target-python-version].warnings.txt
+new file mode 100644
+index 0000000000..785b021003
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-target-python-version].warnings.txt
+@@ -0,0 +1 @@
++msgspec cannot decode the enum Other: its values are neither all str nor all int. Pass --enum-field-as-literal all to write enums as Literal values, which msgspec decodes. A float value, which a msgspec Literal does not hold, is written as float.
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-use-site-models-for-constrained-refs].py b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-use-site-models-for-constrained-refs].py
+new file mode 100644
+index 0000000000..4a987d8aa7
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-use-site-models-for-constrained-refs].py
+@@ -0,0 +1,27 @@
++# generated by datamodel-codegen:
++#   filename:  enum_refs_unholdable_str.json
++
++from __future__ import annotations
++
++from enum import Enum
++
++from msgspec import UNSET, Struct, UnsetType
++
++
++class Name(Enum):
++    a = 'a'
++    b = 'b'
++
++
++class Other(Enum):
++    other_a = 'a'
++    other_float = 1.5
++    other_none = None
++
++
++class Text(Enum):
++    other_a = 'a'
++
++
++class Model(Struct):
++    text: Text | UnsetType = UNSET
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-collapse-root-models].py b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-collapse-root-models].py
+new file mode 100644
+index 0000000000..1b3157d98c
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-collapse-root-models].py
+@@ -0,0 +1,31 @@
++# generated by datamodel-codegen:
++#   filename:  enum_refs_unholdable_str.json
++
++from __future__ import annotations
++
++from enum import Enum
++
++from pydantic import BaseModel
++
++
++class Name(Enum):
++    a = 'a'
++    b = 'b'
++
++
++class Other(Enum):
++    other_a = 'a'
++    other_float = 1.5
++    other_none = None
++
++
++class Text(Enum):
++    a = 'a'
++    b = 'b'
++    other_a = 'a'
++    other_float = 1.5
++    other_none = None
++
++
++class Model(BaseModel):
++    text: Text | None = None
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-target-python-version].py b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-target-python-version].py
+new file mode 100644
+index 0000000000..903b8f0fe0
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-target-python-version].py
+@@ -0,0 +1,29 @@
++# generated by datamodel-codegen:
++#   filename:  enum_refs_unholdable_str.json
++
++from __future__ import annotations
++
++from enum import Enum, StrEnum
++
++from pydantic import BaseModel
++
++
++class Name(StrEnum):
++    a = 'a'
++    b = 'b'
++
++
++class Other(Enum):
++    other_a = 'a'
++    other_float = 1.5
++    other_none = None
++
++
++class Text(StrEnum):
++    a = 'a'
++    b = 'b'
++    other_a = 'a'
++
++
++class Model(BaseModel):
++    text: Text | None = None
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-~46cc7434.py b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-~46cc7434.py
+new file mode 100644
+index 0000000000..60dba7ea37
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-~46cc7434.py
+@@ -0,0 +1,27 @@
++# generated by datamodel-codegen:
++#   filename:  enum_refs_unholdable_str.json
++
++from __future__ import annotations
++
++from enum import Enum
++
++from pydantic import BaseModel
++
++
++class Name(Enum):
++    a = 'a'
++    b = 'b'
++
++
++class Other(Enum):
++    other_a = 'a'
++    other_float = 1.5
++    other_none = None
++
++
++class Text(Enum):
++    other_a = 'a'
++
++
++class Model(BaseModel):
++    text: Text | None = None
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.dataclass-default].py b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.dataclass-default].py
+new file mode 100644
+index 0000000000..0f23cfa739
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.dataclass-default].py
+@@ -0,0 +1,32 @@
++# generated by datamodel-codegen:
++#   filename:  enum_refs_unholdable_str.json
++
++from __future__ import annotations
++
++from enum import Enum
++
++from pydantic.dataclasses import dataclass
++
++
++class Name(Enum):
++    a = 'a'
++    b = 'b'
++
++
++class Other(Enum):
++    other_a = 'a'
++    other_float = 1.5
++    other_none = None
++
++
++class Text(Enum):
++    a = 'a'
++    b = 'b'
++    other_a = 'a'
++    other_float = 1.5
++    other_none = None
++
++
++@dataclass
++class Model:
++    text: Text | None = None
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.dataclass-use-site-models-for-constrained-refs].py b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.dataclass-use-site-models-for-constrained-refs].py
+new file mode 100644
+index 0000000000..ff37c0d494
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.dataclass-use-site-models-for-constrained-refs].py
+@@ -0,0 +1,28 @@
++# generated by datamodel-codegen:
++#   filename:  enum_refs_unholdable_str.json
++
++from __future__ import annotations
++
++from enum import Enum
++
++from pydantic.dataclasses import dataclass
++
++
++class Name(Enum):
++    a = 'a'
++    b = 'b'
++
++
++class Other(Enum):
++    other_a = 'a'
++    other_float = 1.5
++    other_none = None
++
++
++class Text(Enum):
++    other_a = 'a'
++
++
++@dataclass
++class Model:
++    text: Text | None = None
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-typing.TypedDict-default].py b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-typing.TypedDict-default].py
+new file mode 100644
+index 0000000000..b39d31e03b
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-typing.TypedDict-default].py
+@@ -0,0 +1,21 @@
++# generated by datamodel-codegen:
++#   filename:  enum_refs_unholdable_str.json
++
++from __future__ import annotations
++
++from typing import Literal, TypeAlias, TypedDict
++
++from typing_extensions import NotRequired
++
++Name: TypeAlias = Literal['a', 'b']
++
++
++Other: TypeAlias = Literal['a'] | float | None
++
++
++class Text(TypedDict):
++    pass
++
++
++class Model(TypedDict):
++    text: NotRequired[Text]
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-typing.TypedDict-use-site-models-for-constrained-refs].py b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-typing.TypedDict-use-site-models-for-constrained-refs].py
+new file mode 100644
+index 0000000000..fe1052223c
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-typing.TypedDict-use-site-models-for-constrained-refs].py
+@@ -0,0 +1,20 @@
++# generated by datamodel-codegen:
++#   filename:  enum_refs_unholdable_str.json
++
++from __future__ import annotations
++
++from typing import Literal, TypeAlias, TypedDict
++
++from typing_extensions import NotRequired
++
++Name: TypeAlias = Literal['a', 'b']
++
++
++Other: TypeAlias = Literal['a'] | float | None
++
++
++Text: TypeAlias = Literal['a']
++
++
++class Model(TypedDict):
++    text: NotRequired[Text]
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-msgspec.Struct-collapse-root-models].warnings.txt b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-msgspec.Struct-collapse-root-models].warnings.txt
+new file mode 100644
+index 0000000000..04f4e06852
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-msgspec.Struct-collapse-root-models].warnings.txt
+@@ -0,0 +1 @@
++msgspec cannot decode the enum Mixed: its values are neither all str nor all int. Pass --enum-field-as-literal all to write enums as Literal values, which msgspec decodes.
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_payloads[enum_refs_unholdable].txt b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_payloads[enum_refs_unholdable].txt
+new file mode 100644
+index 0000000000..d85a767c7c
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_shape_payloads[enum_refs_unholdable].txt
+@@ -0,0 +1,96 @@
++pydantic_v2.BaseModel default number 1 accepted
++pydantic_v2.BaseModel default number 2 accepted
++pydantic_v2.BaseModel default number "bad" rejected
++pydantic_v2.BaseModel default number null accepted
++pydantic_v2.BaseModel default disjoint 1 accepted
++pydantic_v2.BaseModel default disjoint 2 accepted
++pydantic_v2.BaseModel default disjoint "bad" rejected
++pydantic_v2.BaseModel default disjoint null accepted
++pydantic_v2.dataclass default number 1 accepted
++pydantic_v2.dataclass default number 2 accepted
++pydantic_v2.dataclass default number "bad" rejected
++pydantic_v2.dataclass default number null accepted
++pydantic_v2.dataclass default disjoint 1 accepted
++pydantic_v2.dataclass default disjoint 2 accepted
++pydantic_v2.dataclass default disjoint "bad" rejected
++pydantic_v2.dataclass default disjoint null accepted
++msgspec.Struct default number 1 accepted
++msgspec.Struct default number 2 accepted
++msgspec.Struct default number "bad" rejected
++msgspec.Struct default number null rejected
++msgspec.Struct default disjoint 1 accepted
++msgspec.Struct default disjoint 2 accepted
++msgspec.Struct default disjoint "bad" rejected
++msgspec.Struct default disjoint null rejected
++pydantic_v2.BaseModel --field-constraints number 1 accepted
++pydantic_v2.BaseModel --field-constraints number 2 accepted
++pydantic_v2.BaseModel --field-constraints number "bad" rejected
++pydantic_v2.BaseModel --field-constraints number null accepted
++pydantic_v2.BaseModel --field-constraints disjoint 1 accepted
++pydantic_v2.BaseModel --field-constraints disjoint 2 accepted
++pydantic_v2.BaseModel --field-constraints disjoint "bad" rejected
++pydantic_v2.BaseModel --field-constraints disjoint null accepted
++pydantic_v2.BaseModel --use-annotated number 1 accepted
++pydantic_v2.BaseModel --use-annotated number 2 accepted
++pydantic_v2.BaseModel --use-annotated number "bad" rejected
++pydantic_v2.BaseModel --use-annotated number null accepted
++pydantic_v2.BaseModel --use-annotated disjoint 1 accepted
++pydantic_v2.BaseModel --use-annotated disjoint 2 accepted
++pydantic_v2.BaseModel --use-annotated disjoint "bad" rejected
++pydantic_v2.BaseModel --use-annotated disjoint null accepted
++pydantic_v2.BaseModel --collapse-root-models number 1 accepted
++pydantic_v2.BaseModel --collapse-root-models number 2 accepted
++pydantic_v2.BaseModel --collapse-root-models number "bad" rejected
++pydantic_v2.BaseModel --collapse-root-models number null accepted
++pydantic_v2.BaseModel --collapse-root-models disjoint 1 accepted
++pydantic_v2.BaseModel --collapse-root-models disjoint 2 accepted
++pydantic_v2.BaseModel --collapse-root-models disjoint "bad" rejected
++pydantic_v2.BaseModel --collapse-root-models disjoint null accepted
++msgspec.Struct --collapse-root-models number 1 accepted
++msgspec.Struct --collapse-root-models number 2 accepted
++msgspec.Struct --collapse-root-models number "bad" rejected
++msgspec.Struct --collapse-root-models number null rejected
++msgspec.Struct --collapse-root-models disjoint 1 accepted
++msgspec.Struct --collapse-root-models disjoint 2 accepted
++msgspec.Struct --collapse-root-models disjoint "bad" rejected
++msgspec.Struct --collapse-root-models disjoint null rejected
++pydantic_v2.BaseModel --use-site-models-for-constrained-refs number 1 accepted
++pydantic_v2.BaseModel --use-site-models-for-constrained-refs number 2 rejected
++pydantic_v2.BaseModel --use-site-models-for-constrained-refs number "bad" rejected
++pydantic_v2.BaseModel --use-site-models-for-constrained-refs number null accepted
++pydantic_v2.BaseModel --use-site-models-for-constrained-refs disjoint 1 accepted
++pydantic_v2.BaseModel --use-site-models-for-constrained-refs disjoint 2 accepted
++pydantic_v2.BaseModel --use-site-models-for-constrained-refs disjoint "bad" rejected
++pydantic_v2.BaseModel --use-site-models-for-constrained-refs disjoint null accepted
++pydantic_v2.dataclass --use-site-models-for-constrained-refs number 1 accepted
++pydantic_v2.dataclass --use-site-models-for-constrained-refs number 2 rejected
++pydantic_v2.dataclass --use-site-models-for-constrained-refs number "bad" rejected
++pydantic_v2.dataclass --use-site-models-for-constrained-refs number null accepted
++pydantic_v2.dataclass --use-site-models-for-constrained-refs disjoint 1 accepted
++pydantic_v2.dataclass --use-site-models-for-constrained-refs disjoint 2 accepted
++pydantic_v2.dataclass --use-site-models-for-constrained-refs disjoint "bad" rejected
++pydantic_v2.dataclass --use-site-models-for-constrained-refs disjoint null accepted
++msgspec.Struct --use-site-models-for-constrained-refs number 1 accepted
++msgspec.Struct --use-site-models-for-constrained-refs number 2 rejected
++msgspec.Struct --use-site-models-for-constrained-refs number "bad" rejected
++msgspec.Struct --use-site-models-for-constrained-refs number null rejected
++msgspec.Struct --use-site-models-for-constrained-refs disjoint 1 accepted
++msgspec.Struct --use-site-models-for-constrained-refs disjoint 2 accepted
++msgspec.Struct --use-site-models-for-constrained-refs disjoint "bad" rejected
++msgspec.Struct --use-site-models-for-constrained-refs disjoint null rejected
++pydantic_v2.BaseModel --field-constraints --use-site-models-for-constrained-refs number 1 accepted
++pydantic_v2.BaseModel --field-constraints --use-site-models-for-constrained-refs number 2 rejected
++pydantic_v2.BaseModel --field-constraints --use-site-models-for-constrained-refs number "bad" rejected
++pydantic_v2.BaseModel --field-constraints --use-site-models-for-constrained-refs number null accepted
++pydantic_v2.BaseModel --field-constraints --use-site-models-for-constrained-refs disjoint 1 accepted
++pydantic_v2.BaseModel --field-constraints --use-site-models-for-constrained-refs disjoint 2 accepted
++pydantic_v2.BaseModel --field-constraints --use-site-models-for-constrained-refs disjoint "bad" rejected
++pydantic_v2.BaseModel --field-constraints --use-site-models-for-constrained-refs disjoint null accepted
++pydantic_v2.BaseModel --collapse-root-models --use-site-models-for-constrained-refs number 1 accepted
++pydantic_v2.BaseModel --collapse-root-models --use-site-models-for-constrained-refs number 2 rejected
++pydantic_v2.BaseModel --collapse-root-models --use-site-models-for-constrained-refs number "bad" rejected
++pydantic_v2.BaseModel --collapse-root-models --use-site-models-for-constrained-refs number null accepted
++pydantic_v2.BaseModel --collapse-root-models --use-site-models-for-constrained-refs disjoint 1 accepted
++pydantic_v2.BaseModel --collapse-root-models --use-site-models-for-constrained-refs disjoint 2 accepted
++pydantic_v2.BaseModel --collapse-root-models --use-site-models-for-constrained-refs disjoint "bad" rejected
++pydantic_v2.BaseModel --collapse-root-models --use-site-models-for-constrained-refs disjoint null accepted
+diff --git a/tests/data/expected/main/schema_intersection_shapes/schema_intersection_str_enum_payloads[with-option].txt b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_str_enum_payloads[with-option].txt
+new file mode 100644
+index 0000000000..9c49ad628f
+--- /dev/null
++++ b/tests/data/expected/main/schema_intersection_shapes/schema_intersection_str_enum_payloads[with-option].txt
+@@ -0,0 +1,56 @@
++pydantic_v2.BaseModel default text "a" accepted
++pydantic_v2.BaseModel default text "b" accepted
++pydantic_v2.BaseModel default text 1.5 accepted
++pydantic_v2.BaseModel default text null accepted
++pydantic_v2.dataclass default text "a" accepted
++pydantic_v2.dataclass default text "b" accepted
++pydantic_v2.dataclass default text 1.5 accepted
++pydantic_v2.dataclass default text null accepted
++msgspec.Struct default text "a" import error
++msgspec.Struct default text "b" import error
++msgspec.Struct default text 1.5 import error
++msgspec.Struct default text null import error
++pydantic_v2.BaseModel --field-constraints text "a" accepted
++pydantic_v2.BaseModel --field-constraints text "b" accepted
++pydantic_v2.BaseModel --field-constraints text 1.5 accepted
++pydantic_v2.BaseModel --field-constraints text null accepted
++pydantic_v2.BaseModel --use-annotated text "a" accepted
++pydantic_v2.BaseModel --use-annotated text "b" accepted
++pydantic_v2.BaseModel --use-annotated text 1.5 accepted
++pydantic_v2.BaseModel --use-annotated text null accepted
++pydantic_v2.BaseModel --collapse-root-models text "a" accepted
++pydantic_v2.BaseModel --collapse-root-models text "b" accepted
++pydantic_v2.BaseModel --collapse-root-models text 1.5 accepted
++pydantic_v2.BaseModel --collapse-root-models text null accepted
++msgspec.Struct --collapse-root-models text "a" import error
++msgspec.Struct --collapse-root-models text "b" import error
++msgspec.Struct --collapse-root-models text 1.5 import error
++msgspec.Struct --collapse-root-models text null import error
++pydantic_v2.BaseModel --use-site-models-for-constrained-refs text "a" accepted
++pydantic_v2.BaseModel --use-site-models-for-constrained-refs text "b" rejected
++pydantic_v2.BaseModel --use-site-models-for-constrained-refs text 1.5 rejected
++pydantic_v2.BaseModel --use-site-models-for-constrained-refs text null accepted
++pydantic_v2.dataclass --use-site-models-for-constrained-refs text "a" accepted
++pydantic_v2.dataclass --use-site-models-for-constrained-refs text "b" rejected
++pydantic_v2.dataclass --use-site-models-for-constrained-refs text 1.5 rejected
++pydantic_v2.dataclass --use-site-models-for-constrained-refs text null accepted
++msgspec.Struct --use-site-models-for-constrained-refs text "a" accepted
++msgspec.Struct --use-site-models-for-constrained-refs text "b" rejected
++msgspec.Struct --use-site-models-for-constrained-refs text 1.5 rejected
++msgspec.Struct --use-site-models-for-constrained-refs text null rejected
++pydantic_v2.BaseModel --field-constraints --use-site-models-for-constrained-refs text "a" accepted
++pydantic_v2.BaseModel --field-constraints --use-site-models-for-constrained-refs text "b" rejected
++pydantic_v2.BaseModel --field-constraints --use-site-models-for-constrained-refs text 1.5 rejected
++pydantic_v2.BaseModel --field-constraints --use-site-models-for-constrained-refs text null accepted
++pydantic_v2.BaseModel --collapse-root-models --use-site-models-for-constrained-refs text "a" accepted
++pydantic_v2.BaseModel --collapse-root-models --use-site-models-for-constrained-refs text "b" rejected
++pydantic_v2.BaseModel --collapse-root-models --use-site-models-for-constrained-refs text 1.5 rejected
++pydantic_v2.BaseModel --collapse-root-models --use-site-models-for-constrained-refs text null accepted
++pydantic_v2.BaseModel --target-python-version 3.11 text "a" accepted
++pydantic_v2.BaseModel --target-python-version 3.11 text "b" accepted
++pydantic_v2.BaseModel --target-python-version 3.11 text 1.5 rejected
++pydantic_v2.BaseModel --target-python-version 3.11 text null accepted
++msgspec.Struct --target-python-version 3.11 text "a" accepted
++msgspec.Struct --target-python-version 3.11 text "b" accepted
++msgspec.Struct --target-python-version 3.11 text 1.5 rejected
++msgspec.Struct --target-python-version 3.11 text null rejected
+diff --git a/tests/data/jsonschema/enum_refs_unholdable_str.json b/tests/data/jsonschema/enum_refs_unholdable_str.json
+new file mode 100644
+index 0000000000..87801c9e58
+--- /dev/null
++++ b/tests/data/jsonschema/enum_refs_unholdable_str.json
+@@ -0,0 +1,41 @@
++{
++  "$schema": "https://json-schema.org/draft/2020-12/schema",
++  "title": "Model",
++  "type": "object",
++  "properties": {
++    "text": {
++      "$ref": "#/$defs/Text"
++    }
++  },
++  "$defs": {
++    "Name": {
++      "type": "string",
++      "enum": [
++        "a",
++        "b"
++      ]
++    },
++    "Other": {
++      "enum": [
++        "a",
++        1.5,
++        null
++      ],
++      "x-enum-varnames": [
++        "other_a",
++        "other_float",
++        "other_none"
++      ]
++    },
++    "Text": {
++      "allOf": [
++        {
++          "$ref": "#/$defs/Name"
++        },
++        {
++          "$ref": "#/$defs/Other"
++        }
++      ]
++    }
++  }
++}
+diff --git a/tests/data/jsonschema/schema_intersection/enum_refs_unholdable.json b/tests/data/jsonschema/schema_intersection/enum_refs_unholdable.json
+new file mode 100644
+index 0000000000..fe81e89339
+--- /dev/null
++++ b/tests/data/jsonschema/schema_intersection/enum_refs_unholdable.json
+@@ -0,0 +1,53 @@
++{
++  "$schema": "https://json-schema.org/draft/2020-12/schema",
++  "title": "Model",
++  "type": "object",
++  "properties": {
++    "number": {
++      "$ref": "#/$defs/Number"
++    },
++    "disjoint": {
++      "$ref": "#/$defs/Disjoint"
++    }
++  },
++  "$defs": {
++    "Level": {
++      "type": "integer",
++      "enum": [
++        1,
++        2
++      ]
++    },
++    "Mixed": {
++      "enum": [
++        1,
++        "bad"
++      ]
++    },
++    "Words": {
++      "enum": [
++        "bad"
++      ]
++    },
++    "Number": {
++      "allOf": [
++        {
++          "$ref": "#/$defs/Level"
++        },
++        {
++          "$ref": "#/$defs/Mixed"
++        }
++      ]
++    },
++    "Disjoint": {
++      "allOf": [
++        {
++          "$ref": "#/$defs/Level"
++        },
++        {
++          "$ref": "#/$defs/Words"
++        }
++      ]
++    }
++  }
++}
+diff --git a/tests/data/payloads/schema_intersection.json b/tests/data/payloads/schema_intersection.json
+index 807bc4b05a..7387c36e33 100644
+--- a/tests/data/payloads/schema_intersection.json
++++ b/tests/data/payloads/schema_intersection.json
+@@ -6441,5 +6441,44 @@
+         ]
+       }
+     }
++  },
++  "enum_refs_unholdable": {
++    "model": "Model",
++    "fields": {
++      "number": {
++        "valid": [
++          1
++        ],
++        "invalid": [
++          2,
++          "bad",
++          null
++        ]
++      },
++      "disjoint": {
++        "valid": [],
++        "invalid": [
++          1,
++          2,
++          "bad",
++          null
++        ]
++      }
++    }
++  },
++  "enum_refs_unholdable_str": {
++    "model": "Model",
++    "fields": {
++      "text": {
++        "valid": [
++          "a"
++        ],
++        "invalid": [
++          "b",
++          1.5,
++          null
++        ]
++      }
++    }
+   }
+ }
+diff --git a/tests/main/test_payload_validation.refs b/tests/main/test_payload_validation.refs
+index 56a9c45b10..214457aeff 100644
+--- a/tests/main/test_payload_validation.refs
++++ b/tests/main/test_payload_validation.refs
+@@ -290,6 +290,7 @@ jsonschema/enum_names_beside_null.json	main/jsonschema/enum_names_beside_null_pa
+ jsonschema/enum_names_beside_null.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/enum_names_null.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/enum_object_values.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
++jsonschema/enum_refs_unholdable_str.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/enum_value_base_kinds.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/exact_imports_collapse_root_models/datatypes/BarStats.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/exact_imports_collapse_root_models/datatypes/FooStats.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+@@ -735,6 +736,7 @@ jsonschema/schema_intersection/allof_literals.json	payloads/native_numeric_empty
+ jsonschema/schema_intersection/allof_value_parts.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/schema_intersection/enum_ref_consts_draft04.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/schema_intersection/enum_refs_null.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
++jsonschema/schema_intersection/enum_refs_unholdable.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/schema_intersection/inherited_overrides.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/schema_intersection/ref_siblings.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/schema_intersection/ref_siblings_draft07.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+@@ -1994,6 +1996,7 @@ jsonschema/enum_names_beside_null.json	main/jsonschema/enum_names_beside_null_pa
+ jsonschema/enum_names_beside_null.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/enum_names_null.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/enum_object_values.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
++jsonschema/enum_refs_unholdable_str.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/enum_value_base_kinds.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/exact_imports_collapse_root_models/datatypes/BarStats.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/exact_imports_collapse_root_models/datatypes/FooStats.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+@@ -2436,6 +2439,7 @@ jsonschema/schema_intersection/allof_literals.json	payloads/native_numeric_empty
+ jsonschema/schema_intersection/allof_value_parts.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/schema_intersection/enum_ref_consts_draft04.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/schema_intersection/enum_refs_null.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
++jsonschema/schema_intersection/enum_refs_unholdable.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/schema_intersection/inherited_overrides.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/schema_intersection/ref_siblings.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/schema_intersection/ref_siblings_draft07.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+diff --git a/tests/main/test_schema_intersection_shapes.py b/tests/main/test_schema_intersection_shapes.py
+index 491b368b9d..9703c9f4a6 100644
+--- a/tests/main/test_schema_intersection_shapes.py
++++ b/tests/main/test_schema_intersection_shapes.py
+@@ -3,6 +3,7 @@
+ from __future__ import annotations
+ 
+ import json
++import sys
+ import warnings
+ from typing import TYPE_CHECKING, Any
+ 
+@@ -43,9 +44,11 @@
+     **DOCUMENTS,
+     "pattern_conjunction_edges": JSON_SCHEMA_DATA_PATH / "pattern_conjunctions" / "edges.yaml",
+     "ref_sibling_member_item_constraints": JSON_SCHEMA_DATA_PATH / "ref_sibling_member_item_constraints.json",
++    "enum_refs_unholdable_str": JSON_SCHEMA_DATA_PATH / "enum_refs_unholdable_str.json",
+ }
+ """The documents whose output is pinned: the shapes, patterns that some engine does not read, and item constraints
+-beside an allOf member written as a ``$ref`` with siblings, which keep their earlier form (no payloads)."""
++beside an allOf member written as a ``$ref`` with siblings, which keep their earlier form (no payloads), and a merged
++string enum, whose payloads need a Python with ``enum.StrEnum`` (``test_schema_intersection_str_enum_payloads``)."""
+ SITE_MODELS = "--use-site-models-for-constrained-refs"
+ TYPE_OVERRIDES = json.dumps({"Quantity": "decimal.Decimal", "Status": "typing.Any"})
+ RUNS: tuple[tuple[DataModelType, tuple[str, ...]], ...] = (
+@@ -77,6 +80,10 @@
+         (DataModelType.PydanticV2BaseModel, ("--preset", "standard-py310-20261019")),
+         (DataModelType.MsgspecStruct, ("--preset", "standard-py310-20261019")),
+     ),
++    "enum_refs_unholdable_str": (
++        (DataModelType.PydanticV2BaseModel, ("--target-python-version", "3.11")),
++        (DataModelType.MsgspecStruct, ("--target-python-version", "3.11")),
++    ),
+     "allof_ref_item_constraints": (
+         (DataModelType.PydanticV2BaseModel, ("--field-constraints", "--collapse-root-models")),
+         (DataModelType.PydanticV2Dataclass, ("--field-constraints",)),
+@@ -239,8 +246,19 @@ def test_schema_intersection_shape_payloads_without_option(tmp_path: Path, stem:
+     assert_output(_shape_payload_lines(tmp_path, stem, with_options=False))
+ 
+ 
++@EXPERIMENTAL_MISSING_IMPORT_WARNING
++@pytest.mark.skipif(sys.version_info < (3, 11), reason="The merged StrEnum imports only where enum.StrEnum exists")
++@pytest.mark.parametrize("with_options", [True, False], ids=["with-option", "without-option"])
++def test_schema_intersection_str_enum_payloads(tmp_path: Path, *, with_options: bool) -> None:
++    """Record what the models accept where an allOf merges a string enum with an enum holding other values.
++
++    The merged ``StrEnum`` (target Python 3.11) leaves out the members that are no str, so its module imports.
++    """
++    assert_output(_shape_payload_lines(tmp_path, "enum_refs_unholdable_str", with_options=with_options))
++
++
+ def _shape_payload_lines(tmp_path: Path, stem: str, *, with_options: bool) -> str:
+-    input_path = DOCUMENTS[stem]
++    input_path = OUTPUT_DOCUMENTS[stem]
+     case = PAYLOADS[stem]
+     if input_path.suffix == ".yaml":
+         document = yaml.safe_load(input_path.read_text(encoding="utf-8"))
+diff --git a/tests/main/test_schema_intersection_shapes.refs b/tests/main/test_schema_intersection_shapes.refs
+index 9378cd279c..06f1d189e6 100644
+--- a/tests/main/test_schema_intersection_shapes.refs
++++ b/tests/main/test_schema_intersection_shapes.refs
+@@ -342,6 +342,60 @@ enum_refs_null-typing.TypedDict-default	main/schema_intersection_shapes/schema_i
+ enum_refs_null-typing.TypedDict-default	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_null-typing.TypedDict-default].warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_null-dataclasses.dataclass-default].warnings.txt
+ enum_refs_null-typing.TypedDict-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_null-typing.TypedDict-use-site-models-for-constrained-refs].py
+ enum_refs_null-typing.TypedDict-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_null-typing.TypedDict-use-site-models-for-constrained-refs].warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_null-dataclasses.dataclass-default].warnings.txt
++enum_refs_unholdable-dataclasses.dataclass-default	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-default].py
++enum_refs_unholdable-dataclasses.dataclass-default	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-default].warnings.txt
++enum_refs_unholdable-dataclasses.dataclass-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-use-site-models-for-constrained-refs].py
++enum_refs_unholdable-dataclasses.dataclass-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-use-~736891af.warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-default].warnings.txt
++enum_refs_unholdable-msgspec.Struct-collapse-root-models	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-msgspec.Struct-collapse-root-models].py
++enum_refs_unholdable-msgspec.Struct-collapse-root-models	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-msgspec.Struct-collapse-root-models].warnings.txt
++enum_refs_unholdable-msgspec.Struct-default	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-msgspec.Struct-default].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-msgspec.Struct-collapse-root-models].py
++enum_refs_unholdable-msgspec.Struct-default	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-msgspec.Struct-default].warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-msgspec.Struct-collapse-root-models].warnings.txt
++enum_refs_unholdable-msgspec.Struct-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-msgspec.Struct-use-site-models-for-constrained-refs].py
++enum_refs_unholdable-msgspec.Struct-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-msgspec.Struct-use-site-models-for-constrained-refs].warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-msgspec.Struct-collapse-root-models].warnings.txt
++enum_refs_unholdable-pydantic_v2.BaseModel-collapse-root-models	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-collapse-root-models].py
++enum_refs_unholdable-pydantic_v2.BaseModel-collapse-root-models	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-collapse-root-models].warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-default].warnings.txt
++enum_refs_unholdable-pydantic_v2.BaseModel-collapse-root-models-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-coll~d2020550.py
++enum_refs_unholdable-pydantic_v2.BaseModel-collapse-root-models-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-coll~d2020550.warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-default].warnings.txt
++enum_refs_unholdable-pydantic_v2.BaseModel-default	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-default].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-collapse-root-models].py
++enum_refs_unholdable-pydantic_v2.BaseModel-default	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-default].warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-default].warnings.txt
++enum_refs_unholdable-pydantic_v2.BaseModel-field-constraints	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-field-constraints].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-collapse-root-models].py
++enum_refs_unholdable-pydantic_v2.BaseModel-field-constraints	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-field-constraints].warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-default].warnings.txt
++enum_refs_unholdable-pydantic_v2.BaseModel-field-constraints-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-fiel~5343be9f.py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-coll~d2020550.py
++enum_refs_unholdable-pydantic_v2.BaseModel-field-constraints-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-fiel~5343be9f.warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-default].warnings.txt
++enum_refs_unholdable-pydantic_v2.BaseModel-use-annotated	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-use-annotated].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-collapse-root-models].py
++enum_refs_unholdable-pydantic_v2.BaseModel-use-annotated	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-use-annotated].warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-default].warnings.txt
++enum_refs_unholdable-pydantic_v2.BaseModel-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-use-site-models-for-constrained-refs].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-coll~d2020550.py
++enum_refs_unholdable-pydantic_v2.BaseModel-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-use-~331cf47e.warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-default].warnings.txt
++enum_refs_unholdable-pydantic_v2.dataclass-default	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.dataclass-default].py
++enum_refs_unholdable-pydantic_v2.dataclass-default	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.dataclass-default].warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-default].warnings.txt
++enum_refs_unholdable-pydantic_v2.dataclass-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.dataclass-use-site-models-for-constrained-refs].py
++enum_refs_unholdable-pydantic_v2.dataclass-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.dataclass-use-~2b8d8d37.warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-default].warnings.txt
++enum_refs_unholdable-typing.TypedDict-default	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-typing.TypedDict-default].py
++enum_refs_unholdable-typing.TypedDict-default	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-typing.TypedDict-default].warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-default].warnings.txt
++enum_refs_unholdable-typing.TypedDict-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-typing.TypedDict-use-site-models-for-constrained-refs].py
++enum_refs_unholdable-typing.TypedDict-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-typing.TypedDict-use-site-models-for-constrained-refs~1e53eeba].warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-default].warnings.txt
++enum_refs_unholdable_str-dataclasses.dataclass-default	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-dataclasses.dataclass-default].py
++enum_refs_unholdable_str-dataclasses.dataclass-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-dataclasses.dataclass-use-site-models-for-constrained-refs].py
++enum_refs_unholdable_str-msgspec.Struct-collapse-root-models	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-collapse-root-models].py
++enum_refs_unholdable_str-msgspec.Struct-collapse-root-models	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-collapse-root-models].warnings.txt
++enum_refs_unholdable_str-msgspec.Struct-default	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-default].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-collapse-root-models].py
++enum_refs_unholdable_str-msgspec.Struct-default	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-default].warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-collapse-root-models].warnings.txt
++enum_refs_unholdable_str-msgspec.Struct-target-python-version	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-target-python-version].py
++enum_refs_unholdable_str-msgspec.Struct-target-python-version	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-target-python-version].warnings.txt
++enum_refs_unholdable_str-msgspec.Struct-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-use-site-models-for-constrained-refs].py
++enum_refs_unholdable_str-msgspec.Struct-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-use-site-models-for-constrained-refs~c12c2d85].warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-target-python-version].warnings.txt
++enum_refs_unholdable_str-pydantic_v2.BaseModel-collapse-root-models	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-collapse-root-models].py
++enum_refs_unholdable_str-pydantic_v2.BaseModel-collapse-root-models-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-~46cc7434.py
++enum_refs_unholdable_str-pydantic_v2.BaseModel-default	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-default].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-collapse-root-models].py
++enum_refs_unholdable_str-pydantic_v2.BaseModel-field-constraints	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-field-constraints].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-collapse-root-models].py
++enum_refs_unholdable_str-pydantic_v2.BaseModel-field-constraints-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-~048fc056.py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-~46cc7434.py
++enum_refs_unholdable_str-pydantic_v2.BaseModel-target-python-version	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-target-python-version].py
++enum_refs_unholdable_str-pydantic_v2.BaseModel-use-annotated	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-use-annotated].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-collapse-root-models].py
++enum_refs_unholdable_str-pydantic_v2.BaseModel-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-use-site-models-for-constrained-refs].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-~46cc7434.py
++enum_refs_unholdable_str-pydantic_v2.dataclass-default	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.dataclass-default].py
++enum_refs_unholdable_str-pydantic_v2.dataclass-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.dataclass-use-site-models-for-constrained-refs].py
++enum_refs_unholdable_str-typing.TypedDict-default	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-typing.TypedDict-default].py
++enum_refs_unholdable_str-typing.TypedDict-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-typing.TypedDict-use-site-models-for-constrained-refs].py
+ inherited_override_keywords-dataclasses.dataclass-default	main/schema_intersection_shapes/schema_intersection_shape_output[inherited_override_keywords-dataclasses.dataclass-default].py
+ inherited_override_keywords-dataclasses.dataclass-default	main/schema_intersection_shapes/schema_intersection_shape_output[inherited_override_keywords-dataclasses.dataclass-default].warnings.txt
+ inherited_override_keywords-dataclasses.dataclass-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output[inherited_override_keywords-dataclasses.datacla~e573a859.py	= main/schema_intersection_shapes/schema_intersection_shape_output[inherited_override_keywords-dataclasses.dataclass-default].py
+@@ -1197,6 +1251,47 @@ enum_refs_null-pydantic_v2.dataclass-default	main/schema_intersection_shapes/sch
+ enum_refs_null-pydantic_v2.dataclass-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_null-pydantic_v2.datac~c2058a9e.py
+ enum_refs_null-typing.TypedDict-default	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_null-typing.TypedDict-default].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_null-typing.TypedDict-default].py
+ enum_refs_null-typing.TypedDict-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_null-typing.TypedDict-use-site-models-for-constrained-refs].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_null-typing.TypedDict-use-site-models-for-constrained-refs].py
++enum_refs_unholdable-dataclasses.dataclass-default	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-dataclasses.dataclass-default].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-default].py
++enum_refs_unholdable-dataclasses.dataclass-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-dataclasses~5df3b09e.py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-dataclasses.dataclass-use-site-models-for-constrained-refs].py
++enum_refs_unholdable-msgspec.Struct-collapse-root-models	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-msgspec.Struct-collapse-root-models].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-msgspec.Struct-collapse-root-models].py
++enum_refs_unholdable-msgspec.Struct-collapse-root-models	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-msgspec.Struct-collapse-root-models].warnings.txt
++enum_refs_unholdable-msgspec.Struct-default	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-msgspec.Struct-default].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-msgspec.Struct-collapse-root-models].py
++enum_refs_unholdable-msgspec.Struct-default	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-msgspec.Struct-default].warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-msgspec.Struct-collapse-root-models].warnings.txt
++enum_refs_unholdable-msgspec.Struct-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-msgspec.Str~c92c5edf.py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-msgspec.Struct-use-site-models-for-constrained-refs].py
++enum_refs_unholdable-msgspec.Struct-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-msgspec.Str~c92c5edf.warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-msgspec.Struct-collapse-root-models].warnings.txt
++enum_refs_unholdable-pydantic_v2.BaseModel-collapse-root-models	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-pydantic_v2.BaseModel-collapse-root-models].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-collapse-root-models].py
++enum_refs_unholdable-pydantic_v2.BaseModel-collapse-root-models-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-pydantic_v2~038394f3.py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-coll~d2020550.py
++enum_refs_unholdable-pydantic_v2.BaseModel-default	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-pydantic_v2.BaseModel-default].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-collapse-root-models].py
++enum_refs_unholdable-pydantic_v2.BaseModel-field-constraints	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-pydantic_v2.BaseModel-field-constraints].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-collapse-root-models].py
++enum_refs_unholdable-pydantic_v2.BaseModel-field-constraints-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-pydantic_v2~01607a60.py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-coll~d2020550.py
++enum_refs_unholdable-pydantic_v2.BaseModel-use-annotated	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-pydantic_v2.BaseModel-use-annotated].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-collapse-root-models].py
++enum_refs_unholdable-pydantic_v2.BaseModel-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-pydantic_v2~87f0b809.py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.BaseModel-coll~d2020550.py
++enum_refs_unholdable-pydantic_v2.dataclass-default	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-pydantic_v2.dataclass-default].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.dataclass-default].py
++enum_refs_unholdable-pydantic_v2.dataclass-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-pydantic_v2~4c072e3d.py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-pydantic_v2.dataclass-use-site-models-for-constrained-refs].py
++enum_refs_unholdable-typing.TypedDict-default	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-typing.TypedDict-default].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-typing.TypedDict-default].py
++enum_refs_unholdable-typing.TypedDict-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable-typing.Type~4345c9e9.py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable-typing.TypedDict-use-site-models-for-constrained-refs].py
++enum_refs_unholdable_str-dataclasses.dataclass-default	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable_str-dataclasses.dataclass-default].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-dataclasses.dataclass-default].py
++enum_refs_unholdable_str-dataclasses.dataclass-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable_str-datacla~c54484be.py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-dataclasses.dataclass-use-site-models-for-constrained-refs].py
++enum_refs_unholdable_str-msgspec.Struct-collapse-root-models	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable_str-msgspec.Struct-collapse-root-models].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-collapse-root-models].py
++enum_refs_unholdable_str-msgspec.Struct-collapse-root-models	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable_str-msgspec.Struct-collapse-root-models~4e91a917].warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-collapse-root-models].warnings.txt
++enum_refs_unholdable_str-msgspec.Struct-default	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable_str-msgspec.Struct-default].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-collapse-root-models].py
++enum_refs_unholdable_str-msgspec.Struct-default	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable_str-msgspec.Struct-default].warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-collapse-root-models].warnings.txt
++enum_refs_unholdable_str-msgspec.Struct-target-python-version	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable_str-msgspec.Struct-target-python-version].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-target-python-version].py
++enum_refs_unholdable_str-msgspec.Struct-target-python-version	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable_str-msgspec.Struct-target-python-version~ca0d741c].warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-target-python-version].warnings.txt
++enum_refs_unholdable_str-msgspec.Struct-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable_str-msgspec~fc435510.py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-use-site-models-for-constrained-refs].py
++enum_refs_unholdable_str-msgspec.Struct-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable_str-msgspec~fc435510.warnings.txt	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-msgspec.Struct-target-python-version].warnings.txt
++enum_refs_unholdable_str-pydantic_v2.BaseModel-collapse-root-models	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable_str-pydantic_v2.BaseModel-collapse-root-models].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-collapse-root-models].py
++enum_refs_unholdable_str-pydantic_v2.BaseModel-collapse-root-models-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable_str-pydanti~663ddc77.py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-~46cc7434.py
++enum_refs_unholdable_str-pydantic_v2.BaseModel-default	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable_str-pydantic_v2.BaseModel-default].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-collapse-root-models].py
++enum_refs_unholdable_str-pydantic_v2.BaseModel-field-constraints	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable_str-pydantic_v2.BaseModel-field-constraints].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-collapse-root-models].py
++enum_refs_unholdable_str-pydantic_v2.BaseModel-field-constraints-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable_str-pydanti~2c2e9e9a.py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-~46cc7434.py
++enum_refs_unholdable_str-pydantic_v2.BaseModel-target-python-version	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable_str-pydantic_v2.BaseModel-target-python-version].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-target-python-version].py
++enum_refs_unholdable_str-pydantic_v2.BaseModel-use-annotated	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable_str-pydantic_v2.BaseModel-use-annotated].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-collapse-root-models].py
++enum_refs_unholdable_str-pydantic_v2.BaseModel-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable_str-pydanti~670b450b.py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.BaseModel-~46cc7434.py
++enum_refs_unholdable_str-pydantic_v2.dataclass-default	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable_str-pydantic_v2.dataclass-default].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.dataclass-default].py
++enum_refs_unholdable_str-pydantic_v2.dataclass-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable_str-pydanti~9a062f53.py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-pydantic_v2.dataclass-use-site-models-for-constrained-refs].py
++enum_refs_unholdable_str-typing.TypedDict-default	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable_str-typing.TypedDict-default].py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-typing.TypedDict-default].py
++enum_refs_unholdable_str-typing.TypedDict-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[enum_refs_unholdable_str-typing.~acb0ea7a.py	= main/schema_intersection_shapes/schema_intersection_shape_output[enum_refs_unholdable_str-typing.TypedDict-use-site-models-for-constrained-refs].py
+ inherited_override_keywords-dataclasses.dataclass-default	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[inherited_override_keywords-dataclasses.dataclass-default].py
+ inherited_override_keywords-dataclasses.dataclass-use-site-models-for-constrained-refs	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[inherited_override_keywords-data~cf71b441.py	= main/schema_intersection_shapes/schema_intersection_shape_output_without_option[inherited_override_keywords-dataclasses.dataclass-default].py
+ inherited_override_keywords-msgspec.Struct-collapse-root-models	main/schema_intersection_shapes/schema_intersection_shape_output_without_option[inherited_override_keywords-msgspec.Struct-collapse-root-models].py
+@@ -1637,6 +1732,7 @@ enum_ref_consts	main/schema_intersection_shapes/schema_intersection_shape_payloa
+ enum_ref_consts_draft04	main/schema_intersection_shapes/schema_intersection_shape_payloads[enum_ref_consts_draft04].txt
+ enum_refs	main/schema_intersection_shapes/schema_intersection_shape_payloads[enum_refs].txt
+ enum_refs_null	main/schema_intersection_shapes/schema_intersection_shape_payloads[enum_refs_null].txt
++enum_refs_unholdable	main/schema_intersection_shapes/schema_intersection_shape_payloads[enum_refs_unholdable].txt
+ inherited_override_keywords	main/schema_intersection_shapes/schema_intersection_shape_payloads[inherited_override_keywords].txt
+ inherited_override_null_oas31	main/schema_intersection_shapes/schema_intersection_shape_payloads[inherited_override_null_oas31].txt
+ inherited_overrides	main/schema_intersection_shapes/schema_intersection_shape_payloads[inherited_overrides].txt
+@@ -1677,6 +1773,7 @@ enum_ref_consts	main/schema_intersection_shapes/schema_intersection_shape_payloa
+ enum_ref_consts_draft04	main/schema_intersection_shapes/schema_intersection_shape_payloads_without_option[enum_ref_consts_draft04].txt	= main/schema_intersection_shapes/schema_intersection_shape_payloads[enum_ref_consts_draft04].txt
+ enum_refs	main/schema_intersection_shapes/schema_intersection_shape_payloads_without_option[enum_refs].txt	= main/schema_intersection_shapes/schema_intersection_shape_payloads[enum_refs].txt
+ enum_refs_null	main/schema_intersection_shapes/schema_intersection_shape_payloads_without_option[enum_refs_null].txt
++enum_refs_unholdable	main/schema_intersection_shapes/schema_intersection_shape_payloads_without_option[enum_refs_unholdable].txt	= main/schema_intersection_shapes/schema_intersection_shape_payloads[enum_refs_unholdable].txt
+ inherited_override_keywords	main/schema_intersection_shapes/schema_intersection_shape_payloads_without_option[inherited_override_keywords].txt
+ inherited_override_null_oas31	main/schema_intersection_shapes/schema_intersection_shape_payloads_without_option[inherited_override_null_oas31].txt
+ inherited_overrides	main/schema_intersection_shapes/schema_intersection_shape_payloads_without_option[inherited_overrides].txt
+@@ -1700,3 +1797,6 @@ unsat_enum_extend	main/schema_intersection_shapes/schema_intersection_shape_payl
+ unsat_forms	main/schema_intersection_shapes/schema_intersection_shape_payloads_without_option[unsat_forms].txt	= main/schema_intersection_shapes/schema_intersection_shape_payloads[unsat_forms].txt
+ unsat_root_literals	main/schema_intersection_shapes/schema_intersection_shape_payloads_without_option[unsat_root_literals].txt	= main/schema_intersection_shapes/schema_intersection_shape_payloads[unsat_root_literals].txt
+ unsat_two_enum_refs	main/schema_intersection_shapes/schema_intersection_shape_payloads_without_option[unsat_two_enum_refs].txt	= main/schema_intersection_shapes/schema_intersection_shape_payloads[unsat_two_enum_refs].txt
++[test_schema_intersection_str_enum_payloads]
++with-option	main/schema_intersection_shapes/schema_intersection_str_enum_payloads[with-option].txt
++without-option	main/schema_intersection_shapes/schema_intersection_str_enum_payloads[without-option].txt	= main/schema_intersection_shapes/schema_intersection_str_enum_payloads[with-option].txt

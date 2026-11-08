@@ -1,0 +1,30 @@
+{
+ "number": 5684,
+ "title": "from_openapi: operations whose summary or operationId has no ASCII letters get an empty tool name",
+ "body": "When an operation has no `operationId`, `OpenAPIProvider` names its tool after the summary. The name is then reduced to ASCII letters, digits and underscores. If nothing survives, for example a summary written in Chinese, Arabic or Japanese, or an `operationId` made only of punctuation, the tool is registered with an empty name. A second such operation is named `_2`, a third `_3`, and so on. The same happens to resources, whose URI becomes `resource://`.\n\nReproduction:\n\n```python\nimport asyncio\n\nimport httpx2\n\nfrom fastmcp import Client, FastMCP\n\nspec = {\n    \"openapi\": \"3.1.0\",\n    \"info\": {\"title\": \"t\", \"version\": \"1\"},\n    \"paths\": {\n        \"/users\": {\n            \"get\": {\"summary\": \"获取用户\", \"responses\": {\"200\": {\"description\": \"OK\"}}}\n        },\n        \"/orders\": {\n            \"get\": {\"summary\": \"获取订单\", \"responses\": {\"200\": {\"description\": \"OK\"}}}\n        },\n    },\n}\nhttp = httpx2.AsyncClient(\n    base_url=\"http://test\",\n    transport=httpx2.MockTransport(lambda request: httpx2.Response(200, json={})),\n)\n\n\nasync def main():\n    async with Client(FastMCP.from_openapi(spec, client=http)) as client:\n        print([tool.name for tool in await client.list_tools()])\n\n\nasyncio.run(main())\n```\n\nActual output (after a \"Tool name cannot be empty\" validation warning):\n\n```\n['', '_2']\n```\n\nExpected: usable, distinct names. The fallback used when there is neither an `operationId` nor a `summary` is the HTTP method and path, so `['GET_users', 'GET_orders']` would be consistent with that.\n\nWhy it matters: tools with empty or meaningless names cannot be told apart or selected by an LLM or by `mcp_names`, and many MCP clients reject empty tool names. Specs with non-English summaries and no `operationId` are common.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5684",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

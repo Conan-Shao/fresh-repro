@@ -1,0 +1,19 @@
+{
+ "number": 5918,
+ "title": "Audio(path=...) labels .opus, .aac, .webm and .aiff files as application/octet-stream",
+ "body": "A tool that returns `Audio(path=...)` for an Opus, AAC, WebM or AIFF file sends the client an `AudioContent` whose MIME type is `application/octet-stream`, so hosts cannot tell what they were given. This hits tools that return what common producers emit: OpenAI TTS writes Opus and AAC, browser MediaRecorder writes WebM, and macOS writes AIFF. The same extension passed as `Audio(data=..., format=\"opus\")` already yields `audio/opus`, so the type depends on which constructor argument the author used.\n\n```python\nimport asyncio\nimport tempfile\nfrom pathlib import Path\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.utilities.types import Audio\n\nmcp = FastMCP(\"audio-repro\")\ntmp = Path(tempfile.mkdtemp())\nfor ext in (\"mp3\", \"opus\", \"aac\", \"webm\", \"aiff\"):\n    (tmp / f\"clip.{ext}\").write_bytes(b\"fake audio data\")\n\n\n@mcp.tool\ndef clip(ext: str) -> Audio:\n    return Audio(path=tmp / f\"clip.{ext}\")\n\n\nasync def main() -> None:\n    async with Client(mcp) as client:\n        for ext in (\"mp3\", \"opus\", \"aac\", \"webm\", \"aiff\"):\n            result = await client.call_tool(\"clip\", {\"ext\": ext})\n            from_format = Audio(data=b\"x\", format=ext)._mime_type\n            print(ext, result.content[0].mime_type, from_format)\n\n\nasyncio.run(main())\n```\n\nRun with `uv run python repro.py`.\n\nActual output:\n\n```\nmp3 audio/mpeg audio/mpeg\nopus application/octet-stream audio/opus\naac application/octet-stream audio/aac\nwebm application/octet-stream audio/webm\naiff application/octet-stream audio/aiff\n```\n\nExpected: a path and a format naming the same audio type produce the same `audio/*` MIME type, so the `opus`, `aac`, `webm` and `aiff` rows all show `audio/opus`, `audio/aac`, `audio/webm` and `audio/aiff` in both columns.\n\nThe format lookup falls back to `audio/<format>` for any name, while the path lookup only recognizes five extensions and returns `application/octet-stream` for everything else.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5918",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

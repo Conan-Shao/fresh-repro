@@ -1,0 +1,30 @@
+{
+ "number": 6022,
+ "title": "prompts/get with a missing required argument returns -32603 internal error instead of -32602",
+ "body": "Calling `prompts/get` on a prompt without one of its required arguments returns JSON-RPC error -32603 (internal error). The MCP specification's prompts error-handling section lists \"Missing required arguments\" as -32602 (invalid params), and a tool called without a required argument already gets a validation error. With `mask_error_details=True` the message is also stripped, so a client or agent cannot see which argument it forgot.\n\nThe bare `ValueError(\"Missing required arguments: ...\")` in `FunctionPrompt.render` is caught by the generic `except Exception` in `FastMCP.render_prompt`, which wraps it in a `PromptError` that is mapped to -32603.\n\n```python\nimport asyncio\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.exceptions import MCPError\n\n\nasync def main() -> None:\n    for mask in (False, True):\n        mcp = FastMCP(\"demo\", mask_error_details=mask)\n\n        @mcp.prompt\n        def summarize(topic: str) -> str:\n            return f\"Summarize {topic}\"\n\n        async with Client(mcp) as client:\n            try:\n                await client.get_prompt(\"summarize\", {})\n            except MCPError as e:\n                print(f\"mask={mask} code={e.error.code} message={e.error.message!r}\")\n\n\nasyncio.run(main())\n```\n\nRun with `uv run python repro.py`.\n\nActual output:\n\n```\nmask=False code=-32603 message=\"Error rendering prompt 'summarize': Missing required arguments: {'topic'}\"\nmask=True code=-32603 message=\"Error rendering prompt 'summarize'\"\n```\n\nExpected: both runs report code -32602 with a message naming the missing `topic` argument, regardless of `mask_error_details`.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6022",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

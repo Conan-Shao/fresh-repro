@@ -1,0 +1,41 @@
+{
+ "number": 5677,
+ "title": "OAuth with a busy callback_port leaks uvicorn's SystemExit out of the client",
+ "body": "When the browser OAuth flow cannot bind its callback server, for example because the fixed `callback_port` is already in use, the client fails with a `BaseExceptionGroup` wrapping `SystemExit(3)`. That is uvicorn exiting the process on a startup failure (`sys.exit(STARTUP_FAILURE)`), and it escapes through `OAuth.callback_handler` because the server is run directly with `tg.start_soon(server.serve)`. Because the leaf is a `SystemExit`, the group is not an `Exception`, so an application's `except Exception` does not catch it, and the client's own error unwrapping, which only handles `Exception` groups, does not turn it into a readable error either. The only hint about the cause is uvicorn's own log line.\n\nReproduction:\n\n```python\nimport asyncio, socket\nfrom unittest.mock import patch\nfrom fastmcp import FastMCP, Client\nfrom fastmcp.client.auth import OAuth\nfrom fastmcp.server.auth.auth import ClientRegistrationOptions\nfrom fastmcp.server.auth.providers.in_memory import InMemoryOAuthProvider\nfrom fastmcp.utilities.http import find_available_port\nfrom fastmcp.utilities.tests import run_server_async\n\nasync def main():\n    port = find_available_port()\n    server = FastMCP(\n        \"S\",\n        auth=InMemoryOAuthProvider(\n            base_url=f\"http://127.0.0.1:{port}\",\n            client_registration_options=ClientRegistrationOptions(enabled=True),\n        ),\n    )\n\n    @server.tool\n    def add(a: int, b: int) -> int:\n        return a + b\n\n    async with run_server_async(server, port=port, transport=\"http\") as url:\n        with socket.socket() as busy:\n            busy.bind((\"127.0.0.1\", 0))\n            busy.listen()\n            oauth = OAuth(\n                mcp_url=url,\n                callback_host=\"127.0.0.1\",\n                callback_port=busy.getsockname()[1],\n            )\n            with patch(\"webbrowser.open\"):\n                try:\n                    async with Client(url, auth=oauth):\n                        print(\"CONNECTED\")\n                except BaseException as e:\n                    print(\"RAISED\", type(e).__name__, repr(e))\n\nasyncio.run(main())\n```\n\nActual output:\n\n```\nRAISED BaseExceptionGroup BaseExceptionGroup('unhandled errors in a TaskGroup', [BaseExceptionGroup('unhandled errors in a TaskGroup', [SystemExit(3)])])\n```\n\nExpected: an ordinary exception that names the problem, such as `RuntimeError: Client failed to connect: OAuth callback server could not start on http://127.0.0.1:<port>; is the port already in use?`, like the other callback failures (timeout, access denied), which already surface as regular exceptions.\n\nIt matters most for a fixed `callback_port`, which is the documented way to register a stable redirect URI, and a port that is occupied by another process or a previous run is a common situation. The failure should be reported, not handled as a request to exit.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5677",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

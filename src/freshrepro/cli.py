@@ -1,4 +1,4 @@
-"""命令行：fresh-repro run、selfcheck、report、dataset、judge、workspace。"""
+"""命令行：fresh-repro run、selfcheck、report、dataset、judge、workspace、images。"""
 
 from __future__ import annotations
 
@@ -171,6 +171,25 @@ def _workspace(args: argparse.Namespace) -> int:
     (args.out / "prompt.txt").write_text(prompt(td), encoding="utf-8")
     print(f"workspace: {args.out / 'work'}\nprompt: {args.out / 'prompt.txt'}")
     return 0
+
+
+def _images(args: argparse.Namespace) -> int:
+    """4.1：生成或检查每题的 Dockerfile。"""
+    from freshrepro.images import write_dockerfiles
+
+    try:
+        report = write_dockerfiles(args.tasks_dir, args.docker_dir, check=args.check)
+    except (TaskFormatError, OSError) as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    for cid in report["written"]:
+        print(f"wrote {args.tasks_dir / cid / 'Dockerfile'}")
+    for cid in report["stale"]:
+        print(f"{cid}: Dockerfile is missing or out of date", file=sys.stderr)
+    for cid, problems in report["problems"].items():
+        print(f"{cid}:", *problems, sep="\n  - ", file=sys.stderr)
+    print(f"{len(report['unchanged'])} up to date, {len(report['written'])} written")
+    return 1 if report["stale"] or report["problems"] else 0
 
 
 def _dataset(args: argparse.Namespace) -> int:
@@ -359,7 +378,15 @@ def main(argv: list[str] | None = None) -> int:
     ds.add_argument("--seed", type=int, default=0, help="split：随机种子")
     ds.add_argument("--write", action="store_true", help="labels / split：写进 task.yaml")
 
+    im = sub.add_parser("images", help="4.1：从 docker/ 生成每题的 Dockerfile（构建在云主机上做）")
+    im.add_argument("action", choices=["dockerfiles"])
+    im.add_argument("--tasks-dir", type=Path, default=Path("tasks"))
+    im.add_argument("--docker-dir", type=Path, default=Path("docker"))
+    im.add_argument("--check", action="store_true", help="只检查是不是最新的，不写")
+
     args = parser.parse_args(argv)
+    if args.command == "images":
+        return _images(args)
     if args.command == "judge":
         if args.n < 1 or args.concurrency < 1:
             parser.error("-n and --concurrency must be at least 1")

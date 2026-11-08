@@ -1,0 +1,50 @@
+diff --git a/Lib/fontTools/misc/filesystem/_zipfs.py b/Lib/fontTools/misc/filesystem/_zipfs.py
+index 09ad26f0f8..0179822227 100644
+--- a/Lib/fontTools/misc/filesystem/_zipfs.py
++++ b/Lib/fontTools/misc/filesystem/_zipfs.py
+@@ -229,5 +229,10 @@ def close(self):
+                 format="zip",
+                 root_dir=self._temp_dir,
+             )
+-            os.replace(archive, self._file)
++            try:
++                os.replace(archive, self._file)
++            except PermissionError:
++                if os.name != "nt":
++                    raise
++                shutil.copyfile(archive, self._file)
+         super().close()
+diff --git a/Tests/misc/filesystem_zipfs_test.py b/Tests/misc/filesystem_zipfs_test.py
+index 98cd7d4f5e..c13f870ce5 100644
+--- a/Tests/misc/filesystem_zipfs_test.py
++++ b/Tests/misc/filesystem_zipfs_test.py
+@@ -2,7 +2,7 @@
+ 
+ import pytest
+ 
+-from fontTools.misc.filesystem._zipfs import WriteZipFS
++from fontTools.misc.filesystem._zipfs import ReadZipFS, WriteZipFS
+ 
+ 
+ @pytest.mark.parametrize("suffix", [".zip", ".ufoz"])
+@@ -119,3 +119,20 @@ def fail_archive(base_name, **kwargs):
+         assert not staged[0].exists()
+     finally:
+         fs.clean()
++
++
++@pytest.mark.parametrize("suffix", [".zip", ".ufoz"])
++def test_writezipfs_overwrites_open_archive(tmp_path, suffix):
++    path = tmp_path / f"archive{suffix}"
++    with zipfile.ZipFile(path, "w") as zf:
++        zf.writestr("original.txt", b"original")
++
++    with ReadZipFS(path) as reader:
++        assert reader.readbytes("original.txt") == b"original"
++        with WriteZipFS(path) as writer:
++            writer.writebytes("updated.txt", b"updated")
++
++    assert [p.name for p in tmp_path.iterdir()] == [path.name]
++    with ReadZipFS(path) as reader:
++        assert reader.listdir("/") == ["updated.txt"]
++        assert reader.readbytes("updated.txt") == b"updated"

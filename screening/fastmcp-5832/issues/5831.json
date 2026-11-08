@@ -1,0 +1,30 @@
+{
+ "number": 5831,
+ "title": "/token rejects private_key_jwt client_assertion without client_id (\"Missing client_id\")",
+ "body": "### What happened?\n\nA CIMD client authenticating with `private_key_jwt` sends `client_assertion` / `client_assertion_type` and no `client_id` in the `/token` form body. [RFC 7523 §2.2](https://datatracker.ietf.org/doc/html/rfc7523#section-2.2) permits this, since the assertion's `iss`/`sub` identify the client. `OAuthProxy` rejects it with `invalid_client` / `Missing client_id`, before the assertion is read. Sending the same request with `client_id` added gets past that check.\n\nExpected: the assertion is validated against the client's CIMD document, as it is when `client_id` is sent.\n\nRelated, same error string, different auth method: modelcontextprotocol/python-sdk#3545 (`client_secret_basic`).\n\n### Example Code\n\n```python\nimport time\n\nfrom fastmcp.server.auth import OAuthProxy\nfrom fastmcp.server.auth.providers.jwt import StaticTokenVerifier\nfrom joserfc import jwt\nfrom joserfc.jwk import OctKey\nfrom starlette.applications import Starlette\nfrom starlette.testclient import TestClient\n\nCLIENT_ID = \"https://client.example.com/metadata.json\"  # a CIMD client_id\n\nauth = OAuthProxy(\n    upstream_authorization_endpoint=\"https://idp.example.com/authorize\",\n    upstream_token_endpoint=\"https://idp.example.com/token\",\n    upstream_client_id=\"upstream-id\",\n    upstream_client_secret=\"upstream-secret\",\n    token_verifier=StaticTokenVerifier(tokens={}),\n    base_url=\"https://mcp.example.com\",\n)\n\nnow = int(time.time())\nassertion = jwt.encode(\n    {\"alg\": \"HS256\"},\n    {\"iss\": CLIENT_ID, \"sub\": CLIENT_ID, \"aud\": \"https://mcp.example.com/token\",\n     \"jti\": \"1\", \"iat\": now, \"exp\": now + 60},\n    OctKey.import_key(\"not-a-real-key-not-a-real-key-123456\"),\n)\nform = {\n    \"grant_type\": \"refresh_token\",\n    \"refresh_token\": \"x\",\n    \"client_assertion_type\": \"urn:ietf:params:oauth:client-assertion-type:jwt-bearer\",\n    \"client_assertion\": assertion,\n}\n\nclient = TestClient(Starlette(routes=auth.get_routes(\"/mcp\")))\nprint(\"without client_id:\", client.post(\"/token\", data=form).json())\nprint(\"with client_id:   \", client.post(\"/token\", data=form | {\"client_id\": CLIENT_ID}).json())\n```\n\nOutput:\n\n```\nwithout client_id: {'error': 'invalid_client', 'error_description': 'Missing client_id'}\nwith client_id:    {'error': 'invalid_client', 'error_description': 'Invalid client_id'}\n```\n\n(The second line is expected here: the placeholder client can't be fetched. It shows the request gets past the `client_id` check.)\n\n### Version Information\n\n```\nfastmcp 4.1.0, mcp 2.3.0, Python 3.14.7, macOS (Apple silicon)\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5831",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

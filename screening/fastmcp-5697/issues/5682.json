@@ -1,0 +1,30 @@
+{
+ "number": 5682,
+ "title": "from_openapi: OpenAPI 3.0 boolean exclusiveMinimum/exclusiveMaximum produce an invalid tool schema and calls fail",
+ "body": "In OpenAPI 3.0, `exclusiveMinimum` and `exclusiveMaximum` are booleans that modify `minimum` and `maximum`. The generated tool schemas are JSON Schema 2020-12, where they are numbers. The OpenAPI 3.0 converter rewrites `nullable`, but it leaves the boolean exclusive bounds unchanged, so the input and output schemas of the tool contain `\"exclusiveMinimum\": true`, which is not a valid schema. A client that compiles the output schema, such as the MCP SDK client, rejects it, so every call to such an operation fails after the request has already been sent and answered.\n\nReproduction:\n\n```python\nimport asyncio\nimport json\n\nimport httpx2\n\nfrom fastmcp import Client, FastMCP\n\nspec = {\n    \"openapi\": \"3.0.3\",\n    \"info\": {\"title\": \"t\", \"version\": \"1\"},\n    \"paths\": {\n        \"/items\": {\n            \"get\": {\n                \"operationId\": \"list_items\",\n                \"responses\": {\n                    \"200\": {\n                        \"description\": \"OK\",\n                        \"content\": {\n                            \"application/json\": {\n                                \"schema\": {\n                                    \"type\": \"object\",\n                                    \"properties\": {\n                                        \"count\": {\n                                            \"type\": \"integer\",\n                                            \"minimum\": 0,\n                                            \"exclusiveMinimum\": True,\n                                        }\n                                    },\n                                }\n                            }\n                        },\n                    }\n                },\n            }\n        }\n    },\n}\n\nhttp = httpx2.AsyncClient(\n    base_url=\"http://test\",\n    transport=httpx2.MockTransport(lambda request: httpx2.Response(200, json={\"count\": 3})),\n)\n\n\nasync def main():\n    async with Client(FastMCP.from_openapi(spec, client=http)) as client:\n        (tool,) = await client.list_tools()\n        print(json.dumps(tool.output_schema[\"properties\"][\"count\"]))\n        result = await client.call_tool(\"list_items\", {})\n        print(result.structured_content)\n\n\nasyncio.run(main())\n```\n\nActual output:\n\n```\n{\"minimum\": 0.0, \"exclusiveMinimum\": true, \"type\": \"integer\"}\nRuntimeError: Invalid schema for tool list_items: True is not of type 'number'\n```\n\nExpected: the schema carries `\"exclusiveMinimum\": 0` and no `minimum`, and the call returns `{'count': 3}`.\n\nWhy it matters: the boolean form is the only form OpenAPI 3.0 allows, so any 3.0 document that uses an exclusive bound on a response property makes the tool uncallable, and the same invalid keyword is advertised in `tools/list` for parameters and request bodies. This is separate from #5233, which is about how `json_schema_to_type` reads a boolean bound; here the schema emitted by the OpenAPI converter is itself invalid.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5682",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

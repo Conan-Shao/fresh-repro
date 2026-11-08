@@ -1,0 +1,307 @@
+diff --git a/docs/architecture.md b/docs/architecture.md
+index 68dd1c2e55..2e754e0a0a 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -1230,7 +1230,7 @@ A table that `types.py` reads while it is imported is a top-level leaf instead,
+ | whether a module lies below a package (the package's path starts its own and is shorter, so Python runs the package's `__init__` first) or within it (that package or below it); a dotted name lies below or within another by their parts | `_module_paths.py`: `is_below`, `is_within`, `is_below_name`, `is_within_name` | every caller calls the core: the ancestor package imports (`_module_paths.py:is_ancestor_package_reference`), the forwarders (`parser/base.py`), the import cycles below a package (`parser/_passes/structure.py`) and the stdout repair (`parser/_stdout_repair.py`); by dotted name: the loaded modules of a watched formatter package and the children its refresh loads from source (`format.py`: `_local_package_modules`, `_package_modules`, `_WatchSourceFinder`), the private inflect package a failed import removes (`reference.py:_import_inflect_without_typeguard_instrumentation`), the optional libraries a target's imported names need (`_target_render.py:model_dependencies`) and the client helper names that collide (`_client/protocols.py:_collides`); left out: a schema path below a definitions container (`parser/jsonschema.py:_is_named_schema_definition_path`) |
+ | the package of the user's implementations that a server package imports: `services`, beside the server package (in its parent package, at the top level for a top-level server package), and the dotted name of another package beside it; the docstrings of the server package's and the `services` package's initializers, which the renderer writes and the API generation reads back from an earlier run (the server package a directory holds, also from the docstring of earlier versions without its name, and the server package that imports the implementations, rewritten when another server package takes them over) | `_fastapi/packages.py`: `SERVICES`, `services_package`, `beside`, `server_docstring`, `generated_server`, `implementations_docstring`, `implementations_owner`, `adopted` | every caller calls the core: the stubs, the package initializers, the README and the next steps of the server renderer (`_fastapi/render.py`) and the services checks of the API generation (`_api_generation.py`); left out: the module `services.py` inside the server package, which holds the Protocols |
+ | how a JSON Pointer token is escaped, joined, split and decoded (a fragment's percent step stays with each caller) | `_json_pointer.py` | the callers' percent steps: `parser/_api_reference.py:pointer_tokens`, `parser/jsonschema.py:unescape_json_pointer_segment`, `_target_binding.py:_pointer_tokens` |
+-| how generated Python spells a call, a subscript, a keyword argument, a tuple, list, set or dict display and an import statement from the texts of their items (the separator, `()` for a subscript without arguments, the comma a lone tuple item needs, `set()` for a set without items, the colon of a dict entry, the equals sign of a keyword its data names, and `import m`, `from m import a, b` and `a as b`), the escapes of the text of a single-quoted literal (the quote, the backslash, the control characters and the null byte, which a module cannot hold; a raw literal only the quote and the control characters), and the text of a docstring (the backslash, a triple quote and the null byte escaped; the one-line form, whose last double quote is escaped, and the block form) and of a comment (line endings as LF; an inline comment continues each line with `# `); each writer makes its item and value texts itself, a type renderer decides which types a subscript holds, and a writer of imports which names it imports, in which order and when one takes an alias | `_python_syntax.py`: `call_text`, `subscript_text`, `keyword_argument`, `tuple_display`, `list_display`, `set_display`, `dict_display`, `module_import`, `from_import`, `aliased`, `SINGLE_QUOTED_ESCAPES`, `RAW_SINGLE_QUOTED_ESCAPES`, `QUOTE_AND_CONTROL_ESCAPES`, `escape_docstring`, `format_docstring`, `comment_safe`, `inline_comment_safe` (`model/base.py` keeps their names, and the Jinja filters `escape_docstring` and `format_docstring`) | left out: the docstring of a client codec (`_client/codec_render.py:_description`), which escapes every double quote |
++| how generated Python spells a call, a subscript, a keyword argument, a tuple, list, set or dict display and an import statement from the texts of their items (the separator, `()` for a subscript without arguments, the comma a lone tuple item needs, `set()` for a set without items, the colon of a dict entry, the equals sign of a keyword its data names, and `import m`, `from m import a, b` and `a as b`), the escapes of the text of a single-quoted literal (the quote, the backslash, the control characters and the null byte, which a module cannot hold; a raw literal only the quote and the control characters, and only for a text whose closing quote stays the first one a reader meets and that holds no null byte or lone surrogate, which a raw literal cannot escape), and the text of a docstring (the backslash, a triple quote and the null byte escaped; the one-line form, whose last double quote is escaped, and the block form) and of a comment (line endings as LF; an inline comment continues each line with `# `); each writer makes its item and value texts itself, a type renderer decides which types a subscript holds, and a writer of imports which names it imports, in which order and when one takes an alias | `_python_syntax.py`: `call_text`, `subscript_text`, `keyword_argument`, `tuple_display`, `list_display`, `set_display`, `dict_display`, `module_import`, `from_import`, `aliased`, `SINGLE_QUOTED_ESCAPES`, `RAW_SINGLE_QUOTED_ESCAPES`, `QUOTE_AND_CONTROL_ESCAPES`, `raw_single_quoted`, `escape_docstring`, `format_docstring`, `comment_safe`, `inline_comment_safe` (`model/base.py` keeps their names, and the Jinja filters `escape_docstring` and `format_docstring`) | left out: the docstring of a client codec (`_client/codec_render.py:_description`), which escapes every double quote |
+ | the line endings of a text read as Python's universal newlines read a file: CRLF and a lone CR as LF | `_python_syntax.py:normalize_newlines` | `_python_syntax.py:comment_safe`; `__init__.py`: `_is_comment_only_source`, `_prepare_directory_input` (the headers that mark a generated file); `_source.py:DirectoryInputFilter.iter_files`; `parser/base.py:Source.from_path`; `__main__.py`: `_read_existing_output` and the generated files `--check` compares; `_api_generation.py:_normalized` (then one final newline); `_builtin_formatter.py:_split_python_lines` |
+ | the generation timestamp a file header names when its run pins none: the current UTC time in whole seconds, as ISO 8601 text | `_generation_timestamp.py:current_timestamp` | the file header of a run without a pinned timestamp (`__init__.py:_build_file_header_parts`), a target run, which pins one before it generates its models (`_api_generation.py:plan_target`; each later target of a batch takes the first one's), and the two runs of `--diff-against`, which pin one for both (`__main__.py:_main`) |
+ | which member of a loaded document a JSON Pointer token names, and which tokens are errors rather than misses: row `canonical` (locations the parser recorded, an integer YAML key included), `refusing` (the targets of the parser's `$ref`s: a mapping member by the token only, a list item by an RFC 6901 index, any other token an error), and the `legacy-*` rows of the target readers | `_document_reader.py`: `member`, `descend` | the walks that read through it: `parser/_schema_reading.py:_get_model_by_decoded_path` (the parser's: `{}` or the missing sentinel, and the error of a walk through a scalar, which names the tokens left) and `_split_json_pointer`; `_openapi_generation.py:SourceLease.exists`, the schema sites of `parser/openapi_scope.py:ApiOpenAPIParser._located_site`, the `borrow` reader of `_target_binding.py`, `_fastapi/source_document.py`, `_recommend/_signals.py:_resolve_local` |
+diff --git a/docs/llms-full.txt b/docs/llms-full.txt
+index b45b5d5b8d..0a90a5bfcd 100644
+--- a/docs/llms-full.txt
++++ b/docs/llms-full.txt
+@@ -69018,7 +69018,7 @@ A table that `types.py` reads while it is imported is a top-level leaf instead,
+ | whether a module lies below a package (the package's path starts its own and is shorter, so Python runs the package's `__init__` first) or within it (that package or below it); a dotted name lies below or within another by their parts | `_module_paths.py`: `is_below`, `is_within`, `is_below_name`, `is_within_name` | every caller calls the core: the ancestor package imports (`_module_paths.py:is_ancestor_package_reference`), the forwarders (`parser/base.py`), the import cycles below a package (`parser/_passes/structure.py`) and the stdout repair (`parser/_stdout_repair.py`); by dotted name: the loaded modules of a watched formatter package and the children its refresh loads from source (`format.py`: `_local_package_modules`, `_package_modules`, `_WatchSourceFinder`), the private inflect package a failed import removes (`reference.py:_import_inflect_without_typeguard_instrumentation`), the optional libraries a target's imported names need (`_target_render.py:model_dependencies`) and the client helper names that collide (`_client/protocols.py:_collides`); left out: a schema path below a definitions container (`parser/jsonschema.py:_is_named_schema_definition_path`) |
+ | the package of the user's implementations that a server package imports: `services`, beside the server package (in its parent package, at the top level for a top-level server package), and the dotted name of another package beside it; the docstrings of the server package's and the `services` package's initializers, which the renderer writes and the API generation reads back from an earlier run (the server package a directory holds, also from the docstring of earlier versions without its name, and the server package that imports the implementations, rewritten when another server package takes them over) | `_fastapi/packages.py`: `SERVICES`, `services_package`, `beside`, `server_docstring`, `generated_server`, `implementations_docstring`, `implementations_owner`, `adopted` | every caller calls the core: the stubs, the package initializers, the README and the next steps of the server renderer (`_fastapi/render.py`) and the services checks of the API generation (`_api_generation.py`); left out: the module `services.py` inside the server package, which holds the Protocols |
+ | how a JSON Pointer token is escaped, joined, split and decoded (a fragment's percent step stays with each caller) | `_json_pointer.py` | the callers' percent steps: `parser/_api_reference.py:pointer_tokens`, `parser/jsonschema.py:unescape_json_pointer_segment`, `_target_binding.py:_pointer_tokens` |
+-| how generated Python spells a call, a subscript, a keyword argument, a tuple, list, set or dict display and an import statement from the texts of their items (the separator, `()` for a subscript without arguments, the comma a lone tuple item needs, `set()` for a set without items, the colon of a dict entry, the equals sign of a keyword its data names, and `import m`, `from m import a, b` and `a as b`), the escapes of the text of a single-quoted literal (the quote, the backslash, the control characters and the null byte, which a module cannot hold; a raw literal only the quote and the control characters), and the text of a docstring (the backslash, a triple quote and the null byte escaped; the one-line form, whose last double quote is escaped, and the block form) and of a comment (line endings as LF; an inline comment continues each line with `# `); each writer makes its item and value texts itself, a type renderer decides which types a subscript holds, and a writer of imports which names it imports, in which order and when one takes an alias | `_python_syntax.py`: `call_text`, `subscript_text`, `keyword_argument`, `tuple_display`, `list_display`, `set_display`, `dict_display`, `module_import`, `from_import`, `aliased`, `SINGLE_QUOTED_ESCAPES`, `RAW_SINGLE_QUOTED_ESCAPES`, `QUOTE_AND_CONTROL_ESCAPES`, `escape_docstring`, `format_docstring`, `comment_safe`, `inline_comment_safe` (`model/base.py` keeps their names, and the Jinja filters `escape_docstring` and `format_docstring`) | left out: the docstring of a client codec (`_client/codec_render.py:_description`), which escapes every double quote |
++| how generated Python spells a call, a subscript, a keyword argument, a tuple, list, set or dict display and an import statement from the texts of their items (the separator, `()` for a subscript without arguments, the comma a lone tuple item needs, `set()` for a set without items, the colon of a dict entry, the equals sign of a keyword its data names, and `import m`, `from m import a, b` and `a as b`), the escapes of the text of a single-quoted literal (the quote, the backslash, the control characters and the null byte, which a module cannot hold; a raw literal only the quote and the control characters, and only for a text whose closing quote stays the first one a reader meets and that holds no null byte or lone surrogate, which a raw literal cannot escape), and the text of a docstring (the backslash, a triple quote and the null byte escaped; the one-line form, whose last double quote is escaped, and the block form) and of a comment (line endings as LF; an inline comment continues each line with `# `); each writer makes its item and value texts itself, a type renderer decides which types a subscript holds, and a writer of imports which names it imports, in which order and when one takes an alias | `_python_syntax.py`: `call_text`, `subscript_text`, `keyword_argument`, `tuple_display`, `list_display`, `set_display`, `dict_display`, `module_import`, `from_import`, `aliased`, `SINGLE_QUOTED_ESCAPES`, `RAW_SINGLE_QUOTED_ESCAPES`, `QUOTE_AND_CONTROL_ESCAPES`, `raw_single_quoted`, `escape_docstring`, `format_docstring`, `comment_safe`, `inline_comment_safe` (`model/base.py` keeps their names, and the Jinja filters `escape_docstring` and `format_docstring`) | left out: the docstring of a client codec (`_client/codec_render.py:_description`), which escapes every double quote |
+ | the line endings of a text read as Python's universal newlines read a file: CRLF and a lone CR as LF | `_python_syntax.py:normalize_newlines` | `_python_syntax.py:comment_safe`; `__init__.py`: `_is_comment_only_source`, `_prepare_directory_input` (the headers that mark a generated file); `_source.py:DirectoryInputFilter.iter_files`; `parser/base.py:Source.from_path`; `__main__.py`: `_read_existing_output` and the generated files `--check` compares; `_api_generation.py:_normalized` (then one final newline); `_builtin_formatter.py:_split_python_lines` |
+ | the generation timestamp a file header names when its run pins none: the current UTC time in whole seconds, as ISO 8601 text | `_generation_timestamp.py:current_timestamp` | the file header of a run without a pinned timestamp (`__init__.py:_build_file_header_parts`), a target run, which pins one before it generates its models (`_api_generation.py:plan_target`; each later target of a batch takes the first one's), and the two runs of `--diff-against`, which pin one for both (`__main__.py:_main`) |
+ | which member of a loaded document a JSON Pointer token names, and which tokens are errors rather than misses: row `canonical` (locations the parser recorded, an integer YAML key included), `refusing` (the targets of the parser's `$ref`s: a mapping member by the token only, a list item by an RFC 6901 index, any other token an error), and the `legacy-*` rows of the target readers | `_document_reader.py`: `member`, `descend` | the walks that read through it: `parser/_schema_reading.py:_get_model_by_decoded_path` (the parser's: `{}` or the missing sentinel, and the error of a walk through a scalar, which names the tokens left) and `_split_json_pointer`; `_openapi_generation.py:SourceLease.exists`, the schema sites of `parser/openapi_scope.py:ApiOpenAPIParser._located_site`, the `borrow` reader of `_target_binding.py`, `_fastapi/source_document.py`, `_recommend/_signals.py:_resolve_local` |
+diff --git a/src/datamodel_code_generator/_python_syntax.py b/src/datamodel_code_generator/_python_syntax.py
+index f7b39c55fc..42fc9a3409 100644
+--- a/src/datamodel_code_generator/_python_syntax.py
++++ b/src/datamodel_code_generator/_python_syntax.py
+@@ -7,17 +7,18 @@
+ statement are written once. A value becomes its text first (``python_literal.represent_python_value`` or a target's
+ own writer), a type renderer decides which types a subscript holds, a keyword written in a call's source text is that
+ text's own, and a writer of imports decides which names it imports, in which order, and when one takes another name.
+-The text between the quotes of a single-quoted string literal is escaped here, once per kind of literal; the caller
+-or its template writes the quotes. So are the text of a docstring and of a comment: the escapes a triple-quoted
+-docstring needs, its one-line and block forms, and the line endings a comment block keeps; templates read the public
+-functions as filters through ``model.base``, which keeps their names. Every reader of text that ends its lines as
+-Python's universal newlines do (CRLF and a lone CR read as LF), source text and comments alike, reads it through
+-``normalize_newlines``.
++The text between the quotes of a single-quoted string literal is escaped here, once per kind of literal, and the raw
++literal of a text is written here when one holds it; the caller or its template writes the quotes. So are the text of a
++docstring and of a comment: the escapes a triple-quoted docstring needs, its one-line and block forms, and the line
++endings a comment block keeps; templates read the public functions as filters through ``model.base``, which keeps
++their names. Every reader of text that ends its lines as Python's universal newlines do (CRLF and a lone CR read as
++LF), source text and comments alike, reads it through ``normalize_newlines``.
+ """
+ 
+ from __future__ import annotations
+ 
+-from typing import TYPE_CHECKING
++import re
++from typing import TYPE_CHECKING, Final
+ 
+ if TYPE_CHECKING:
+     from collections.abc import Iterable
+@@ -40,6 +41,21 @@
+ RAW_SINGLE_QUOTED_ESCAPES = str.maketrans(QUOTE_AND_CONTROL_ESCAPES)
+ """The escapes of the text of a raw single-quoted literal (a Pydantic pattern), as ``str.translate`` reads them."""
+ 
++_RAW_LITERAL_TEXT: Final = re.compile(r"(?:[^\\'\x00\ud800-\udfff]|\\[^\x00\ud800-\udfff])*")
++"""The escaped text a raw single-quoted literal holds: each character is a plain one or follows a backslash."""
++
++
++def raw_single_quoted(text: str, /) -> str | None:
++    r"""Return the raw single-quoted literal that holds ``text`` with its quote and control characters escaped.
++
++    A raw literal reads a backslash as itself, so it holds the text only when its closing quote stays the first one a
++    reader meets: no backslash left alone at the end or in front of the escaped quote, and no null byte or lone
++    surrogate, which a module cannot hold and a raw literal has no escape for. Any other text has no raw literal
++    (None); the caller writes it as a literal that is not raw. The result does not depend on the Python that runs.
++    """
++    escaped = text.translate(RAW_SINGLE_QUOTED_ESCAPES)
++    return f"r'{escaped}'" if _RAW_LITERAL_TEXT.fullmatch(escaped) else None
++
+ 
+ def call_text(head: str, arguments: Iterable[str], /) -> str:
+     """Return the call of ``head`` with its argument texts, each spelled with its keyword where it has one."""
+diff --git a/src/datamodel_code_generator/model/pydantic_v2/types.py b/src/datamodel_code_generator/model/pydantic_v2/types.py
+index 9065c4868a..461f39d49d 100644
+--- a/src/datamodel_code_generator/model/pydantic_v2/types.py
++++ b/src/datamodel_code_generator/model/pydantic_v2/types.py
+@@ -5,7 +5,6 @@
+ 
+ from __future__ import annotations
+ 
+-import ast
+ from decimal import Decimal
+ from types import MappingProxyType
+ from typing import TYPE_CHECKING, Any, ClassVar
+@@ -18,6 +17,7 @@
+     RAW_SINGLE_QUOTED_ESCAPES,
+     call_text,
+     keyword_argument,
++    raw_single_quoted,
+     subscript_text,
+ )
+ from datamodel_code_generator._requirements import pydantic_target_meets
+@@ -191,13 +191,8 @@ def _decimal_kwargs(kwargs: Mapping[str, Any]) -> dict[str, Any]:
+ 
+ 
+ def _get_regex_literal(pattern: str) -> str:
+-    escaped_regex = pattern.translate(escape_characters)
+-    raw_literal = f"r'{escaped_regex}'"
+-    try:
+-        ast.literal_eval(raw_literal)
+-    except SyntaxError:
+-        return pattern
+-    return PythonCode(raw_literal, pattern)
++    raw_literal = raw_single_quoted(pattern)
++    return pattern if raw_literal is None else PythonCode(raw_literal, pattern)
+ 
+ 
+ class DataTypeManager(_DataTypeManagerBase):
+diff --git a/tests/data/expected/main/jsonschema/string_literal_text/regex_literal_surrogate[pydantic_v2.BaseModel].py b/tests/data/expected/main/jsonschema/string_literal_text/regex_literal_surrogate[pydantic_v2.BaseModel].py
+new file mode 100644
+index 0000000000..c21505a70d
+--- /dev/null
++++ b/tests/data/expected/main/jsonschema/string_literal_text/regex_literal_surrogate[pydantic_v2.BaseModel].py
+@@ -0,0 +1,11 @@
++# generated by datamodel-codegen:
++#   filename:  regex_literal_surrogate.json
++#   timestamp: 2019-07-26T00:00:00+00:00
++
++from __future__ import annotations
++
++from pydantic import BaseModel, constr
++
++
++class Surrogate(BaseModel):
++    surrogate: constr(pattern='^a\ud800b$') | None = None
+diff --git a/tests/data/expected/main/jsonschema/string_literal_text/regex_literal_surrogate[pydantic_v2.dataclass].py b/tests/data/expected/main/jsonschema/string_literal_text/regex_literal_surrogate[pydantic_v2.dataclass].py
+new file mode 100644
+index 0000000000..da4392af68
+--- /dev/null
++++ b/tests/data/expected/main/jsonschema/string_literal_text/regex_literal_surrogate[pydantic_v2.dataclass].py
+@@ -0,0 +1,13 @@
++# generated by datamodel-codegen:
++#   filename:  regex_literal_surrogate.json
++#   timestamp: 2019-07-26T00:00:00+00:00
++
++from __future__ import annotations
++
++from pydantic import constr
++from pydantic.dataclasses import dataclass
++
++
++@dataclass
++class Surrogate:
++    surrogate: constr(pattern='^a\ud800b$') | None = None
+diff --git a/tests/data/expected/main/jsonschema/string_literal_text/regex_literal_text[pydantic_v2.BaseModel].py b/tests/data/expected/main/jsonschema/string_literal_text/regex_literal_text[pydantic_v2.BaseModel].py
+new file mode 100644
+index 0000000000..0bac98defa
+--- /dev/null
++++ b/tests/data/expected/main/jsonschema/string_literal_text/regex_literal_text[pydantic_v2.BaseModel].py
+@@ -0,0 +1,17 @@
++# generated by datamodel-codegen:
++#   filename:  regex_literal_text.json
++#   timestamp: 2019-07-26T00:00:00+00:00
++
++from __future__ import annotations
++
++from pydantic import BaseModel, constr
++
++
++class Patterns(BaseModel):
++    plain: constr(pattern=r'^\d+$') | None = None
++    quote: constr(pattern=r'^it\'s$') | None = None
++    backslash_quote: constr(pattern="^it\\'s$") | None = None
++    newline: constr(pattern=r'^a\nb$') | None = None
++    null_byte: constr(pattern='^a\x00b$') | None = None
++    quote_comment: constr(pattern="^a\\' #") | None = None
++    quote_expression: constr(pattern="^a\\' if 1 else 2 #") | None = None
+diff --git a/tests/data/expected/main/jsonschema/string_literal_text/regex_literal_text[pydantic_v2.dataclass].py b/tests/data/expected/main/jsonschema/string_literal_text/regex_literal_text[pydantic_v2.dataclass].py
+new file mode 100644
+index 0000000000..21aeca5595
+--- /dev/null
++++ b/tests/data/expected/main/jsonschema/string_literal_text/regex_literal_text[pydantic_v2.dataclass].py
+@@ -0,0 +1,19 @@
++# generated by datamodel-codegen:
++#   filename:  regex_literal_text.json
++#   timestamp: 2019-07-26T00:00:00+00:00
++
++from __future__ import annotations
++
++from pydantic import constr
++from pydantic.dataclasses import dataclass
++
++
++@dataclass
++class Patterns:
++    plain: constr(pattern=r'^\d+$') | None = None
++    quote: constr(pattern=r'^it\'s$') | None = None
++    backslash_quote: constr(pattern="^it\\'s$") | None = None
++    newline: constr(pattern=r'^a\nb$') | None = None
++    null_byte: constr(pattern='^a\x00b$') | None = None
++    quote_comment: constr(pattern="^a\\' #") | None = None
++    quote_expression: constr(pattern="^a\\' if 1 else 2 #") | None = None
+diff --git a/tests/data/jsonschema/regex_literal_text.json b/tests/data/jsonschema/regex_literal_text.json
+new file mode 100644
+index 0000000000..0919959876
+--- /dev/null
++++ b/tests/data/jsonschema/regex_literal_text.json
+@@ -0,0 +1,13 @@
++{
++  "title": "Patterns",
++  "type": "object",
++  "properties": {
++    "plain": {"type": "string", "pattern": "^\\d+$"},
++    "quote": {"type": "string", "pattern": "^it's$"},
++    "backslash_quote": {"type": "string", "pattern": "^it\\'s$"},
++    "newline": {"type": "string", "pattern": "^a\nb$"},
++    "null_byte": {"type": "string", "pattern": "^a\u0000b$"},
++    "quote_comment": {"type": "string", "pattern": "^a\\' #"},
++    "quote_expression": {"type": "string", "pattern": "^a\\' if 1 else 2 #"}
++  }
++}
+diff --git a/tests/main/jsonschema/test_string_literal_text.py b/tests/main/jsonschema/test_string_literal_text.py
+index af3c0bd6fe..57b7be0022 100644
+--- a/tests/main/jsonschema/test_string_literal_text.py
++++ b/tests/main/jsonschema/test_string_literal_text.py
+@@ -2,6 +2,7 @@
+ 
+ from __future__ import annotations
+ 
++import json
+ from typing import TYPE_CHECKING
+ 
+ import pytest
+@@ -67,3 +68,41 @@ def test_typed_dict_key_text(output_file: Path) -> None:
+         extra_args=["--formatters", "builtin", "--output-model-type", "typing.TypedDict"],
+         force_exec_validation=True,
+     )
++
++
++@pytest.mark.parametrize("output_type", ["pydantic_v2.BaseModel", "pydantic_v2.dataclass"])
++def test_regex_literal_text(output_file: Path, output_type: str) -> None:
++    """Write a pattern as a raw literal when one holds it, and as a plain literal otherwise, on every Python.
++
++    The running Python's parser decided it: a null byte was a ``ValueError`` before Python 3.11, and a backslash
++    before the escaped quote let the rest of the pattern read as an expression or a comment.
++    """
++    run_main_and_assert(
++        input_path=JSON_SCHEMA_DATA_PATH / "regex_literal_text.json",
++        output_path=output_file,
++        input_file_type="jsonschema",
++        extra_args=["--formatters", "builtin", "--output-model-type", output_type],
++        force_exec_validation=True,
++    )
++
++
++@pytest.mark.parametrize("output_type", ["pydantic_v2.BaseModel", "pydantic_v2.dataclass"])
++def test_regex_literal_surrogate(output_file: Path, output_type: str) -> None:
++    """Write a pattern with a lone surrogate as a plain literal, as the ``Field`` form of the same pattern is.
++
++    The running Python's parser raised a ``UnicodeEncodeError`` on a raw literal that holds one, on every Python.
++    The schema is written here, as a YAML parser rejects the escape of a lone surrogate in a fixture file.
++    """
++    schema = {
++        "title": "Surrogate",
++        "type": "object",
++        "properties": {"surrogate": {"type": "string", "pattern": "^a\ud800b$"}},
++    }
++    (input_path := output_file.parent / "regex_literal_surrogate.json").write_text(json.dumps(schema), encoding="utf-8")
++    run_main_and_assert(
++        input_path=input_path,
++        output_path=output_file,
++        input_file_type="jsonschema",
++        extra_args=["--formatters", "builtin", "--output-model-type", output_type],
++        force_exec_validation=True,
++    )
+diff --git a/tests/main/jsonschema/test_string_literal_text.refs b/tests/main/jsonschema/test_string_literal_text.refs
+index 245cc984ce..1108f0bef8 100644
+--- a/tests/main/jsonschema/test_string_literal_text.refs
++++ b/tests/main/jsonschema/test_string_literal_text.refs
+@@ -8,5 +8,11 @@ dataclasses.dataclass	main/jsonschema/string_literal_text/inline_field_descripti
+ msgspec.Struct	main/jsonschema/string_literal_text/inline_field_description_text[msgspec.Struct].py
+ pydantic_v2.BaseModel	main/jsonschema/string_literal_text/inline_field_description_text[pydantic_v2.BaseModel].py
+ typing.TypedDict	main/jsonschema/string_literal_text/inline_field_description_text[typing.TypedDict].py
++[test_regex_literal_surrogate]
++pydantic_v2.BaseModel	main/jsonschema/string_literal_text/regex_literal_surrogate[pydantic_v2.BaseModel].py
++pydantic_v2.dataclass	main/jsonschema/string_literal_text/regex_literal_surrogate[pydantic_v2.dataclass].py
++[test_regex_literal_text]
++pydantic_v2.BaseModel	main/jsonschema/string_literal_text/regex_literal_text[pydantic_v2.BaseModel].py
++pydantic_v2.dataclass	main/jsonschema/string_literal_text/regex_literal_text[pydantic_v2.dataclass].py
+ [test_typed_dict_key_text]
+ 	main/jsonschema/string_literal_text/typed_dict_key_text.py
+diff --git a/tests/main/test_payload_validation.refs b/tests/main/test_payload_validation.refs
+index 1db1f4f808..e0367d13b1 100644
+--- a/tests/main/test_payload_validation.refs
++++ b/tests/main/test_payload_validation.refs
+@@ -666,6 +666,7 @@ jsonschema/ref_type_has_null.json	payloads/native_numeric_empty_errors.txt	= mai
+ jsonschema/ref_with_additional_keywords/commons.schema.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/ref_with_const.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/ref_with_nonstandard_metadata.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
++jsonschema/regex_literal_text.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/remote_ref/other.schema.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/rename_preserve_source_alias.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/require_referenced_field/referenced.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+@@ -2474,6 +2475,7 @@ jsonschema/ref_type_has_null.json	payloads/native_numeric_empty_errors.txt	= mai
+ jsonschema/ref_with_additional_keywords/commons.schema.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/ref_with_const.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/ref_with_nonstandard_metadata.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
++jsonschema/regex_literal_text.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/remote_ref/other.schema.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/rename_preserve_source_alias.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ jsonschema/require_referenced_field/referenced.json	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt

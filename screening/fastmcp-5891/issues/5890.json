@@ -1,0 +1,30 @@
+{
+ "number": 5890,
+ "title": "generate-cli writes a script that does not compile for a named HTTP or SSE server",
+ "body": "Running `fastmcp generate-cli <name>` for a server that is configured as a URL (a `--transport http` entry in Claude Code, a Cursor or Gemini config, or a project `mcp.json`) reports success but writes a `cli.py` that cannot be imported. The `CLIENT_SPEC` line holds the transport's repr, which is not Python, so the script fails with a SyntaxError. Any headers set on the server entry are not carried into the script either. Stdio servers and plain URLs are fine, so this hits the documented `fastmcp generate-cli weather` flow for anyone whose server is remote.\n\nReproduction, with `server.py`:\n\n```python\nfrom fastmcp import FastMCP\n\nmcp = FastMCP(\"Weather\")\n\n\n@mcp.tool\ndef get_forecast(city: str) -> str:\n    return f\"Sunny in {city}\"\n\n\nif __name__ == \"__main__\":\n    mcp.run(transport=\"http\", port=8765)\n```\n\nand an `mcp.json` next to it:\n\n```json\n{\"mcpServers\": {\"weather\": {\"url\": \"http://127.0.0.1:8765/mcp\", \"headers\": {\"X-Api-Key\": \"abc\"}}}}\n```\n\nStart the server with `python server.py`, then in the same directory run `fastmcp generate-cli weather` followed by `python -m py_compile cli.py`.\n\nActual output:\n\n```\nDiscovered 1 tool(s) from weather\n✓ Wrote cli.py with 1 tool command(s)\n    CLIENT_SPEC = <StreamableHttpTransport(url='http://127.0.0.1:8765/mcp')>\n                  ^\nSyntaxError: invalid syntax\n```\n\nExpected: `cli.py` contains a valid `CLIENT_SPEC`, such as `StreamableHttpTransport(url='http://127.0.0.1:8765/mcp', headers={'X-Api-Key': 'abc'})`, so the generated CLI runs.\n\nAn SSE entry fails the same way. The cause is that `serialize_transport` only knows how to write strings, stdio transports and dicts, and falls back to `repr` for everything else.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5890",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

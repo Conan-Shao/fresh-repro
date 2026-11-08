@@ -1,0 +1,30 @@
+{
+ "number": 5741,
+ "title": "Sync resource templates run on the event loop and block other requests",
+ "body": "### What happened?\n\nA resource template backed by a plain `def` runs on the event-loop thread, so a blocking call inside it stalls every other request on the server (other reads, `list_tools`, other clients over HTTP). The docs say \"Synchronous functions automatically run in a threadpool to avoid blocking the event loop\" (`docs/servers/resources.mdx`), and that is what happens for sync static resources, tools, and prompts, and for a sync template that takes `ctx: Context`. A sync template without injected parameters is the one case that runs inline.\n\nExpected: concurrent reads of a sync template run in the threadpool, like a sync static resource.\n\n### Example Code\n\n```python\nimport asyncio\nimport threading\nimport time\n\nfrom fastmcp import Client, FastMCP\n\nmcp = FastMCP()\nloop_thread = threading.get_ident()\n\n\n@mcp.resource(\"static://x\")\ndef static_resource() -> str:\n    time.sleep(0.5)\n    return f\"on loop thread: {threading.get_ident() == loop_thread}\"\n\n\n@mcp.resource(\"data://{id}\")\ndef template(id: str) -> str:\n    time.sleep(0.5)\n    return f\"on loop thread: {threading.get_ident() == loop_thread}\"\n\n\nasync def timed_reads(client: Client, uris: list[str]) -> float:\n    start = time.perf_counter()\n    await asyncio.gather(*(client.read_resource(uri) for uri in uris))\n    return time.perf_counter() - start\n\n\nasync def demo():\n    async with Client(mcp) as client:\n        static = await client.read_resource(\"static://x\")\n        templated = await client.read_resource(\"data://1\")\n        print(\"static resource \", static[0].text)\n        print(\"resource template\", templated[0].text)\n\n        static_time = await timed_reads(client, [\"static://x\"] * 3)\n        template_time = await timed_reads(client, [\"data://1\", \"data://2\", \"data://3\"])\n        print(f\"3 concurrent static reads:   {static_time:.2f}s\")\n        print(f\"3 concurrent template reads: {template_time:.2f}s\")\n\n\nif __name__ == \"__main__\":\n    asyncio.run(demo())\n```\n\nOutput:\n\n```\nstatic resource  on loop thread: False\nresource template on loop thread: True\n3 concurrent static reads:   0.51s\n3 concurrent template reads: 1.51s\n```\n\n### Version Information\n\n```text\nFastMCP version:                    0.0.1.dev4188+e2fcc412\nMCP version:                                         2.0.0\nPython version:                                    3.12.12\nPlatform:                     macOS-26.5.2-arm64-arm-64bit\n```\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5741",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

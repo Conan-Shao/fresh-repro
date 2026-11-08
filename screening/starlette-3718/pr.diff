@@ -1,0 +1,43 @@
+diff --git a/starlette/middleware/wsgi.py b/starlette/middleware/wsgi.py
+index 087192683..793e333d3 100644
+--- a/starlette/middleware/wsgi.py
++++ b/starlette/middleware/wsgi.py
+@@ -30,7 +30,7 @@ def build_environ(scope: Scope, body: bytes) -> dict[str, Any]:
+ 
+     script_name = scope.get("root_path", "").encode("utf8").decode("latin1")
+     path_info = scope["path"].encode("utf8").decode("latin1")
+-    if path_info.startswith(script_name):
++    if path_info == script_name or path_info.startswith(script_name.rstrip("/") + "/"):
+         path_info = path_info[len(script_name) :]
+ 
+     environ = {
+diff --git a/tests/middleware/test_wsgi.py b/tests/middleware/test_wsgi.py
+index 6b1f1b937..9d924d00f 100644
+--- a/tests/middleware/test_wsgi.py
++++ b/tests/middleware/test_wsgi.py
+@@ -162,3 +162,25 @@ def test_build_environ_encoding() -> None:
+     environ = build_environ(scope, b"")
+     assert environ["SCRIPT_NAME"] == "/中国".encode().decode("latin-1")
+     assert environ["PATH_INFO"] == "/小星".encode().decode("latin-1")
++
++
++@pytest.mark.parametrize(
++    "root_path, path, path_info",
++    [
++        ("/app", "/application", "/application"),
++        ("/app", "/app/users", "/users"),
++        ("/app/", "/app/users", "users"),
++    ],
++)
++def test_build_environ_root_path(root_path: str, path: str, path_info: str) -> None:
++    scope = {
++        "type": "http",
++        "http_version": "1.1",
++        "method": "GET",
++        "path": path,
++        "root_path": root_path,
++        "query_string": b"",
++        "headers": [],
++    }
++    environ = build_environ(scope, b"")
++    assert environ["PATH_INFO"] == path_info

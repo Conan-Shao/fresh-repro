@@ -1,0 +1,30 @@
+{
+ "number": 5686,
+ "title": "fastmcp inspect crashes or drops text when server metadata contains square brackets",
+ "body": "The text summary printed by `fastmcp inspect` passes the server name, version, website and instructions straight to the Rich console, so Rich parses them as console markup. Any `[word]` in lower case is silently swallowed, and a stray closing tag such as `[/docs]` raises `MarkupError`. The error handler then prints the exception message through the same markup parser, so the command ends in a traceback instead of an error line. `fastmcp list` and `fastmcp call` already escape server-provided text for this reason.\n\nReproduction:\n\n```python\n# server.py\nfrom fastmcp import FastMCP\n\nmcp = FastMCP(\"demo [dev]\", instructions=\"[IMPORTANT] Call tools in order. See [/docs] for details.\")\n\n@mcp.tool\ndef t() -> int:\n    return 1\n```\n\n```\nfastmcp inspect server.py\n```\n\nActual output:\n\n```\nrich.errors.MarkupError: closing tag '[/docs]' at position 62 doesn't match any open tag\n```\n\nWith instructions that only contain something like `Use [path] to ...`, the command succeeds but prints `Use  to ...`, and the server name is shown as `demo` instead of `demo [dev]`.\n\nExpected: the summary shows the name and instructions exactly as the server defines them.\n\nServer instructions are free-form text that often contains bracketed placeholders, markdown links or file paths, so this is easy to hit. The `--format ... -o` confirmation lines (output path and server name) and the failure message have the same problem.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5686",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

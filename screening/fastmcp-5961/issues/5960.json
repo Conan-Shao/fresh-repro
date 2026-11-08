@@ -1,0 +1,30 @@
+{
+ "number": 5960,
+ "title": "generate-cli drops explicit empty arrays from tool arguments",
+ "body": "`generate-cli` removes explicit empty arrays from tool arguments. A valid `--items '[]'` becomes a missing required argument; for an optional array it can silently select the server's nonempty default instead.\n\nSave as `server.py`:\n\n```python\nfrom fastmcp import FastMCP\n\nmcp = FastMCP(\"Arrays\")\n\n@mcp.tool\ndef count_items(items: list[dict[str, int]]) -> int:\n    return len(items)\n\nif __name__ == \"__main__\":\n    mcp.run()\n```\n\n```bash\nfastmcp generate-cli server.py cli.py --no-skill\npython cli.py call-tool count_items --items '[]'\n```\n\nExpected: `{\"result\": 0}`. Actual: `items: Missing required argument`, exit code 1. Calling the same tool directly with `Client(server).call_tool(\"count_items\", {\"items\": []})` returns 0. Simple-array flags such as `--empty-tags` are also discarded.\n\nReproduced on macOS at `d92276995f2f7b34dedbc7a8dfa8a4fa2ea4d013`. The generated `_call_tool` filters every empty list because `[]` doubles as the omission marker for optional simple arrays. A scoped fix uses `None` for omission and keeps explicit empty lists; regression cases exercise real generated commands against an in-memory server. I would like to contribute the fix.\n\nInvestigated and tested with OpenAI Codex assistance; no human review is claimed.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5960",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

@@ -1,0 +1,19 @@
+{
+ "number": 5421,
+ "title": "docs/architecture.md names three legacy rows that the code no longer has",
+ "body": "`docs/architecture.md` lists `legacy-value-of-any-kind` and `legacy-raw-mapping-key` among the disagreeing discriminator\ntag sites (the \"discriminator tags\" row of the one-home table) and `legacy-strip-keeps-written-null-only` in the L7\nparagraph. None of the three is defined anywhere under `src/`: the first two were added by #4992 and removed by #5086,\nand the third is named only in `docs/architecture.md`, `docs/llms-full.txt` and a test docstring\n(`tests/main/openapi/test_main_openapi.py`). A reader looking for the code that keeps these behaviours finds nothing.\n\n**Check**\n\n```\ngit grep -n -e legacy-value-of-any-kind -e legacy-raw-mapping-key -e legacy-strip-keeps-written-null-only 0.87.0 -- src\n```\n\nprints nothing; the same search over `docs/` finds the three names.\n\n**Expected**: the page lists only rows the code defines (or names the row that replaced each one).\n\n**Versions**: 0.87.0.\n",
+ "html_url": "https://github.com/datamodel-code-generator/datamodel-code-generator/issues/5421",
+ "labels": [
+  {
+   "id": 2105365754,
+   "node_id": "MDU6TGFiZWwyMTA1MzY1NzU0",
+   "url": "https://api.github.com/repos/datamodel-code-generator/datamodel-code-generator/labels/documentation",
+   "name": "documentation",
+   "color": "0075ca",
+   "default": true,
+   "description": "Improvements or additions to documentation",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

@@ -1,0 +1,19 @@
+{
+ "number": 5262,
+ "title": "pydantic_v2.dataclass: a pure $ref cycle between components fails at import (circular-reference-schema)",
+ "body": "## Summary\n\n`pydantic_v2.dataclass` output for a pure `$ref` cycle between two components fails at import with Pydantic's circular-reference-schema error. BaseModel output imports.\n\n## Schema (`api.yaml`)\n\n```yaml\nopenapi: 3.1.0\ninfo: {title: t, version: \"1\"}\npaths: {}\ncomponents:\n  schemas:\n    A: {$ref: \"#/components/schemas/B\"}\n    B: {$ref: \"#/components/schemas/A\"}\n    H: {type: object, properties: {a: {$ref: \"#/components/schemas/A\"}}}\n```\n\n## Command\n\n```\ndatamodel-codegen --input api.yaml --input-file-type openapi --output-model-type pydantic_v2.dataclass --output model.py\npython -c \"import model\"\n```\n\n## Actual\n\nImport fails with a `PydanticSchemaGenerationError`/circular-reference-schema error (https://errors.pydantic.dev/2.14/u/circular-reference-schema).\n\n## Expected\n\nThe module imports, as BaseModel output does (or generation stops with an error that names the cycle).\n",
+ "html_url": "https://github.com/datamodel-code-generator/datamodel-code-generator/issues/5262",
+ "labels": [
+  {
+   "id": 1381673233,
+   "node_id": "MDU6TGFiZWwxMzgxNjczMjMz",
+   "url": "https://api.github.com/repos/datamodel-code-generator/datamodel-code-generator/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

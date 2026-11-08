@@ -1,0 +1,190 @@
+diff --git a/dateparser/date.py b/dateparser/date.py
+index 3e3004358..f104b5ef8 100644
+--- a/dateparser/date.py
++++ b/dateparser/date.py
+@@ -119,6 +119,11 @@
+     "V": 5,
+     "I": 1,
+ }
++_RE_QUARTER = re.compile(
++    r"\s*(?:(?P<year>(?:19|20)\d\d)[-\s]?Q0?(?P<quarter>[1-4])"
++    r"|Q0?(?P<quarter2>[1-4])[-\s]?(?P<year2>(?:19|20)\d\d))\s*",
++    flags=re.I,
++)
+ 
+ RE_SEARCH_TIMESTAMP = re.compile(r"^(\d{10})(\d{3})?(\d{3})?(?![^.])")
+ RE_SEARCH_NEGATIVE_TIMESTAMP = re.compile(r"^([-]\d{10})(\d{3})?(\d{3})?(?![^.])")
+@@ -199,6 +204,22 @@ def get_intersecting_periods(low: _D, high: _D, period: str = "day") -> Iterator
+         current_period_start += step
+ 
+ 
++def _replace_quarter(date_string: str, settings: Settings) -> str | None:
++    """If *date_string* is a calendar quarter, return one of its months,
++    chosen according to the ``PREFER_MONTH_OF_YEAR`` setting, as a
++    ``YYYY-MM`` string."""
++    match = _RE_QUARTER.fullmatch(date_string)
++    if not match:
++        return None
++    now = settings.RELATIVE_BASE or _now(settings)
++    offset = {"first": 0, "last": 2, "current": (now.month - 1) % 3}[
++        settings.PREFER_MONTH_OF_YEAR
++    ]
++    year = match["year"] or match["year2"]
++    quarter = int(match["quarter"] or match["quarter2"])
++    return f"{year}-{3 * quarter - 2 + offset:02}"
++
++
+ def sanitize_date(date_string: str) -> str:
+     date_string = RE_SANITIZE_SKIP.sub(" ", date_string)
+     date_string = RE_SANITIZE_RUSSIAN.sub(
+@@ -846,8 +867,8 @@ def get_date_data(
+ 
+         :raises: ValueError - Unknown Language
+ 
+-        .. note:: *Period* values can be a 'day' (default), 'week', 'month', 'year', 'time',
+-            'part_of_day'.
++        .. note:: *Period* values can be a 'day' (default), 'week', 'month', 'quarter', 'year',
++            'time', 'part_of_day'.
+ 
+         *Period* represents the granularity of date parsed from the given string.
+ 
+@@ -895,6 +916,8 @@ def get_date_data(
+                 return localized_res
+ 
+         date_string = sanitize_date(date_string)
++        quarter_month = _replace_quarter(date_string, self._settings)
++        date_string = quarter_month or date_string
+ 
+         try:
+             parsed_date = self._parse_using_applicable_locales(
+@@ -914,6 +937,9 @@ def get_date_data(
+             # STRICT_DATE_ORDER rejected a reading of the date string, which
+             # is final: no other locale may guess another reading of it.
+             parsed_date = None
++        if quarter_month and parsed_date:
++            parsed_date.period = "quarter"
++            parsed_date.parts = ("year",)
+         return parsed_date or DateData(date_obj=None, period="day", locale=None)
+ 
+     def _parse_with_localized_formats(
+diff --git a/docs/settings.rst b/docs/settings.rst
+index b46975d0c..8bec4e7dc 100644
+--- a/docs/settings.rst
++++ b/docs/settings.rst
+@@ -119,6 +119,13 @@ Handling Incomplete Dates
+     >>> parse("2015", settings={"PREFER_MONTH_OF_YEAR": "current"}) # it exactly behaves like default one
+     datetime.datetime(2015, 3, 27, 0, 0)
+ 
++It also picks the month of a calendar quarter, such as ``2015Q2`` or
++``Q2 2015``, where ``current`` means the month that is as far into the quarter
++as the current month is into its own:
++
++    >>> parse("2015Q2", settings={"PREFER_MONTH_OF_YEAR": "last", "PREFER_DAY_OF_MONTH": "last"})
++    datetime.datetime(2015, 6, 30, 0, 0)
++
+ ``PREFER_DATES_FROM``: defaults to ``current_period`` and can have ``past`` and ``future`` as values.
+ 
+ If date string is missing some part, this option ensures consistent results depending on the ``past`` or ``future`` preference, for example, assuming current date is `June 16, 2015`:
+diff --git a/tests/test_date.py b/tests/test_date.py
+index 4daf90718..bf8f8ee41 100644
+--- a/tests/test_date.py
++++ b/tests/test_date.py
+@@ -18,6 +18,7 @@
+ from dateparser.date import DateData
+ from dateparser.languages.loader import default_loader
+ from dateparser.languages.locale import Locale
++from dateparser.search import search_dates
+ from tests import BaseTestCase
+ 
+ 
+@@ -1425,6 +1426,90 @@ def test_sanitize_date_dash_look_alikes(self) -> None:
+             )
+ 
+ 
++class TestQuarter(BaseTestCase):
++    @parameterized.expand(
++        [
++            param("2025Q1", datetime(2025, 1, 1), "quarter"),
++            param("2025q02", datetime(2025, 4, 1), "quarter"),
++            param("2025-Q3", datetime(2025, 7, 1), "quarter"),
++            param("Q4 2025", datetime(2025, 10, 1), "quarter"),
++            param("2025Q5", None, "day"),
++            param("X2025Q2", None, "day"),
++            param("Q2", None, "day"),
++            param("Q2 1530", None, "day"),
++            param("1 Q2 2025", None, "day"),
++            param("Q2 2025 and 3", None, "day"),
++            param("2025Q2 2025Q3", None, "day"),
++        ]
++    )
++    def test_quarter(
++        self, date_string: str, expected_date: datetime | None, expected_period: str
++    ) -> None:
++        date_data = date.DateDataParser(
++            languages=["ru"],
++            settings={"PREFER_DAY_OF_MONTH": "first", "PREFER_MONTH_OF_YEAR": "first"},
++        ).get_date_data(date_string)
++        self.assertEqual(date_data.date_obj, expected_date)
++        self.assertEqual(date_data.period, expected_period)
++        if expected_date:
++            self.assertEqual(date_data.parts, ("year",))
++
++    def test_search(self) -> None:
++        self.assertEqual(
++            search_dates(
++                "Sales grew in Q2 2025 compared to 2024Q1.",
++                settings={
++                    "PREFER_DAY_OF_MONTH": "first",
++                    "PREFER_MONTH_OF_YEAR": "first",
++                },
++            ),
++            [
++                ("in Q2 2025", datetime(2025, 4, 1)),
++                ("2024Q1", datetime(2024, 1, 1)),
++            ],
++        )
++
++    @parameterized.expand(
++        [
++            param("first", datetime(2026, 9, 23), datetime(2025, 4, 30)),
++            param("last", datetime(2026, 9, 23), datetime(2025, 6, 30)),
++            param("current", datetime(2026, 9, 23), datetime(2025, 6, 30)),
++            param("current", datetime(2026, 8, 23), datetime(2025, 5, 31)),
++            param("current", datetime(2026, 1, 23), datetime(2025, 4, 30)),
++        ]
++    )
++    def test_quarter_month_preference(
++        self, prefer_month: str, relative_base: datetime, expected: datetime
++    ) -> None:
++        settings = {
++            "PREFER_DAY_OF_MONTH": "last",
++            "PREFER_MONTH_OF_YEAR": prefer_month,
++            "RELATIVE_BASE": relative_base,
++        }
++        self.assertEqual(dateparser.parse("2025Q2", settings=settings), expected)
++
++    @parameterized.expand(
++        [
++            param("UTC", datetime(2025, 6, 1)),
++            param("+0200", datetime(2025, 4, 1)),
++        ]
++    )
++    def test_quarter_current_month_timezone(
++        self, timezone: str, expected: datetime
++    ) -> None:
++        datetime_mock = Mock(wraps=datetime)
++        datetime_mock.now = Mock(
++            return_value=datetime(2026, 3, 31, 23, tzinfo=dttz.utc)
++        )
++        self.add_patch(patch("dateparser.utils.datetime", new=datetime_mock))
++        settings = {
++            "PREFER_DAY_OF_MONTH": "first",
++            "PREFER_MONTH_OF_YEAR": "current",
++            "TIMEZONE": timezone,
++        }
++        self.assertEqual(dateparser.parse("2025Q2", settings=settings), expected)
++
++
+ class TestDateLocaleParser(BaseTestCase):
+     def setUp(self) -> None:
+         super().setUp()

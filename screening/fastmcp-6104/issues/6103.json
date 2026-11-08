@@ -1,0 +1,30 @@
+{
+ "number": 6103,
+ "title": "Skills proxy pagination has no maximum page limit",
+ "body": "### What happened?\n\nWith Skills forwarding enabled on a `ProxyProvider`, `_ProxiedSkills._list_backend()` follows backend pagination in a `while True` loop. It stops if the backend omits a cursor or repeats one, but does not limit the number of pages.\n\nA backend that keeps returning unique cursors can make one proxy `skills/list` request continue indefinitely. It can also grow the proxy’s per-request cursor set and, if pages contain skills, its accumulated results.\n\n### Reproduction evidence\n\nI ran an in-process integration against FastMCP commit `3fe80e9bc3a2089d9c9116b2398c8603a8a5889b`:\n\n- Upstream: 300 unique continuation cursors, then a terminal page\n- Gateway: `ProxyProvider(..., skills=True)`\n- Downstream: `Client.list_skills(max_pages=1)`\n- Result: **301 upstream `skills/list` requests** before the downstream call returned\n\nThe downstream client’s page limit does not limit the proxy’s internal requests. The direct client’s Skills pagination has a 250-page limit and raises when it is reached.\n\n### Expected behavior\n\nGive proxy pagination a maximum page count and raise a clear error if the upstream has more pages, rather than continuing without a bound. Matching the direct client’s 250-page limit would be consistent with existing behavior.\n\n### Scope\n\nThis is an availability/robustness concern when the configured upstream is faulty or hostile. The reproduction does not show that an arbitrary caller can choose the upstream.\n\n### Relevant code\n\n- [`_ProxiedSkills._list_backend()`](https://github.com/PrefectHQ/fastmcp/blob/3fe80e9bc3a2089d9c9116b2398c8603a8a5889b/fastmcp_slim/fastmcp/skills/_proxy.py)\n- [Direct client pagination limit](https://github.com/PrefectHQ/fastmcp/blob/3fe80e9bc3a2089d9c9116b2398c8603a8a5889b/fastmcp_slim/fastmcp/client/mixins/skills.py)\n- Related implementation: [PR #5788](https://github.com/PrefectHQ/fastmcp/pull/5788)\n\n### Example Code\n\n```Python\n\n```\n\n### Version Information\n\n```Text\nFastMCP: 4.1.5.dev25+3fe80e9b, source checkout at commit 3fe80e9bc3a2089d9c9116b2398c8603a8a5889b\nMCP SDK: 2.3.0 per FastMCP’s lockfile at that commit. I didn’t retain a pip freeze, so this is lockfile-based rather than a separately captured runtime check.\nPython: 3.13.16\nOS: Debian GNU/Linux 13, x86_64; Linux kernel 6.1.158+\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6103",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

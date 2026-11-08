@@ -1,0 +1,52 @@
+{
+ "number": 5971,
+ "title": "Proxy sends both the forwarded and the configured header when their names differ in case",
+ "body": "### What happened?\n\nA proxy whose backend transport is configured with `headers={\"Authorization\": \"Bearer backend\"}` also forwards the caller's `Authorization`. The backend receives two `Authorization` header lines, the caller's first, so a backend that reads the first one (Starlette's `request.headers.get(\"authorization\")`) authenticates the caller's credential instead of the one configured for the backend.\n\nThe docs say \"Headers configured on the backend transport take precedence\" (Servers → Providers → Proxy, \"HTTP Header Forwarding\"). That holds when the configured name is lowercase (`authorization`) but not for the usual capitalization (`Authorization`, `X-API-Key`). `SSETransport` behaves the same.\n\nExpected: the backend receives only `Bearer backend`.\n\n### Example Code\n\n```python\nimport asyncio\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.client.transports import StreamableHttpTransport\nfrom fastmcp.server import create_proxy\nfrom fastmcp.server.dependencies import get_http_request\nfrom fastmcp.server.providers.proxy import ProxyClient\nfrom fastmcp.utilities.tests import run_server_async\n\nbackend = FastMCP(\"Backend\")\n\n\n@backend.tool\ndef authorization_lines() -> list[str]:\n    \"\"\"Every Authorization header line the backend received.\"\"\"\n    return get_http_request().headers.getlist(\"authorization\")\n\n\nasync def main():\n    async with run_server_async(backend) as backend_url:\n        # The proxy's backend has its own credential configured.\n        target = StreamableHttpTransport(\n            backend_url, headers={\"Authorization\": \"Bearer backend\"}\n        )\n        async with run_server_async(create_proxy(ProxyClient(target))) as proxy_url:\n            caller = StreamableHttpTransport(\n                proxy_url, headers={\"Authorization\": \"Bearer caller\"}\n            )\n            async with Client(caller) as client:\n                result = await client.call_tool(\"authorization_lines\", {})\n                print(result.data)  # expected: ['Bearer backend']\n\n\nif __name__ == \"__main__\":\n    asyncio.run(main())\n```\n\nOutput: `['Bearer caller', 'Bearer backend']`\n\n### Version Information\n\n```text\nFastMCP version:                                                          4.1.3\nMCP version:                                                              2.3.0\nPython version:                                                         3.12.12\nPlatform:                                             Windows-11-10.0.26100-SP0\n```\n\nAlso reproduces on `main` (43594852).\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5971",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10434063695,
+   "node_id": "LA_kwDONWxnec8AAAACbestTw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/security",
+   "name": "security",
+   "color": "d73a4a",
+   "default": false,
+   "description": "Security fixes: input validation, SSRF/LFI prevention, auth hardening, injection defenses.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11760309236,
+   "node_id": "LA_kwDONWxnec8AAAACvPgT9A",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/high-priority",
+   "name": "high-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

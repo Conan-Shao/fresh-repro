@@ -1,0 +1,7 @@
+{
+ "number": 1160,
+ "title": "Add custom formats to search_dates",
+ "body": "It is possible to add custom datetime formats for search_dates?\r\n ",
+ "html_url": "https://github.com/scrapinghub/dateparser/issues/1160",
+ "labels": []
+}

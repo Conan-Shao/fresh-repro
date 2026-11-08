@@ -1,0 +1,30 @@
+{
+ "number": 4067,
+ "title": "[Bug]: `AttributeError(\"partially initialized module 'pandas' ...)` in multi-threading use case",
+ "body": "### Describe the bug\n\nYou can get `AttributeError(\"partially initialized module 'pandas' from '/home/lesteve/micromamba/envs/scikit-learn-dev/lib/python3.14t/site-packages/pandas/__init__.py' has no attribute 'DataFrame' (most likely due to a circular import)\")` if one thread imports pandas and the other one is trying to `is_into_dataframe`. The reason seems to be that Python puts the pandas module into `sys.modules` before its initialization finishes [Python import documentation](https://docs.python.org/3/reference/import.html#loading) and that narwhals uses `sys.modules['pandas']` directly to check whether it has a `.DataFrame` attribute I guess?\n\nBumped into this in scikit-learn, where you can get this kind of errors when you fit estimators in parallel with threads, see https://github.com/scikit-learn/scikit-learn/issues/35106 for more context. This was discovered in a free-threading context, but this is not free-threaded specific.\n\nI haven't looked deeply at how scikit-learn could work around this, and thought I would open a narwhals issue first to get feed-back.\n\nOne simple work-around is to `import pandas` early. We can not do this in scikit-learn, because pandas is an optional dependency.\n\n\n\n### Steps or code to reproduce the bug\n```py\nimport sys\nimport threading\nimport time\n\nimport numpy as np\nfrom narwhals.stable.v2.dependencies import is_into_dataframe\n\narr = np.zeros((3, 2))\n\ndef importer():\n    import pandas  # noqa: F401\n\n\ndef checker():\n    # may need to be tweaked. On my computer 0.1 or 0.2 fails 10/10 times, 0.3 fails 2/10 times\n    time.sleep(0.1)\n    is_into_dataframe(arr)\n\n\nassert \"pandas\" not in sys.modules\nt_check = threading.Thread(target=checker)\nt_import = threading.Thread(target=importer)\nt_check.start()\nt_import.start()\nt_import.join()\nt_check.join()\n```\n\n### Expected results\n\nNo error is thrown\n\n### Actual results\n\n```py-tb\nException in thread Thread-1 (checker):\nTraceback (most recent call last):\n  File \"/home/lesteve/micromamba/envs/py314/lib/python3.14/threading.py\", line 1082, in _bootstrap_inner\n    self._context.run(self.run)\n    ~~~~~~~~~~~~~~~~~^^^^^^^^^^\n  File \"/home/lesteve/micromamba/envs/py314/lib/python3.14/threading.py\", line 1024, in run\n    self._target(*self._args, **self._kwargs)\n    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/tmp/test.py\", line 18, in checker\n    is_into_dataframe(arr)\n    ~~~~~~~~~~~~~~~~~^^^^^\n  File \"/home/lesteve/micromamba/envs/py314/lib/python3.14/site-packages/narwhals/stable/v2/dependencies.py\", line 62, in is_into_dataframe\n    return isinstance(native_dataframe, DataFrame) or _is_native_dataframe(\n                                                      ~~~~~~~~~~~~~~~~~~~~^\n        native_dataframe\n        ^^^^^^^^^^^^^^^^\n    )\n    ^\n  File \"/home/lesteve/micromamba/envs/py314/lib/python3.14/site-packages/narwhals/dependencies.py\", line 613, in _is_native_dataframe\n    or _is_pandas_like_dataframe(obj)\n       ~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^\n  File \"/home/lesteve/micromamba/envs/py314/lib/python3.14/site-packages/narwhals/dependencies.py\", line 531, in _is_pandas_like_dataframe\n    return _is_pandas_dataframe(df) or _is_modin_dataframe(df) or _is_cudf_dataframe(df)\n           ~~~~~~~~~~~~~~~~~~~~^^^^\n  File \"/home/lesteve/micromamba/envs/py314/lib/python3.14/site-packages/narwhals/dependencies.py\", line 159, in _is_pandas_dataframe\n    return ((pd := get_pandas()) is not None and isinstance(df, pd.DataFrame)) or any(\n                                                                ^^^^^^^^^^^^\nAttributeError: partially initialized module 'pandas' from '/home/lesteve/micromamba/envs/py314/lib/python3.14/site-packages/pandas/__init__.py' has no attribute 'DataFrame' (most likely due to a circular import)\n\n```\n\n### Please run narwhals.show_versions() and enter the output below.\n\n```shell\nSystem:\n    python: 3.14.2 | packaged by conda-forge | (main, Dec  6 2025, 11:21:58) [GCC 14.3.0]\nexecutable: /home/lesteve/micromamba/envs/py314/bin/python\n   machine: Linux-7.2.9-arch1-1-x86_64-with-glibc2.44\n\nPython dependencies:\n     narwhals: 2.27.1\n        numpy: 2.3.2\n       pandas: 3.0.6\n        modin: \n         cudf: \n      pyarrow: \n      pyspark: \n       polars: \n         dask: \n       duckdb: \n         ibis: \n     sqlframe: \n```\n\n### Relevant log output\n\n```shell\n\n```",
+ "html_url": "https://github.com/narwhals-dev/narwhals/issues/4067",
+ "labels": [
+  {
+   "id": 7140136868,
+   "node_id": "LA_kwDOLU2TVs8AAAABqZXXpA",
+   "url": "https://api.github.com/repos/narwhals-dev/narwhals/labels/high%20priority",
+   "name": "high priority",
+   "color": "f44dc8",
+   "default": false,
+   "description": "Your PR will be reviewed very quickly if you address this",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 7605284407,
+   "node_id": "LA_kwDOLU2TVs8AAAABxU9uNw",
+   "url": "https://api.github.com/repos/narwhals-dev/narwhals/labels/bug:%20it%20raises%20an%20error%20but%20shouldn't",
+   "name": "bug: it raises an error but shouldn't",
+   "color": "0E3E19",
+   "default": false,
+   "description": "",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

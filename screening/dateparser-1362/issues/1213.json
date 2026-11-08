@@ -1,0 +1,7 @@
+{
+ "number": 1213,
+ "title": "Parsing \"3pm\" fails if RELATIVE_BASE is timezone-aware",
+ "body": "In version 1.2.0 this works fine:\r\n```\r\nimport datetime\r\nimport pytz\r\n\r\ndateparser.parse(\r\n    \"3pm\", \r\n    settings={\r\n        \"TIMEZONE\": \"America/Los_Angeles\", \r\n        \"TO_TIMEZONE\": \"America/Los_Angeles\", \r\n        \"RETURN_AS_TIMEZONE_AWARE\": True, \r\n        \"RELATIVE_BASE\": datetime.datetime.now(), \r\n        \"PREFER_DATES_FROM\": \"future\"})\r\n```\r\n\r\nbut this returns `None`:\r\n```\r\ndateparser.parse(\"3pm\", \r\n    settings={\r\n        \"TIMEZONE\": \"America/Los_Angeles\", \r\n        \"TO_TIMEZONE\": \"America/Los_Angeles\", \r\n        \"RETURN_AS_TIMEZONE_AWARE\": True, \r\n        \"RELATIVE_BASE\": datetime.datetime.now(tz=pytz.timezone(\"America/Los_Angeles\")), \r\n        \"PREFER_DATES_FROM\": \"future\"})\r\n```\r\n\r\nIn an earlier version of dateparser, the returned date was sometimes not as expected because it would use `now` in UTC by default for `RELATIVE_BASE`, so I started passing the timezone-aware `RELATIVE_BASE` setting. With the upgrade to 1.2.0, the same code stopped working.",
+ "html_url": "https://github.com/scrapinghub/dateparser/issues/1213",
+ "labels": []
+}

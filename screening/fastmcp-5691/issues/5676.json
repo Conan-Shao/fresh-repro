@@ -1,0 +1,30 @@
+{
+ "number": 5676,
+ "title": "`fastmcp inspect --format mcp` only lists the first page of tools, prompts and resources",
+ "body": "The MCP-format output of `fastmcp inspect` (`format_mcp_info` in `fastmcp.utilities.inspect`) is built from `client.list_tools_mcp()`, `list_prompts_mcp()`, `list_resources_mcp()` and `list_resource_templates_mcp()`. Those return a single raw page and ignore `next_cursor`, so a server that sets `list_page_size` produces a manifest that silently stops after the first page. The FastMCP format of the same command reads the server directly and lists everything, so the two formats disagree.\n\nReproduction:\n\n```python\nimport asyncio, json\nfrom fastmcp import FastMCP\nfrom fastmcp.utilities.inspect import format_mcp_info, inspect_fastmcp\n\nmcp = FastMCP(\"paged\", list_page_size=2)\nfor i in range(5):\n    mcp.tool(lambda: \"x\", name=f\"tool_{i}\")\n    mcp.prompt(lambda: \"x\", name=f\"prompt_{i}\")\n\nasync def main():\n    data = json.loads(await format_mcp_info(mcp))\n    print(\"mcp format tools:\", [t[\"name\"] for t in data[\"tools\"]])\n    print(\"mcp format prompts:\", [p[\"name\"] for p in data[\"prompts\"]])\n    info = await inspect_fastmcp(mcp)\n    print(\"fastmcp format tools:\", [t.name for t in info.tools])\n\nasyncio.run(main())\n```\n\nActual output:\n\n```\nmcp format tools: ['tool_0', 'tool_1']\nmcp format prompts: ['prompt_0', 'prompt_1']\nfastmcp format tools: ['tool_0', 'tool_1', 'tool_2', 'tool_3', 'tool_4']\n```\n\nExpected: the MCP format lists all five tools and all five prompts, like the FastMCP format does. The `Client` already has `list_tools()`, `list_prompts()`, `list_resources()` and `list_resource_templates()`, which follow every page, so the inspect code only needs to use them. This matters because the output is used as a manifest of what a server exposes, and a truncated one gives no sign that anything is missing.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5676",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

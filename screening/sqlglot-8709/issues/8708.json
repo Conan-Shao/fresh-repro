@@ -1,0 +1,7 @@
+{
+ "number": 8708,
+ "title": "Athena: statements are tokenized twice, making `read=\"athena\"` slower than `read=\"trino\"`",
+ "body": "Most statements on Athena are DML. But the tokenizer reads them with the combined lexer and then again with the Trino lexer. I'd like to fix this.\n\n| Statement | Now | Proposed | Passes |\n|---|---|---|---|\n| DML | combined + Trino | Trino | 2 → 1 |\n| Trino-routed DDL (CTAS, CREATE VIEW) | combined + Trino | Trino + combined | 2 → 2 |\n| Hive-routed DDL | combined + Hive | Trino + combined + Hive | 2 → 3 |\n",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/8708",
+ "labels": []
+}

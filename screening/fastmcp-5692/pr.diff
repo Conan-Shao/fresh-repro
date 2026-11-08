@@ -1,0 +1,62 @@
+diff --git a/fastmcp_slim/fastmcp/client/auth/oauth.py b/fastmcp_slim/fastmcp/client/auth/oauth.py
+index 81391a9c1b..884996fdd7 100644
+--- a/fastmcp_slim/fastmcp/client/auth/oauth.py
++++ b/fastmcp_slim/fastmcp/client/auth/oauth.py
+@@ -423,9 +423,20 @@ async def callback_handler(self) -> AuthorizationCodeResult:
+             result_ready=result_ready,
+         )
+ 
++        async def serve() -> None:
++            try:
++                await server.serve()
++            except SystemExit as exc:
++                # uvicorn exits the process when it cannot bind its port
++                raise OSError(
++                    "OAuth callback server could not start on "
++                    f"http://{self._callback_host}:{self.redirect_port}; "
++                    "is the port already in use?"
++                ) from exc
++
+         # Run server until response is received with timeout logic
+         async with anyio.create_task_group() as tg:
+-            tg.start_soon(server.serve)
++            tg.start_soon(serve)
+             logger.info(
+                 f"🎧 OAuth callback server started on http://{self._callback_host}:{self.redirect_port}"
+             )
+diff --git a/tests/client/auth/test_oauth_client.py b/tests/client/auth/test_oauth_client.py
+index b3687c3933..4cb3f1b812 100644
+--- a/tests/client/auth/test_oauth_client.py
++++ b/tests/client/auth/test_oauth_client.py
+@@ -230,6 +230,31 @@ async def send_callback():
+         assert result.iss == "https://issuer.example.com"
+ 
+ 
++async def test_oauth_callback_port_in_use_fails_the_connection(
++    streamable_http_server: str,
++):
++    """A callback port that cannot be bound fails the connection with a clear
++    error instead of leaking uvicorn's SystemExit out of the client."""
++    with socket.socket() as busy:
++        busy.bind(("127.0.0.1", 0))
++        busy.listen()
++        oauth = OAuth(
++            mcp_url=streamable_http_server,
++            callback_host="127.0.0.1",
++            callback_port=busy.getsockname()[1],
++        )
++        client = Client(
++            transport=StreamableHttpTransport(streamable_http_server), auth=oauth
++        )
++
++        with (
++            patch.object(oauth_module.webbrowser, "open"),
++            pytest.raises(RuntimeError, match="callback server could not start"),
++        ):
++            async with client:
++                pass
++
++
+ class TestOAuthClientUrlHandling:
+     """Tests for OAuth client URL handling (issue #2573)."""
+ 

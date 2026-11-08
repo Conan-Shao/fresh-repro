@@ -1,0 +1,30 @@
+{
+ "number": 6024,
+ "title": "`fastmcp dev inspector` serves HTTP and uses the HTTP port as the Inspector proxy port when fastmcp.json has an http deployment",
+ "body": "When fastmcp.json sets `deployment.transport` to `http`, `fastmcp dev inspector` spawns `fastmcp run <config>` and that child re-reads the deployment, so it starts an HTTP server instead of the stdio server the Inspector connects to. The same command also copies `deployment.port` into `SERVER_PORT`, which is the Inspector proxy port, so the proxy is told to listen on the MCP server's port. The docs' \"Development Configuration\" example for fastmcp.json (http, port 8000) hits both.\n\nRepro, with `subprocess.run` stubbed so nothing is launched (save as `repro.py` next to a `server.py` that defines `mcp = FastMCP(\"demo\")`, then run `python repro.py`):\n\n```python\nimport asyncio, json\nfrom pathlib import Path\nfrom unittest.mock import MagicMock, patch\n\nfrom fastmcp.cli.cli import inspector\n\nPath(\"fastmcp.json\").write_text(json.dumps({\n    \"source\": {\"path\": str(Path(\"server.py\").resolve()), \"entrypoint\": \"mcp\"},\n    \"deployment\": {\"transport\": \"http\", \"host\": \"127.0.0.1\", \"port\": 8000},\n}))\n\nwith (\n    patch(\"fastmcp.cli.cli._get_npx_command\", return_value=\"npx\"),\n    patch(\"fastmcp.cli.cli.subprocess.run\", return_value=MagicMock(returncode=0)) as run,\n):\n    try:\n        asyncio.run(inspector(\"fastmcp.json\", reload=False))\n    except SystemExit:\n        pass\n\nprint(\"command:\", run.call_args.args[0][2:])\nprint(\"SERVER_PORT:\", run.call_args.kwargs[\"env\"].get(\"SERVER_PORT\"))\n```\n\nActual output:\n\n```\ncommand: ['fastmcp', 'run', '<abs path>/fastmcp.json', '--no-banner']\nSERVER_PORT: 8000\n```\n\nExpected: the child is started with `--transport stdio` so it serves stdio, and `SERVER_PORT` is unset unless `--server-port` is passed, since the docs define that flag as the port of the Inspector proxy.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6024",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

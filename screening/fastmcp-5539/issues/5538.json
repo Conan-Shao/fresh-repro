@@ -1,0 +1,30 @@
+{
+ "number": 5538,
+ "title": "Expired HTTP sessions retain legacy `logging/setLevel` state",
+ "body": "### What happened?\n\nFor legacy MCP sessions, `logging/setLevel` stores the requested minimum log level in a FastMCP-wide dictionary keyed by HTTP session ID. When a stateful Streamable HTTP session expires, the session manager removes the active session, but the matching log-level entry remains.\n\nIn a local in-process HTTP reproduction with a short idle timeout, eight sessions set a log level and then expired. Zero sessions remained active, but all eight IDs remained in `FastMCP._client_log_levels`.\n\nCould the per-session logging preference be removed when its HTTP connection ends? This is limited to legacy clients that call `logging/setLevel`; the modern protocol does not include that method.\n\n### Example Code\n\n```Python\n\n```\n\n### Version Information\n\n```Text\n- FastMCP main: `5baeacfe20eca735cb949564b4915f93a622b916`\n- Python: 3.12.15\n- OS: macOS 15.0.1 arm64\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5538",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

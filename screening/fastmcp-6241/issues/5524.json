@@ -1,0 +1,30 @@
+{
+ "number": 5524,
+ "title": "fastmcp dev inspector` imports the server before applying its uv environment",
+ "body": "### What happened?\n\n`fastmcp dev inspector` loads a filesystem server in the invoking Python process before it launches MCP Inspector and the configured `uv run` command. When a server imports a dependency supplied through `--with`, `--with-editable`, `--with-requirements`, or `--project` that is not installed in the caller's environment, the preliminary import raises `ModuleNotFoundError` and the configured subprocess never starts.\n\nFor example, a server that imports a package provided only through `--with` cannot be inspected even though the Inspector command is configured to install and run with that package.\n\nThe same preflight also imports the module and resolves its factory before launching `fastmcp run`, which imports the module and invokes the factory again. Factories with side effects therefore run twice.\n\nExpected behavior: resolve and validate the server in the configured environment used by Inspector, and invoke its factory once for the server process.\n\n\n### Example Code\n\n```Python\n\n```\n\n### Version Information\n\n```Text\n- FastMCP main: `5baeacfe20eca735cb949564b4915f93a622b916`\n- Python: 3.12.15\n- OS: macOS 15.0.1 arm64\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5524",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

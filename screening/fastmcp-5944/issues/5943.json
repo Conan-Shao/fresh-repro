@@ -1,0 +1,30 @@
+{
+ "number": 5943,
+ "title": "Session visibility drops an empty names filter when combined with tags",
+ "body": "Session visibility broadens an explicit empty `names` filter when combined with `tags`. A dynamically computed empty selection therefore enables every tool with that tag, while the equivalent server-level filter enables none. Expected: the session filter also matches nothing.\n\n```python\nimport asyncio\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.server.context import Context\n\nmcp = FastMCP()\n\n@mcp.tool(tags={\"finance\"})\ndef report() -> str:\n    return \"report\"\n\n@mcp.tool\nasync def activate(ctx: Context) -> list[str]:\n    await ctx.enable_components(names=set(), tags={\"finance\"})\n    return sorted(tool.name for tool in await ctx.fastmcp.list_tools())\n\nmcp.disable(tags={\"finance\"})\nmcp.enable(names=set(), tags={\"finance\"})\n\nasync def main():\n    async with Client(mcp) as client:\n        print(sorted(tool.name for tool in await client.list_tools()))\n        print((await client.call_tool(\"activate\")).data)\n\nasyncio.run(main())\n```\n\nActual: `['activate']`, then `['activate', 'report']`. Expected: `['activate']` both times.\n\nReproduced locally on main `ceb465a2dfd61feca47a7dc6537ba3b9f73234e0`, Python 3.12.14, macOS arm64, default protocol mode, without an external server. Codex executed the reproduction and assisted with this report.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5943",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

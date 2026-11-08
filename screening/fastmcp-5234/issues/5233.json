@@ -1,0 +1,19 @@
+{
+ "number": 5233,
+ "title": "[Bug]: Draft-4 boolean exclusiveMaximum/exclusiveMinimum invert the numeric bound",
+ "body": "### What happened?\n\nA Draft-4 boolean `exclusiveMaximum` / `exclusiveMinimum` is read as the number `1` instead of tightening the numeric sibling. `{\"maximum\": 5, \"exclusiveMaximum\": true}` is meant to allow `3`, but the bound becomes `x < true` (i.e. `x < 1`), so every value the schema allows is rejected. `exclusiveMinimum: true` mirrors it, and `exclusiveMaximum: false` rejects everything as well, since `false` is read as the number `0`. This reaches any tool whose schema was written against Draft-4, including the input schema `FastMCP.from_openapi` builds from an OpenAPI 3.0 document.\n\n### Example Code\n\n```python\nfrom pydantic import TypeAdapter, ValidationError\nfrom fastmcp.utilities.json_schema_type import json_schema_to_type\n\n# {\"maximum\": 5, \"exclusiveMaximum\": True} means x < 5, but:\ntp = json_schema_to_type(\n    {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 5, \"exclusiveMaximum\": True}\n)\nprint(TypeAdapter(tp))  # ... metadata=[Ge(ge=1), Lt(lt=True), Le(le=5)]\n\nadapter = TypeAdapter(tp)\nadapter.validate_python(3)  # raises ValidationError -- 3 is in range\n```\n\nThe Draft-6 numeric form (`{\"maximum\": 5, \"exclusiveMaximum\": 5}`) behaves correctly.\n\n### Version Information\n\n```\nFastMCP version:                             0.0.1.dev1+c6165d9  (main)\nMCP version:                                              2.2.0\nPython version:                                          3.12.6\nPlatform:                             Windows-11-10.0.22631-SP0\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5233",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

@@ -31,3 +31,6 @@ trajectories/
 # API key 只从环境变量读，不落文件
 .env
 .env.*
+
+# screen_candidates.py make 的草稿，生成成功的会拷进 tasks/
+screening/drafts/

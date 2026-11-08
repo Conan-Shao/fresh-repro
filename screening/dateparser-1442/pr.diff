@@ -1,0 +1,368 @@
+diff --git a/dateparser/conf.py b/dateparser/conf.py
+index 07e6eb59d..4fd717c53 100644
+--- a/dateparser/conf.py
++++ b/dateparser/conf.py
+@@ -1,4 +1,3 @@
+-import hashlib
+ from collections.abc import Callable, Iterable, Mapping
+ from datetime import datetime, timedelta
+ from functools import wraps
+@@ -10,13 +9,11 @@
+ 
+ from .parser import date_order_chart
+ from .timezone_parser import _tz_regexes
+-from .utils import registry
+ 
+ _P = ParamSpec("_P")
+ _R = TypeVar("_R")
+ 
+ 
+-@registry
+ class Settings:
+     """Control and configure default parsing behavior of dateparser.
+     Currently, supported settings are:
+@@ -53,7 +50,6 @@ class Settings:
+     _pyfile_data: dict[str, Any] | None = None
+     _mod_settings: Mapping[str, Any] = MappingProxyType({})
+ 
+-    registry_key: str
+     DATE_ORDER: str
+     PREFER_LOCALE_DATE_ORDER: bool
+     STRICT_DATE_ORDER: str
+@@ -87,16 +83,6 @@ def __init__(self, settings: Mapping[str, Any] | None = None) -> None:
+         else:
+             self._updateall(self._get_settings_from_pyfile().items())
+ 
+-    @classmethod
+-    def get_key(cls, settings: Mapping[str, Any] | None = None) -> str:
+-        if not settings:
+-            return "default"
+-
+-        keys = sorted([f"{key}-{settings[key]}" for key in settings])
+-        return hashlib.md5(
+-            "".join(keys).encode("utf-8"), usedforsecurity=False
+-        ).hexdigest()
+-
+     @classmethod
+     def _get_settings_from_pyfile(cls) -> dict[str, Any]:
+         if not cls._pyfile_data:
+diff --git a/dateparser/languages/dictionary.py b/dateparser/languages/dictionary.py
+index 74015d6bc..16a7563f6 100644
+--- a/dateparser/languages/dictionary.py
++++ b/dateparser/languages/dictionary.py
+@@ -1,5 +1,6 @@
+ import threading
+ from collections.abc import Iterable, Iterator
++from functools import cached_property
+ from itertools import chain, zip_longest
+ from operator import methodcaller
+ from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, cast
+@@ -13,6 +14,7 @@
+     from dateparser.conf import Settings
+ 
+ _T = TypeVar("_T")
++_CacheKey = tuple[Any, ...]
+ 
+ PARSER_HARDCODED_TOKENS = [":", ".", " ", "-", "/"]
+ PARSER_KNOWN_TOKENS = ["am", "pm", "UTC", "GMT", "Z", "early_morning"]
+@@ -93,11 +95,15 @@ class Dictionary:
+     :return: a Dictionary instance.
+     """
+ 
+-    _split_regex_cache: ClassVar[dict[str, dict[str, re.Pattern[str]]]] = {}
+-    _sorted_words_cache: ClassVar[dict[str, dict[str, list[str]]]] = {}
+-    _split_relative_regex_cache: ClassVar[dict[str, dict[str, re.Pattern[str]]]] = {}
+-    _sorted_relative_strings_cache: ClassVar[dict[str, dict[str, list[str]]]] = {}
+-    _match_relative_regex_cache: ClassVar[dict[str, dict[str, re.Pattern[str]]]] = {}
++    _split_regex_cache: ClassVar[dict[_CacheKey, dict[str, re.Pattern[str]]]] = {}
++    _sorted_words_cache: ClassVar[dict[_CacheKey, dict[str, list[str]]]] = {}
++    _split_relative_regex_cache: ClassVar[
++        dict[_CacheKey, dict[str, re.Pattern[str]]]
++    ] = {}
++    _sorted_relative_strings_cache: ClassVar[dict[_CacheKey, dict[str, list[str]]]] = {}
++    _match_relative_regex_cache: ClassVar[
++        dict[_CacheKey, dict[str, re.Pattern[str]]]
++    ] = {}
+ 
+     # The caches above are shared across all Dictionary instances and threads.
+     # The lock keeps each check-populate-evict-read sequence atomic, so a
+@@ -304,9 +310,14 @@ def split(self, string: str, keep_formatting: bool = False) -> list[str]:
+ 
+         return list(filter(bool, chain.from_iterable(tokens)))
+ 
+-    def _add_to_cache(self, value: _T, cache: dict[str, dict[str, _T]]) -> None:
++    @cached_property
++    def _cache_key(self) -> _CacheKey:
++        # The cached values only depend on the words of the dictionary.
++        return (type(self), *self._settings.SKIP_TOKENS)
++
++    def _add_to_cache(self, value: _T, cache: dict[_CacheKey, dict[str, _T]]) -> None:
+         with self._cache_lock:
+-            key = self._settings.registry_key
++            key = self._cache_key
+             entry = cache.pop(key, {})
+             entry[self.info["name"]] = value
+             cache[key] = entry
+@@ -376,29 +387,23 @@ def _should_capture(
+     def _get_sorted_words_from_cache(self) -> list[str]:
+         with self._cache_lock:
+             if (
+-                self._settings.registry_key not in self._sorted_words_cache
+-                or self.info["name"]
+-                not in self._sorted_words_cache[self._settings.registry_key]
++                self._cache_key not in self._sorted_words_cache
++                or self.info["name"] not in self._sorted_words_cache[self._cache_key]
+             ):
+                 self._add_to_cache(
+                     cache=self._sorted_words_cache,
+                     value=sorted(self, key=len, reverse=True),
+                 )
+-            return self._sorted_words_cache[self._settings.registry_key][
+-                self.info["name"]
+-            ]
++            return self._sorted_words_cache[self._cache_key][self.info["name"]]
+ 
+     def _get_split_regex_cache(self) -> re.Pattern[str]:
+         with self._cache_lock:
+             if (
+-                self._settings.registry_key not in self._split_regex_cache
+-                or self.info["name"]
+-                not in self._split_regex_cache[self._settings.registry_key]
++                self._cache_key not in self._split_regex_cache
++                or self.info["name"] not in self._split_regex_cache[self._cache_key]
+             ):
+                 self._construct_split_regex()
+-            return self._split_regex_cache[self._settings.registry_key][
+-                self.info["name"]
+-            ]
++            return self._split_regex_cache[self._cache_key][self.info["name"]]
+ 
+     def _construct_split_regex(self) -> None:
+         known_words_group = "|".join(
+@@ -416,9 +421,9 @@ def _construct_split_regex(self) -> None:
+     def _get_sorted_relative_strings_from_cache(self) -> list[str]:
+         with self._cache_lock:
+             if (
+-                self._settings.registry_key not in self._sorted_relative_strings_cache
++                self._cache_key not in self._sorted_relative_strings_cache
+                 or self.info["name"]
+-                not in self._sorted_relative_strings_cache[self._settings.registry_key]
++                not in self._sorted_relative_strings_cache[self._cache_key]
+             ):
+                 self._add_to_cache(
+                     cache=self._sorted_relative_strings_cache,
+@@ -431,21 +436,19 @@ def _get_sorted_relative_strings_from_cache(self) -> list[str]:
+                         reverse=True,
+                     ),
+                 )
+-            return self._sorted_relative_strings_cache[self._settings.registry_key][
++            return self._sorted_relative_strings_cache[self._cache_key][
+                 self.info["name"]
+             ]
+ 
+     def _get_split_relative_regex_cache(self) -> re.Pattern[str]:
+         with self._cache_lock:
+             if (
+-                self._settings.registry_key not in self._split_relative_regex_cache
++                self._cache_key not in self._split_relative_regex_cache
+                 or self.info["name"]
+-                not in self._split_relative_regex_cache[self._settings.registry_key]
++                not in self._split_relative_regex_cache[self._cache_key]
+             ):
+                 self._construct_split_relative_regex()
+-            return self._split_relative_regex_cache[self._settings.registry_key][
+-                self.info["name"]
+-            ]
++            return self._split_relative_regex_cache[self._cache_key][self.info["name"]]
+ 
+     def _construct_split_relative_regex(self) -> None:
+         known_relative_strings_group = "|".join(
+@@ -465,14 +468,12 @@ def _construct_split_relative_regex(self) -> None:
+     def _get_match_relative_regex_cache(self) -> re.Pattern[str]:
+         with self._cache_lock:
+             if (
+-                self._settings.registry_key not in self._match_relative_regex_cache
++                self._cache_key not in self._match_relative_regex_cache
+                 or self.info["name"]
+-                not in self._match_relative_regex_cache[self._settings.registry_key]
++                not in self._match_relative_regex_cache[self._cache_key]
+             ):
+                 self._construct_match_relative_regex()
+-            return self._match_relative_regex_cache[self._settings.registry_key][
+-                self.info["name"]
+-            ]
++            return self._match_relative_regex_cache[self._cache_key][self.info["name"]]
+ 
+     def _construct_match_relative_regex(self) -> None:
+         known_relative_strings_group = "|".join(
+diff --git a/dateparser/utils/__init__.py b/dateparser/utils/__init__.py
+index 6cd42adab..2e8cee397 100644
+--- a/dateparser/utils/__init__.py
++++ b/dateparser/utils/__init__.py
+@@ -2,14 +2,12 @@
+ import logging
+ import logging.config
+ import os
+-import threading
+-import types
+ import unicodedata
+ from collections import OrderedDict
+-from collections.abc import Callable, Mapping
++from collections.abc import Mapping
+ from datetime import datetime, tzinfo
+ from datetime import timezone as dt_timezone
+-from typing import TYPE_CHECKING, Any, Literal, TypeVar
++from typing import TYPE_CHECKING, Any, Literal
+ 
+ import regex as re
+ from pytz import UTC, UnknownTimeZoneError, timezone
+@@ -20,8 +18,6 @@
+ if TYPE_CHECKING:
+     from dateparser.conf import Settings
+ 
+-_T = TypeVar("_T")
+-
+ 
+ def _get_localzone() -> tzinfo:
+     try:
+@@ -266,39 +262,6 @@ def set_correct_month_from_settings(
+         return date_obj.replace(month=options["last"])
+ 
+ 
+-_registry_lock = threading.Lock()
+-
+-
+-def registry(cls: type[_T]) -> type[_T]:
+-    def choose(creator: Callable[..., Any]) -> "staticmethod[..., Any]":
+-        def constructor(cls: Any, *args: Any, **kwargs: Any) -> Any:
+-            key = cls.get_key(*args, **kwargs)
+-
+-            with _registry_lock:
+-                if not hasattr(cls, "__registry_dict"):
+-                    setattr(cls, "__registry_dict", {})
+-                registry_dict = getattr(cls, "__registry_dict")
+-
+-                if key not in registry_dict:
+-                    instance = creator(cls, *args)
+-                    # Set the key before publishing the instance so other
+-                    # threads never observe an entry without ``registry_key``.
+-                    instance.registry_key = key
+-                    registry_dict[key] = instance
+-                return registry_dict[key]
+-
+-        return staticmethod(constructor)
+-
+-    get_key = getattr(cls, "get_key", None)
+-    if not (isinstance(get_key, types.MethodType) and get_key.__self__ is cls):
+-        raise NotImplementedError(
+-            "Registry classes require to implement class method get_key"
+-        )
+-
+-    cls.__new__ = choose(cls.__new__)  # type: ignore[method-assign]
+-    return cls
+-
+-
+ def get_logger() -> logging.Logger:
+     setup_logging()
+     return logging.getLogger("dateparser")
+diff --git a/tests/test_settings.py b/tests/test_settings.py
+index 152430056..78f0140e9 100644
+--- a/tests/test_settings.py
++++ b/tests/test_settings.py
+@@ -6,6 +6,8 @@
+ 
+ from dateparser import DateDataParser, parse
+ from dateparser.conf import Settings, SettingValidationError, apply_settings, settings
++from dateparser.languages.dictionary import Dictionary
++from dateparser.languages.loader import default_loader
+ from dateparser.search import search_dates
+ from tests import BaseTestCase
+ 
+@@ -142,14 +144,6 @@ def test_apply_settings_should_return_non_default_settings_when_settings_are_sup
+             test_func(settings={"PREFER_DATES_FROM": "past"}), self.default_settings
+         )
+ 
+-    def test_apply_settings_shouldnt_create_new_settings_when_same_settings_are_supplied_to_the_decorated_function_more_than_once(
+-        self,
+-    ) -> None:
+-        test_func = apply_settings(test_function)
+-        settings_once = test_func(settings={"PREFER_DATES_FROM": "past"})
+-        settings_twice = test_func(settings={"PREFER_DATES_FROM": "past"})
+-        self.assertEqual(settings_once, settings_twice)
+-
+     def test_apply_settings_should_return_default_settings_when_called_with_no_settings_after_once_called_with_settings_supplied_to_the_decorated_function(
+         self,
+     ) -> None:
+@@ -429,3 +423,35 @@ def test_confidence_threshold_setting_is_applied() -> None:
+         settings={"LANGUAGE_DETECTION_CONFIDENCE_THRESHOLD": 0.4},
+     )
+     assert ddp2.get_date_data("21/06/2020").locale == "fr"
++
++
++_DICTIONARY_CACHES = (
++    Dictionary._split_regex_cache,
++    Dictionary._sorted_words_cache,
++    Dictionary._split_relative_regex_cache,
++    Dictionary._sorted_relative_strings_cache,
++    Dictionary._match_relative_regex_cache,
++)
++
++
++def test_per_call_settings_do_not_grow_caches() -> None:
++    parse("2 days ago", settings={"RELATIVE_BASE": datetime(2000, 1, 3)})
++    cache_sizes = [len(cache) for cache in _DICTIONARY_CACHES]
++    for day in range(4, 10):
++        base = datetime(2000, 1, day)
++        result = parse(
++            "2 days ago",
++            settings={"RELATIVE_BASE": base, "TIMEZONE": f"UTC+0{day}:00"},
++        )
++        assert result == datetime(2000, 1, day - 2)
++    assert [len(cache) for cache in _DICTIONARY_CACHES] == cache_sizes
++
++
++def test_skip_tokens_get_their_own_cache_entry() -> None:
++    locale = default_loader.get_locale("en")
++    for skip_tokens, expected in (
++        (["foo"], ["2000", " ", "foo"]),
++        (["t"], ["2000", " foo"]),
++    ):
++        dictionary = locale._get_dictionary(settings.replace(SKIP_TOKENS=skip_tokens))
++        assert dictionary.split("2000 foo") == expected
+diff --git a/tests/test_utils.py b/tests/test_utils.py
+index b47286eb0..fe64d160a 100644
+--- a/tests/test_utils.py
++++ b/tests/test_utils.py
+@@ -21,7 +21,6 @@
+     get_next_leap_year,
+     get_previous_leap_year,
+     localize_timezone,
+-    registry,
+ )
+ from dateparser.utils.strptime import patch_strptime
+ from tests import BaseTestCase
+@@ -50,13 +49,6 @@ def when_date_separator_is_parsed(self) -> None:
+     def then_date_separator_is(self, sep: str | None) -> None:
+         self.assertEqual(self.result, sep)
+ 
+-    @staticmethod
+-    def make_class_without_get_keys() -> type:
+-        class SomeClass:
+-            pass
+-
+-        return SomeClass
+-
+     @parameterized.expand(
+         [
+             param(date_format=fmt.format(sep=sep), expected_sep=sep)
+@@ -197,10 +189,6 @@ def test_apply_timezone_from_settings_function_should_return_tz(
+         )
+         self.assertTrue(bool(result.tzinfo))
+ 
+-    def test_registry_when_get_keys_not_implemented(self) -> None:
+-        cl = self.make_class_without_get_keys()
+-        self.assertRaises(NotImplementedError, registry, cl)
+-
+     @parameterized.expand(
+         [
+             param(2111, 1, 31),

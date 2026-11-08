@@ -1,0 +1,556 @@
+diff --git a/docs/architecture.md b/docs/architecture.md
+index a5c310681f..2578640c57 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -467,7 +467,7 @@ Then, over every model:
+ | `remove_unused`, `resolve_module_import_conflicts` (backend), `_bind_module_field_names` | module imports, field binding |
+ | `change_imported_model_name` | renames models that collide with imports (the last class-name change) |
+ | `model._name_final_classes` (model hook) | renders TypedDict `extra_items` again from the data type it was built from, so that it names the final class, and a class of another module through its import |
+-| `_check_model_inheritance`, warnings, `_set_nested_model_default_factory_metadata` | errors, warnings, publishes the nested-factory decision for the models that render without frozen plans |
++| `_check_model_inheritance`, `reject_alias_cycles_without_schema` (output that Pydantic builds), warnings, `_set_nested_model_default_factory_metadata` | errors, warnings, publishes the nested-factory decision for the models that render without frozen plans |
+ 
+ Three L6 passes repair results built from facts that changed afterwards: `import_removed_reuse_canonicals`
+ and `import_renamed_types` (reuse and renames in a later module, including the `parent` collapse rename) and
+@@ -686,6 +686,7 @@ reads and the writes of presentation rows are declared from the code. A new pass
+ | IMPORTS | `record_generated_class_names` | global | bookkeeping | - | CLASS_NAMES | Runs when: class names are collected. |
+ | IMPORTS | `record_model_placement` | global | bookkeeping | - | CLASS_NAMES, MODULE_MEMBERSHIP | Runs when: typed or untyped nullable maps. |
+ | IMPORTS | `check_model_inheritance` | global | check | - | BASES, FIELD_SET, MODULE_MEMBERSHIP |  |
++| IMPORTS | `reject_alias_cycles_without_schema` | global | check | - | CONSTRAINTS, FIELD_TYPES, MODEL_KIND, MODULE_MEMBERSHIP, NULLABLE, TYPE_ALIAS_BODY | Runs when: output that Pydantic builds. |
+ | IMPORTS | `warn_about_dropped_constraints` | global | check | STDERR | CONSTRAINTS |  |
+ | IMPORTS | `warn_about_decimal_defaults` | global | check | STDERR | DEFAULTS | After `warn_about_dropped_constraints`: warnings keep their order. |
+ | IMPORTS | `warn_about_variant_discriminator_tags` | global | check | STDERR | DISCRIMINATOR_TAGS | After `warn_about_decimal_defaults`: warnings keep their order. |
+diff --git a/docs/llms-full.txt b/docs/llms-full.txt
+index 8ad7e7a3fe..b0323414a8 100644
+--- a/docs/llms-full.txt
++++ b/docs/llms-full.txt
+@@ -66792,7 +66792,7 @@ Then, over every model:
+ | `remove_unused`, `resolve_module_import_conflicts` (backend), `_bind_module_field_names` | module imports, field binding |
+ | `change_imported_model_name` | renames models that collide with imports (the last class-name change) |
+ | `model._name_final_classes` (model hook) | renders TypedDict `extra_items` again from the data type it was built from, so that it names the final class, and a class of another module through its import |
+-| `_check_model_inheritance`, warnings, `_set_nested_model_default_factory_metadata` | errors, warnings, publishes the nested-factory decision for the models that render without frozen plans |
++| `_check_model_inheritance`, `reject_alias_cycles_without_schema` (output that Pydantic builds), warnings, `_set_nested_model_default_factory_metadata` | errors, warnings, publishes the nested-factory decision for the models that render without frozen plans |
+ 
+ Three L6 passes repair results built from facts that changed afterwards: `import_removed_reuse_canonicals`
+ and `import_renamed_types` (reuse and renames in a later module, including the `parent` collapse rename) and
+@@ -67011,6 +67011,7 @@ reads and the writes of presentation rows are declared from the code. A new pass
+ | IMPORTS | `record_generated_class_names` | global | bookkeeping | - | CLASS_NAMES | Runs when: class names are collected. |
+ | IMPORTS | `record_model_placement` | global | bookkeeping | - | CLASS_NAMES, MODULE_MEMBERSHIP | Runs when: typed or untyped nullable maps. |
+ | IMPORTS | `check_model_inheritance` | global | check | - | BASES, FIELD_SET, MODULE_MEMBERSHIP |  |
++| IMPORTS | `reject_alias_cycles_without_schema` | global | check | - | CONSTRAINTS, FIELD_TYPES, MODEL_KIND, MODULE_MEMBERSHIP, NULLABLE, TYPE_ALIAS_BODY | Runs when: output that Pydantic builds. |
+ | IMPORTS | `warn_about_dropped_constraints` | global | check | STDERR | CONSTRAINTS |  |
+ | IMPORTS | `warn_about_decimal_defaults` | global | check | STDERR | DEFAULTS | After `warn_about_dropped_constraints`: warnings keep their order. |
+ | IMPORTS | `warn_about_variant_discriminator_tags` | global | check | STDERR | DISCRIMINATOR_TAGS | After `warn_about_decimal_defaults`: warnings keep their order. |
+diff --git a/src/datamodel_code_generator/parser/_pass_decls.py b/src/datamodel_code_generator/parser/_pass_decls.py
+index dcb591af44..56e4531342 100644
+--- a/src/datamodel_code_generator/parser/_pass_decls.py
++++ b/src/datamodel_code_generator/parser/_pass_decls.py
+@@ -1177,6 +1177,21 @@ def _facts(*members: Fact | RenderFact) -> frozenset[Fact | RenderFact]:
+     PassKind.CHECK,
+     reads=_facts(Fact.BASES, Fact.FIELD_SET, RenderFact.MODULE_MEMBERSHIP),
+ )
++REJECT_ALIAS_CYCLES_WITHOUT_SCHEMA = PassDecl(
++    "reject_alias_cycles_without_schema",
++    Phase.IMPORTS,
++    Scope.GLOBAL,
++    PassKind.CHECK,
++    reads=_facts(
++        Fact.MODEL_KIND,
++        Fact.FIELD_TYPES,
++        Fact.CONSTRAINTS,
++        Fact.NULLABLE,
++        RenderFact.TYPE_ALIAS_BODY,
++        RenderFact.MODULE_MEMBERSHIP,
++    ),
++    condition="output that Pydantic builds",
++)
+ WARN_ABOUT_DROPPED_CONSTRAINTS = PassDecl(
+     "warn_about_dropped_constraints",
+     Phase.IMPORTS,
+diff --git a/src/datamodel_code_generator/parser/_passes/_tables.py b/src/datamodel_code_generator/parser/_passes/_tables.py
+index 4bd58898da..90d46a6fd4 100644
+--- a/src/datamodel_code_generator/parser/_passes/_tables.py
++++ b/src/datamodel_code_generator/parser/_passes/_tables.py
+@@ -832,6 +832,11 @@ def _refresh_field_config(models: Iterable[DataModel]) -> None:
+                 decls.CHECK_MODEL_INHERITANCE,
+                 lambda self, run: self._check_model_inheritance(run.contexts),
+             ),
++            PassSpec(
++                decls.REJECT_ALIAS_CYCLES_WITHOUT_SCHEMA,
++                lambda _, run: imports.reject_alias_cycles_without_schema(run.contexts),
++                when=lambda self, _: self.data_model_type._READ_BY_PYDANTIC,  # noqa: SLF001
++            ),
+             PassSpec(
+                 decls.WARN_ABOUT_DROPPED_CONSTRAINTS,
+                 lambda self, run: imports.warn_about_dropped_constraints(self, run.contexts),
+diff --git a/src/datamodel_code_generator/parser/_passes/imports.py b/src/datamodel_code_generator/parser/_passes/imports.py
+index 8f45935bf9..775aac01af 100644
+--- a/src/datamodel_code_generator/parser/_passes/imports.py
++++ b/src/datamodel_code_generator/parser/_passes/imports.py
+@@ -21,6 +21,7 @@
+ from datamodel_code_generator._model_keys import model_key_of
+ from datamodel_code_generator._parse_memo import rendering_memo
+ from datamodel_code_generator._requirements import pydantic_floor
++from datamodel_code_generator._url_redaction import redact_reference
+ from datamodel_code_generator.enums import DefaultValueType
+ from datamodel_code_generator.imports import IMPORT_LITERAL, Import
+ from datamodel_code_generator.model._decisions.enum_kind import literal_value_kind
+@@ -855,6 +856,78 @@ def tuple_unique_items_warning(parser: FinishHost, field: DataModelFieldBase) ->
+     )
+ 
+ 
++def _named_alias(model: DataModel) -> TypeAliasBase | None:
++    """Return the type alias that a built-in type alias writes as its whole value, by nothing but its name."""
++    if not isinstance(model, TypeAliasBase) or model._uses_custom_root_template or len(model.fields) != 1:  # noqa: SLF001
++        return None
++    field = model.fields[0]
++    if (
++        (reference := (data_type := field.data_type).reference) is None
++        or not isinstance(target := reference.source, TypeAliasBase)
++        or field.annotated
++        or field.field
++        or field.type_hint.strip("\"'") != (data_type.alias or reference.short_name).strip("\"'")
++    ):
++        return None
++    return target
++
++
++def _alias_cycles(models: Sequence[DataModel]) -> dict[int, tuple[DataModel, ...]]:
++    """Map each type alias that only names the next alias of a cycle to that cycle, starting at the alias."""
++    named = {id(model): target for model in models if (target := _named_alias(model)) is not None}
++    by_id = {id(model): model for model in models}
++    cycles: dict[int, tuple[DataModel, ...]] = {}
++    visited: set[int] = set()
++    for start in named:
++        path: dict[int, None] = {}
++        current = start
++        while current in named and current not in visited and current not in path:
++            path[current] = None
++            current = id(named[current])
++        visited.update(path)
++        if current in path:
++            members = [*path][[*path].index(current) :]
++            for index, member in enumerate(members):
++                cycles[member] = tuple(by_id[item] for item in (*members[index:], *members[:index]))
++    return cycles
++
++
++def reject_alias_cycles_without_schema(contexts: Sequence[ModuleContextView]) -> None:
++    """Reject a class of output that Pydantic builds when it reaches type aliases that only name each other.
++
++    Such aliases stand for ``$ref`` chains that loop back without reaching a schema. Pydantic cannot build a type
++    alias whose whole value is the next alias of such a cycle (``circular-reference-schema``), so a class whose
++    fields reach one, directly or through other aliases, could never be built. Aliases that no class reaches keep
++    their output.
++    """
++    models = [model for context in contexts for model in context.models]
++    if not (cycles := _alias_cycles(models)):
++        return
++    for model in models:
++        if isinstance(model, TypeAliasBase):
++            continue
++        pending = [*model.all_data_types]
++        seen: set[int] = set()
++        while pending:
++            if (
++                (reference := pending.pop().reference) is None
++                or not isinstance(source := reference.source, TypeAliasBase)
++                or id(source) in seen
++            ):
++                continue
++            if (cycle := cycles.get(id(source))) is not None:
++                aliases = " -> ".join(
++                    f"{member.class_name} ({redact_reference(member.path)})" for member in (*cycle, cycle[0])
++                )
++                msg = (
++                    f"{model.class_name} uses type aliases whose $ref chain loops back without reaching a schema, "
++                    f"which Pydantic cannot build: {aliases}"
++                )
++                raise Error(msg)
++            seen.add(id(source))
++            pending.extend(source.all_data_types)
++
++
+ def record_pydantic_floor(parser: FinishHost, contexts: Sequence[ModuleContextView]) -> None:
+     """Record the Pydantic release that the emitted models need above the explicit target, for the generation.
+ 
+diff --git a/tests/data/expected/main/openapi/ref_alias_cycle/base_model.py b/tests/data/expected/main/openapi/ref_alias_cycle/base_model.py
+new file mode 100644
+index 0000000000..b2a68d6479
+--- /dev/null
++++ b/tests/data/expected/main/openapi/ref_alias_cycle/base_model.py
+@@ -0,0 +1,22 @@
++# generated by datamodel-codegen:
++#   filename:  ref_alias_cycle.yaml
++#   timestamp: 2019-07-26T00:00:00+00:00
++
++from __future__ import annotations
++
++from pydantic import BaseModel, RootModel
++
++
++class A(RootModel["B"]):
++    root: "B"
++
++
++class B(RootModel[A]):
++    root: A
++
++
++class Holder(BaseModel):
++    a: A | None = None
++
++
++A.model_rebuild()
+diff --git a/tests/data/expected/main/openapi/ref_alias_cycle/no_class_uses[base-model-type-alias].py b/tests/data/expected/main/openapi/ref_alias_cycle/no_class_uses[base-model-type-alias].py
+new file mode 100644
+index 0000000000..1f3e99ea36
+--- /dev/null
++++ b/tests/data/expected/main/openapi/ref_alias_cycle/no_class_uses[base-model-type-alias].py
+@@ -0,0 +1,31 @@
++# generated by datamodel-codegen:
++#   filename:  ref_alias_cycle_unused.yaml
++#   timestamp: 2019-07-26T00:00:00+00:00
++
++from __future__ import annotations
++
++from pydantic import BaseModel
++from typing_extensions import TypeAliasType
++
++Name = TypeAliasType("Name", str)
++
++
++Label = TypeAliasType("Label", Name)
++
++
++class Size(BaseModel):
++    value: int | None = None
++
++
++class Holder(BaseModel):
++    first: Name | None = None
++    second: Name | None = None
++    label: Label | None = None
++    size: Size | None = None
++    count: int | None = None
++
++
++A = TypeAliasType("A", "B")
++
++
++B = TypeAliasType("B", A)
+diff --git a/tests/data/expected/main/openapi/ref_alias_cycle/no_class_uses[pydantic-dataclass].py b/tests/data/expected/main/openapi/ref_alias_cycle/no_class_uses[pydantic-dataclass].py
+new file mode 100644
+index 0000000000..259cd43ac9
+--- /dev/null
++++ b/tests/data/expected/main/openapi/ref_alias_cycle/no_class_uses[pydantic-dataclass].py
+@@ -0,0 +1,33 @@
++# generated by datamodel-codegen:
++#   filename:  ref_alias_cycle_unused.yaml
++#   timestamp: 2019-07-26T00:00:00+00:00
++
++from __future__ import annotations
++
++from pydantic.dataclasses import dataclass
++from typing_extensions import TypeAliasType
++
++Name = TypeAliasType("Name", str)
++
++
++Label = TypeAliasType("Label", Name)
++
++
++@dataclass
++class Size:
++    value: int | None = None
++
++
++@dataclass
++class Holder:
++    first: Name | None = None
++    second: Name | None = None
++    label: Label | None = None
++    size: Size | None = None
++    count: int | None = None
++
++
++A = TypeAliasType("A", "B")
++
++
++B = TypeAliasType("B", A)
+diff --git a/tests/data/expected/parser/pipeline/trace_matches_golden[jsonschema].txt b/tests/data/expected/parser/pipeline/trace_matches_golden[jsonschema].txt
+index 1be1d10476..01819f87b2 100644
+--- a/tests/data/expected/parser/pipeline/trace_matches_golden[jsonschema].txt
++++ b/tests/data/expected/parser/pipeline/trace_matches_golden[jsonschema].txt
+@@ -73,6 +73,7 @@ change_imported_model_name
+ decide_config_items
+ record_generated_class_names
+ check_model_inheritance
++reject_alias_cycles_without_schema
+ warn_about_dropped_constraints
+ warn_about_decimal_defaults
+ warn_about_variant_discriminator_tags
+diff --git a/tests/data/expected/parser/pipeline/trace_matches_golden[openapi-modules].txt b/tests/data/expected/parser/pipeline/trace_matches_golden[openapi-modules].txt
+index aa06d229b2..fcb88d4fa3 100644
+--- a/tests/data/expected/parser/pipeline/trace_matches_golden[openapi-modules].txt
++++ b/tests/data/expected/parser/pipeline/trace_matches_golden[openapi-modules].txt
+@@ -351,6 +351,7 @@ change_imported_model_name
+ decide_config_items
+ record_generated_class_names
+ check_model_inheritance
++reject_alias_cycles_without_schema
+ warn_about_dropped_constraints
+ warn_about_decimal_defaults
+ warn_about_variant_discriminator_tags
+diff --git a/tests/data/expected/parser/pipeline/trace_matches_golden[renamed-sequence-roots].txt b/tests/data/expected/parser/pipeline/trace_matches_golden[renamed-sequence-roots].txt
+index f799e7f8d5..d37f40e4b6 100644
+--- a/tests/data/expected/parser/pipeline/trace_matches_golden[renamed-sequence-roots].txt
++++ b/tests/data/expected/parser/pipeline/trace_matches_golden[renamed-sequence-roots].txt
+@@ -79,6 +79,7 @@ replan_schema_validators_after_renames
+ decide_config_items
+ record_generated_class_names
+ check_model_inheritance
++reject_alias_cycles_without_schema
+ warn_about_dropped_constraints
+ warn_about_decimal_defaults
+ warn_about_variant_discriminator_tags
+diff --git a/tests/data/malformed/ref_alias_cycle.yaml b/tests/data/malformed/ref_alias_cycle.yaml
+new file mode 100644
+index 0000000000..1af825ec91
+--- /dev/null
++++ b/tests/data/malformed/ref_alias_cycle.yaml
+@@ -0,0 +1,16 @@
++openapi: 3.1.0
++info:
++  title: Components that only reference each other
++  version: '1.0'
++paths: {}
++components:
++  schemas:
++    A:
++      $ref: '#/components/schemas/B'
++    B:
++      $ref: '#/components/schemas/A'
++    Holder:
++      type: object
++      properties:
++        a:
++          $ref: '#/components/schemas/A'
+diff --git a/tests/data/malformed/ref_alias_cycle_through_alias.json b/tests/data/malformed/ref_alias_cycle_through_alias.json
+new file mode 100644
+index 0000000000..55f2813119
+--- /dev/null
++++ b/tests/data/malformed/ref_alias_cycle_through_alias.json
+@@ -0,0 +1,23 @@
++{
++  "$schema": "https://json-schema.org/draft/2020-12/schema",
++  "type": "object",
++  "properties": {
++    "items": {
++      "$ref": "#/$defs/Items"
++    }
++  },
++  "$defs": {
++    "Items": {
++      "type": "array",
++      "items": {
++        "$ref": "#/$defs/A"
++      }
++    },
++    "A": {
++      "$ref": "#/$defs/B"
++    },
++    "B": {
++      "$ref": "#/$defs/A"
++    }
++  }
++}
+diff --git a/tests/data/openapi/ref_alias_cycle_unused.yaml b/tests/data/openapi/ref_alias_cycle_unused.yaml
+new file mode 100644
+index 0000000000..b9b196432b
+--- /dev/null
++++ b/tests/data/openapi/ref_alias_cycle_unused.yaml
+@@ -0,0 +1,33 @@
++openapi: 3.1.0
++info:
++  title: Components that only reference each other beside a class that does not use them
++  version: '1.0'
++paths: {}
++components:
++  schemas:
++    A:
++      $ref: '#/components/schemas/B'
++    B:
++      $ref: '#/components/schemas/A'
++    Name:
++      type: string
++    Label:
++      $ref: '#/components/schemas/Name'
++    Size:
++      type: object
++      properties:
++        value:
++          type: integer
++    Holder:
++      type: object
++      properties:
++        first:
++          $ref: '#/components/schemas/Name'
++        second:
++          $ref: '#/components/schemas/Name'
++        label:
++          $ref: '#/components/schemas/Label'
++        size:
++          $ref: '#/components/schemas/Size'
++        count:
++          type: integer
+diff --git a/tests/main/openapi/test_ref_alias_cycle.py b/tests/main/openapi/test_ref_alias_cycle.py
+new file mode 100644
+index 0000000000..0d846f3e63
+--- /dev/null
++++ b/tests/main/openapi/test_ref_alias_cycle.py
+@@ -0,0 +1,69 @@
++"""Type aliases of components that only reference each other, which Pydantic cannot build when a class uses them.
++
++Generation stops when a class of output that Pydantic builds reaches such aliases (see ``test_error_messages.py``);
++output where no class reaches them keeps its 0.86.0 bytes, and so does a BaseModel, whose root models Pydantic builds.
++"""
++
++from __future__ import annotations
++
++from typing import TYPE_CHECKING
++
++import pytest
++
++from tests.main.conftest import (
++    DATA_PATH,
++    OPEN_API_DATA_PATH,
++    assert_generated_model_json_validation,
++    run_main_and_assert,
++)
++
++if TYPE_CHECKING:
++    from pathlib import Path
++
++
++@pytest.mark.parametrize(
++    "extra_args",
++    [
++        ["--output-model-type", "pydantic_v2.dataclass"],
++        ["--output-model-type", "pydantic_v2.BaseModel", "--use-type-alias"],
++    ],
++    ids=["pydantic-dataclass", "base-model-type-alias"],
++)
++def test_ref_alias_cycle_no_class_uses(output_file: Path, extra_args: list[str]) -> None:
++    """Keep the aliases of a cycle that no class reaches beside a class that uses other aliases and a class."""
++    run_main_and_assert(
++        input_path=OPEN_API_DATA_PATH / "ref_alias_cycle_unused.yaml",
++        output_path=output_file,
++        input_file_type="openapi",
++        extra_args=extra_args,
++    )
++    assert_generated_model_json_validation(
++        output_file,
++        module_name=f"ref_alias_cycle_unused_{extra_args[1].replace('.', '_')}",
++        model_name="Holder",
++        valid_json='{"first": "a", "second": "b", "label": "c", "size": {"value": 1}, "count": 2}',
++        invalid_json='{"size": {"value": "x"}}',
++        expected_error_type="int_parsing",
++        expected_attribute_path=("size", "value"),
++        expected_attribute_value=1,
++    )
++
++
++def test_ref_alias_cycle_base_model(output_file: Path) -> None:
++    """Keep the root models of a BaseModel, whose field that uses the cycle takes null."""
++    run_main_and_assert(
++        input_path=DATA_PATH / "malformed" / "ref_alias_cycle.yaml",
++        output_path=output_file,
++        input_file_type="openapi",
++        extra_args=["--output-model-type", "pydantic_v2.BaseModel"],
++    )
++    assert_generated_model_json_validation(
++        output_file,
++        module_name="ref_alias_cycle_base_model",
++        model_name="Holder",
++        valid_json='{"a": null}',
++        invalid_json="[]",
++        expected_error_type="model_type",
++        expected_attribute_path=("a",),
++        expected_attribute_value=None,
++    )
+diff --git a/tests/main/openapi/test_ref_alias_cycle.refs b/tests/main/openapi/test_ref_alias_cycle.refs
+new file mode 100644
+index 0000000000..6baeaba966
+--- /dev/null
++++ b/tests/main/openapi/test_ref_alias_cycle.refs
+@@ -0,0 +1,7 @@
++# Generated by pytest. Do not edit by hand: run the tests instead (pytest <test>), then git add -A tests.
++# Each line records the expected output a test compares; to accept changed output add --inline-snapshot=fix (see AGENTS.md).
++[test_ref_alias_cycle_base_model]
++	main/openapi/ref_alias_cycle/base_model.py
++[test_ref_alias_cycle_no_class_uses]
++base-model-type-alias	main/openapi/ref_alias_cycle/no_class_uses[base-model-type-alias].py
++pydantic-dataclass	main/openapi/ref_alias_cycle/no_class_uses[pydantic-dataclass].py
+diff --git a/tests/main/test_error_messages.py b/tests/main/test_error_messages.py
+index b354d1f6be..773a845f3b 100644
+--- a/tests/main/test_error_messages.py
++++ b/tests/main/test_error_messages.py
+@@ -1208,6 +1208,24 @@ def test_malformed_input_error_messages(
+             "ref_sibling_cycle_additional_properties.yaml#/components/schemas/A",
+             id="ref-sibling-cycle-additional-properties-typeddict",
+         ),
++        pytest.param(
++            "ref_alias_cycle.yaml",
++            "openapi",
++            ["--output-model-type", "pydantic_v2.dataclass"],
++            "Holder uses type aliases whose $ref chain loops back without reaching a schema, which Pydantic cannot "
++            "build: A (ref_alias_cycle.yaml#/components/schemas/A) -> B (ref_alias_cycle.yaml#/components/schemas/B) "
++            "-> A (ref_alias_cycle.yaml#/components/schemas/A)",
++            id="ref-alias-cycle-pydantic-dataclass",
++        ),
++        pytest.param(
++            "ref_alias_cycle_through_alias.json",
++            "jsonschema",
++            ["--output-model-type", "pydantic_v2.dataclass"],
++            "Model uses type aliases whose $ref chain loops back without reaching a schema, which Pydantic cannot "
++            "build: A (ref_alias_cycle_through_alias.json#/$defs/A) -> B (ref_alias_cycle_through_alias.json#/$defs/B) "
++            "-> A (ref_alias_cycle_through_alias.json#/$defs/A)",
++            id="ref-alias-cycle-through-alias-pydantic-dataclass",
++        ),
+         pytest.param(
+             "schema_location_request_body.yaml",
+             "openapi",
+diff --git a/tests/main/test_payload_validation.refs b/tests/main/test_payload_validation.refs
+index 785e822be7..db11740dad 100644
+--- a/tests/main/test_payload_validation.refs
++++ b/tests/main/test_payload_validation.refs
+@@ -1564,6 +1564,8 @@ openapi/redundant_reference_null_inline.yaml::components.schemas.Use	payloads/na
+ openapi/redundant_reference_null_null_type.yaml::components.schemas.Nothing	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ openapi/redundant_reference_null_oas30.yaml::components.schemas.NullEnum	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ openapi/redundant_reference_null_oas30.yaml::components.schemas.NullStr	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
++openapi/ref_alias_cycle_unused.yaml::components.schemas.Name	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
++openapi/ref_alias_cycle_unused.yaml::components.schemas.Size	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ openapi/ref_edges/operation_refs.yaml::components.schemas.Error	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ openapi/ref_edges/operation_refs.yaml::components.schemas.Identifier	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ openapi/ref_merge_parameters.yaml::components.schemas.StatusString	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+@@ -3254,6 +3256,8 @@ openapi/redundant_reference_null_inline.yaml::components.schemas.Use	payloads/na
+ openapi/redundant_reference_null_null_type.yaml::components.schemas.Nothing	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ openapi/redundant_reference_null_oas30.yaml::components.schemas.NullEnum	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ openapi/redundant_reference_null_oas30.yaml::components.schemas.NullStr	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
++openapi/ref_alias_cycle_unused.yaml::components.schemas.Name	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
++openapi/ref_alias_cycle_unused.yaml::components.schemas.Size	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ openapi/ref_edges/operation_refs.yaml::components.schemas.Error	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ openapi/ref_edges/operation_refs.yaml::components.schemas.Identifier	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+ openapi/ref_merge_parameters.yaml::components.schemas.StatusString	payloads/native_numeric_empty_errors.txt	= main/jsonschema/nested_resources/no_warnings.txt
+diff --git a/tests/test_yaml_fast_constructor.refs b/tests/test_yaml_fast_constructor.refs
+index 53629f3eb5..e1548e3ef1 100644
+--- a/tests/test_yaml_fast_constructor.refs
++++ b/tests/test_yaml_fast_constructor.refs
+@@ -408,6 +408,7 @@ openapi/redundant_reference_null.yaml	yaml_fast_constructor/parity.txt
+ openapi/redundant_reference_null_inline.yaml	yaml_fast_constructor/parity.txt
+ openapi/redundant_reference_null_null_type.yaml	yaml_fast_constructor/parity.txt
+ openapi/redundant_reference_null_oas30.yaml	yaml_fast_constructor/parity.txt
++openapi/ref_alias_cycle_unused.yaml	yaml_fast_constructor/parity.txt
+ openapi/ref_edges/operation_refs.yaml	yaml_fast_constructor/parity.txt
+ openapi/ref_merge_parameters.yaml	yaml_fast_constructor/parity.txt
+ openapi/ref_nullable.yaml	yaml_fast_constructor/parity.txt

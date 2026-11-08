@@ -1,0 +1,30 @@
+{
+ "number": 5525,
+ "title": "Client CLI `--transport` is not reliably honored for URL targets",
+ "body": "### What happened?\n\n`fastmcp list` and `fastmcp call` can choose a transport different from the one explicitly requested:\n\n- With `--transport sse`, `https://example.test/mcp?token=abc` is rewritten to `https://example.test/mcp?token=abc/sse`. The path stays `/mcp`, the token is changed to `abc/sse`, and FastMCP infers HTTP.\n- With `--transport http`, `https://example.test/sse` is passed through unchanged, then FastMCP infers SSE from the `/sse` path.\n\nThe CLI documentation says `--transport` forces `http` or `sse` for URL targets. Could the explicit choice be passed through to the selected client transport, with any SSE path adjustment applied only to the parsed URL path and the query preserved?\n\n\n### Example Code\n\n```Python\n\n```\n\n### Version Information\n\n```Text\n- FastMCP main: `5baeacfe20eca735cb949564b4915f93a622b916`\n- Python: 3.12.15\n- OS: macOS 15.0.1 arm64\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5525",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

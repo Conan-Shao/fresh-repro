@@ -1,0 +1,30 @@
+{
+ "number": 1219,
+ "title": "Exception raised if the revision date is blank",
+ "body": "I created a .po file with [Poedit](https://poedit.net/) and it left the PO-Revision-Date field blank in the header. pybabel (2.17.0) raises the following exception when updating or compiling the po file:\n\n```\n File \"C:\\<>\\Python312\\Lib\\site-packages\\babel\\messages\\catalog.py\", line 102, in _parse_datetime_header\n    dt = datetime.datetime.strptime(match.group('datetime'), '%Y-%m-%d %H:%M')\n         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\<>\\Python312\\Lib\\_strptime.py\", line 554, in _strptime_datetime\n    tt, fraction, gmtoff_fraction = _strptime(data_string, format)\n                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\<>\\Python312\\Lib\\_strptime.py\", line 333, in _strptime\n    raise ValueError(\"time data %r does not match format %r\" %\nValueError: time data '' does not match format '%Y-%m-%d %H:%M'\n```\n\nIt would be nice to ignore the blank date, or at least, to give a graceful warning/error message.",
+ "html_url": "https://github.com/python-babel/babel/issues/1219",
+ "labels": [
+  {
+   "id": 46245869,
+   "node_id": "MDU6TGFiZWw0NjI0NTg2OQ==",
+   "url": "https://api.github.com/repos/python-babel/babel/labels/bug",
+   "name": "bug",
+   "color": "fc2929",
+   "default": true,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 825004770,
+   "node_id": "MDU6TGFiZWw4MjUwMDQ3NzA=",
+   "url": "https://api.github.com/repos/python-babel/babel/labels/area/messages",
+   "name": "area/messages",
+   "color": "a030d1",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

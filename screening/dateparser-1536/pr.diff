@@ -1,0 +1,282 @@
+diff --git a/dateparser/data/date_translation_data/fr.py b/dateparser/data/date_translation_data/fr.py
+index 9a8b315b0..81ad73724 100644
+--- a/dateparser/data/date_translation_data/fr.py
++++ b/dateparser/data/date_translation_data/fr.py
+@@ -516,6 +516,9 @@
+         },
+         {
+             "douze": "12"
++        },
++        {
++            "(?<!(?:apr[eè]s|avant)(?:[\\W_]+le)?[\\W_]+)midi": "12:00"
+         }
+     ]
+ }
+diff --git a/dateparser_data/supplementary_language_data/date_translation_data/fr.yaml b/dateparser_data/supplementary_language_data/date_translation_data/fr.yaml
+index acd8f96f0..3b7168b25 100644
+--- a/dateparser_data/supplementary_language_data/date_translation_data/fr.yaml
++++ b/dateparser_data/supplementary_language_data/date_translation_data/fr.yaml
+@@ -87,3 +87,4 @@ simplifications:
+     - dix: '10'
+     - onze: '11'
+     - douze: '12'
++    - (?<!(?:apr[eè]s|avant)(?:[\W_]+le)?[\W_]+)midi: '12:00'
+diff --git a/tests/test_date_parser.py b/tests/test_date_parser.py
+index e316dce04..2f2ab4b0b 100644
+--- a/tests/test_date_parser.py
++++ b/tests/test_date_parser.py
+@@ -5,6 +5,7 @@
+ from typing import Any
+ from unittest.mock import Mock, patch
+ 
++import pytest
+ from parameterized import param, parameterized
+ 
+ import dateparser.timezone_parser
+@@ -1911,6 +1912,145 @@ def test_use_given_language_order_setting_fixes_top_level_parse(self) -> None:
+             ),
+         )
+ 
++    # The French tests below are relative to Wednesday 2026-10-07 09:30. A weekday
++    # on its own is read as the latest such day up to that date, so "lundi" is the
++    # 5th and "jeudi" is the 1st.
++    @parameterized.expand(
++        [
++            param("mardi midi", expected=datetime(2026, 10, 6, 12, 0)),
++            param("mardi à midi", expected=datetime(2026, 10, 6, 12, 0)),
++            param("lundi à midi", expected=datetime(2026, 10, 5, 12, 0)),
++            param("mercredi midi", expected=datetime(2026, 10, 7, 12, 0)),
++            param("jeudi à midi", expected=datetime(2026, 10, 1, 12, 0)),
++            param("vendredi midi", expected=datetime(2026, 10, 2, 12, 0)),
++            param("samedi à midi", expected=datetime(2026, 10, 3, 12, 0)),
++            param("dimanche midi", expected=datetime(2026, 10, 4, 12, 0)),
++            param("midi", expected=datetime(2026, 10, 7, 12, 0)),
++            param("à midi", expected=datetime(2026, 10, 7, 12, 0)),
++            param("demain à midi", expected=datetime(2026, 10, 8, 12, 0)),
++            param("hier midi", expected=datetime(2026, 10, 6, 12, 0)),
++            param("après-demain à midi", expected=datetime(2026, 10, 9, 12, 0)),
++            param("avant-hier midi", expected=datetime(2026, 10, 5, 12, 0)),
++            param("12 octobre 2026 à midi", expected=datetime(2026, 10, 12, 12, 0)),
++            param("le 12 midi", expected=datetime(2026, 10, 12, 12, 0)),
++            param("2026-10-12 midi", expected=datetime(2026, 10, 12, 12, 0)),
++            param("MARDI À MIDI", expected=datetime(2026, 10, 6, 12, 0)),
++            param(
++                "mardi à midi",
++                settings={"PREFER_DATES_FROM": "future"},
++                expected=datetime(2026, 10, 13, 12, 0),
++            ),
++            param(
++                "mardi à midi",
++                settings={"NORMALIZE": False},
++                expected=datetime(2026, 10, 6, 12, 0),
++            ),
++        ]
++    )
++    def test_french_midi_is_noon(
++        self,
++        date_string: str,
++        expected: datetime,
++        settings: dict[str, Any] | None = None,
++    ) -> None:
++        self.given_parser(
++            languages=["fr"],
++            settings={
++                "RELATIVE_BASE": datetime(2026, 10, 7, 9, 30),
++                **(settings or {}),
++            },
++        )
++        self.when_date_is_parsed(date_string)
++        self.then_date_obj_exactly_is(expected)
++
++    @parameterized.expand(
++        [
++            param("mardi à midi", expected=datetime(2026, 10, 6, 12, 0)),
++            param("demain midi", expected=datetime(2026, 10, 8, 12, 0)),
++        ]
++    )
++    def test_french_midi_is_noon_when_french_is_detected(
++        self, date_string: str, expected: datetime
++    ) -> None:
++        self.given_parser(settings={"RELATIVE_BASE": datetime(2026, 10, 7, 9, 30)})
++        self.when_date_is_parsed(date_string)
++        self.then_date_obj_exactly_is(expected)
++
++    @parameterized.expand(
++        [
++            param("après-midi"),
++            param("après midi"),
++            param("l'après-midi"),
++            param("après le midi"),
++            param("avant midi"),
++            param("avant-midi"),
++            param("demain après-midi"),
++            param("lundi après-midi"),
++            param("mardi avant midi"),
++            param("Après-Midi"),
++            param("après_midi"),
++            param("demain après_midi"),
++            param("après_le_midi"),
++            param("après-midi", settings={"NORMALIZE": False}),
++        ]
++    )
++    def test_french_midi_after_apres_or_avant_is_not_noon(
++        self, date_string: str, settings: dict[str, Any] | None = None
++    ) -> None:
++        # The afternoon and before noon are not 12:00, and they are not
++        # understood either.
++        self.given_parser(
++            languages=["fr"],
++            settings={
++                "RELATIVE_BASE": datetime(2026, 10, 7, 9, 30),
++                **(settings or {}),
++            },
++        )
++        self.when_date_is_parsed(date_string)
++        self.then_date_obj_exactly_is(None)
++
++    @parameterized.expand(
++        [
++            param("lundi", expected=datetime(2026, 10, 5)),
++            param("mardi", expected=datetime(2026, 10, 6)),
++            param("mardi à 12:00", expected=datetime(2026, 10, 6, 12, 0)),
++            param("mardi 14:30", expected=datetime(2026, 10, 6, 14, 30)),
++            param("demain", expected=datetime(2026, 10, 8, 9, 30)),
++            param("après-demain", expected=datetime(2026, 10, 9, 9, 30)),
++            param("il y a 3 jours", expected=datetime(2026, 10, 4, 9, 30)),
++            param(
++                "18 octobre 2012 à 19 h 21 min", expected=datetime(2012, 10, 18, 19, 21)
++            ),
++        ]
++    )
++    def test_french_dates_that_were_parsed_before_midi_are_unchanged(
++        self, date_string: str, expected: datetime
++    ) -> None:
++        self.given_parser(
++            languages=["fr"], settings={"RELATIVE_BASE": datetime(2026, 10, 7, 9, 30)}
++        )
++        self.when_date_is_parsed(date_string)
++        self.then_date_obj_exactly_is(expected)
++
++    @parameterized.expand(
++        [
++            param("lundi prochain", expected=datetime(2026, 10, 12)),
++            param("mardi prochain", expected=datetime(2026, 10, 13)),
++            param("lundi prochain à midi", expected=datetime(2026, 10, 12, 12, 0)),
++        ]
++    )
++    @pytest.mark.xfail(
++        raises=AssertionError,
++        strict=True,
++        reason="'<weekday> prochain' needs 'next <weekday>' (#573) and French entries",
++    )
++    def test_french_next_weekday(self, date_string: str, expected: datetime) -> None:
++        self.given_parser(
++            languages=["fr"], settings={"RELATIVE_BASE": datetime(2026, 10, 7, 9, 30)}
++        )
++        self.when_date_is_parsed(date_string)
++        self.then_date_obj_exactly_is(expected)
++
+     def given_parser(self, *args: Any, **kwds: Any) -> None:
+         def collecting_get_date_data(
+             parse: Callable[..., tuple[datetime, str | None, tuple[str, ...]]],
+diff --git a/tests/test_languages.py b/tests/test_languages.py
+index 2caed4da1..bcbf52f97 100644
+--- a/tests/test_languages.py
++++ b/tests/test_languages.py
+@@ -1136,6 +1136,22 @@ def test_translation(
+         self.when_datetime_string_translated()
+         self.then_string_translated_to(expected_translation)
+ 
++    @parameterized.expand(
++        [
++            param("midi", "12:00"),
++            param("Mardi à midi", "tuesday 12:00"),
++            param("12 octobre 2026 à midi", "12 october 2026 12:00"),
++        ]
++    )
++    def test_french_midi_translation(
++        self, datetime_string: str, expected_translation: str
++    ) -> None:
++        self.given_settings()
++        self.given_bundled_language("fr")
++        self.given_string(datetime_string)
++        self.when_datetime_string_translated()
++        self.then_string_translated_to(expected_translation)
++
+     @parameterized.expand(
+         [
+             # English
+diff --git a/tests/test_search.py b/tests/test_search.py
+index a2fd8ad5a..25f3ee902 100644
+--- a/tests/test_search.py
++++ b/tests/test_search.py
+@@ -1965,6 +1965,69 @@ def test_search_dates_keeps_strict_date_order_after_the_first_date(
+             result, [("25/12/2020", datetime.datetime(2020, 12, 25, 0, 0))]
+         )
+ 
++    @parameterized.expand(
++        [
++            param(
++                "On se voit demain à midi.",
++                [("demain à midi", datetime.datetime(2000, 1, 2, 12, 0))],
++            ),
++            param(
++                "Rendez-vous mardi à midi, ou lundi à 14:30.",
++                [
++                    ("mardi à midi", datetime.datetime(1999, 12, 28, 12, 0)),
++                    ("lundi à 14:30", datetime.datetime(1999, 12, 27, 14, 30)),
++                ],
++            ),
++            # The afternoon and before noon are not noon, whatever the hyphen
++            param(
++                "Réunion demain après-midi",
++                [("demain", datetime.datetime(2000, 1, 2, 0, 0))],
++            ),
++            param(
++                "Réunion demain après\u2013midi",
++                [("demain", datetime.datetime(2000, 1, 2, 0, 0))],
++            ),
++            param(
++                "Réunion demain après\u2011midi",
++                [("demain", datetime.datetime(2000, 1, 2, 0, 0))],
++            ),
++            param(
++                "Réunion demain après_midi",
++                [("demain", datetime.datetime(2000, 1, 2, 0, 0))],
++            ),
++            param("Réunion avant midi", None),
++            param("Réunion avant midi ou cet après-midi.", None),
++            # The text is accent-stripped before it is simplified, whatever
++            # NORMALIZE says
++            param(
++                "Réunion demain après-midi",
++                [("demain", datetime.datetime(2000, 1, 2, 0, 0))],
++                settings={"NORMALIZE": False},
++            ),
++            param("Livraison après midi", None, settings={"NORMALIZE": False}),
++            param(
++                "Réunion demain après le midi.",
++                [("demain", datetime.datetime(2000, 1, 2, 0, 0))],
++                settings={"NORMALIZE": False},
++            ),
++        ]
++    )
++    def test_search_dates_with_french_midi(
++        self,
++        text: str,
++        expected: list[tuple[str, datetime.datetime]] | None,
++        settings: dict[str, Any] | None = None,
++    ) -> None:
++        result = search_dates(
++            text,
++            languages=["fr"],
++            settings={
++                "RELATIVE_BASE": datetime.datetime(2000, 1, 1),
++                **(settings or {}),
++            },
++        )
++        self.assertEqual(result, expected)
++
+ 
+ class TestNgramSearch(BaseTestCase):
+     def setUp(self) -> None:

@@ -1,0 +1,180 @@
+diff --git a/tests/fixtures/optimizer/optimizer.sql b/tests/fixtures/optimizer/optimizer.sql
+index fa5bf26222..f0cf554e27 100644
+--- a/tests/fixtures/optimizer/optimizer.sql
++++ b/tests/fixtures/optimizer/optimizer.sql
+@@ -1364,15 +1364,6 @@ LEFT JOIN CONTACTS AS C
+     WHERE
+       TYPE = 'education'
+   );
+-WITH "_u_0" AS (
+-  SELECT
+-    "D"."DOMAIN" AS "DOMAIN"
+-  FROM "DOMAINS" AS "D"
+-  WHERE
+-    "D"."TYPE" = 'education'
+-  GROUP BY
+-    "D"."DOMAIN"
+-)
+ SELECT
+   "A"."ACCOUNT_ID" AS "ACCOUNT_ID",
+   "A"."NAME" AS "NAME",
+@@ -1380,10 +1371,13 @@ SELECT
+ FROM "ACCOUNTS" AS "A"
+ LEFT JOIN "CONTACTS" AS "C"
+   ON "A"."ACCOUNT_ID" = "C"."ACCOUNT_ID"
+-LEFT JOIN "_u_0" AS "_u_0"
+-  ON "C"."EMAIL_DOMAIN" = "_u_0"."DOMAIN"
+-WHERE
+-  NOT "_u_0"."DOMAIN" IS NULL;
++  AND "C"."EMAIL_DOMAIN" IN (
++    SELECT
++      "D"."DOMAIN" AS "DOMAIN"
++    FROM "DOMAINS" AS "D"
++    WHERE
++      "D"."TYPE" = 'education'
++  );
+ 
+ # title: decorrelate subquery and transpile ArrayAny correctly when generating spark
+ # execute: false
+diff --git a/tests/fixtures/optimizer/unnest_subqueries.sql b/tests/fixtures/optimizer/unnest_subqueries.sql
+index a554223150..9669b6e70b 100644
+--- a/tests/fixtures/optimizer/unnest_subqueries.sql
++++ b/tests/fixtures/optimizer/unnest_subqueries.sql
+@@ -295,3 +295,82 @@ SELECT x.a FROM x LEFT JOIN (SELECT y.a AS _u_1 FROM y WHERE TRUE GROUP BY y.a)
+ # title: exists with group by all and a non-aggregate projection drops it
+ SELECT x.a FROM x WHERE EXISTS (SELECT y.c, COUNT(*) FROM y WHERE y.a = x.a GROUP BY ALL);
+ SELECT x.a FROM x LEFT JOIN (SELECT y.a AS _u_1 FROM y WHERE TRUE GROUP BY y.a) AS _u_0 ON _u_0._u_1 = x.a WHERE NOT _u_0._u_1 IS NULL;
++
++# title: preserve IN in LEFT JOIN ON
++# execute: true
++SELECT x.a FROM x LEFT JOIN y ON x.a = y.b AND y.b IN (SELECT z.b AS b FROM y AS z WHERE z.b = 2);
++SELECT x.a FROM x LEFT JOIN y ON x.a = y.b AND y.b IN (SELECT z.b AS b FROM y AS z WHERE z.b = 2);
++
++# title: preserve IN in RIGHT JOIN ON
++# execute: true
++# execute_min_python: 3.11
++SELECT x.a FROM x RIGHT JOIN y ON x.a = y.b AND y.b IN (SELECT z.b AS b FROM y AS z WHERE z.b = 2);
++SELECT x.a FROM x RIGHT JOIN y ON x.a = y.b AND y.b IN (SELECT z.b AS b FROM y AS z WHERE z.b = 2);
++
++# title: preserve IN in FULL JOIN ON
++# execute: true
++# execute_min_python: 3.11
++SELECT x.a FROM x FULL JOIN y ON x.a = y.b AND y.b IN (SELECT z.b AS b FROM y AS z WHERE z.b = 2);
++SELECT x.a FROM x FULL JOIN y ON x.a = y.b AND y.b IN (SELECT z.b AS b FROM y AS z WHERE z.b = 2);
++
++# title: preserve IN in SEMI JOIN ON
++# execute: true
++# execute_min_python: 3.10
++SELECT x.a FROM x SEMI JOIN y ON x.a = y.b AND y.b IN (SELECT z.b AS b FROM y AS z WHERE z.b = 2);
++SELECT x.a FROM x SEMI JOIN y ON x.a = y.b AND y.b IN (SELECT z.b AS b FROM y AS z WHERE z.b = 2);
++
++# title: preserve IN in ANTI JOIN ON
++# execute: true
++# execute_min_python: 3.10
++SELECT x.a FROM x ANTI JOIN y ON x.a = y.b AND y.b IN (SELECT z.b AS b FROM y AS z WHERE z.b = 2);
++SELECT x.a FROM x ANTI JOIN y ON x.a = y.b AND y.b IN (SELECT z.b AS b FROM y AS z WHERE z.b = 2);
++
++# title: preserve IN under OR in JOIN ON
++# execute: true
++SELECT x.a FROM x JOIN y ON x.a = y.b OR y.b IN (SELECT z.b AS b FROM y AS z WHERE z.b > 100);
++SELECT x.a FROM x JOIN y ON x.a = y.b OR y.b IN (SELECT z.b AS b FROM y AS z WHERE z.b > 100);
++
++# title: preserve ANY under NOT in JOIN ON
++# execute: true
++SELECT x.a FROM x JOIN y ON NOT (y.b = ANY (SELECT z.b AS b FROM y AS z WHERE z.b > 100));
++SELECT x.a FROM x JOIN y ON NOT (y.b = ANY (SELECT z.b AS b FROM y AS z WHERE z.b > 100));
++
++# title: unnest parenthesized IN conjunct in INNER JOIN ON
++# execute: true
++SELECT x.a FROM x INNER JOIN y ON x.a = y.b AND (y.b IN (SELECT z.b AS b FROM y AS z WHERE z.b = 2));
++SELECT x.a FROM x INNER JOIN y ON x.a = y.b AND (TRUE) LEFT JOIN (SELECT z.b AS b FROM y AS z WHERE z.b = 2 GROUP BY z.b) AS _u_0 ON y.b = _u_0.b WHERE NOT _u_0.b IS NULL;
++
++# title: unnest ANY conjunct in JOIN ON
++# execute: true
++SELECT x.a FROM x JOIN y ON x.a = y.b AND y.b = ANY (SELECT z.b AS b FROM y AS z WHERE z.b = 2);
++SELECT x.a FROM x JOIN y ON x.a = y.b AND TRUE LEFT JOIN (SELECT z.b AS b FROM y AS z WHERE z.b = 2 GROUP BY z.b) AS _u_0 ON y.b = _u_0.b WHERE NOT _u_0.b IS NULL;
++
++# title: preserve uncorrelated scalar subquery in LEFT JOIN ON
++# execute: true
++SELECT x.a FROM x LEFT JOIN y ON y.b = (SELECT MAX(z.b) AS b FROM y AS z);
++SELECT x.a FROM x LEFT JOIN y ON y.b = (SELECT MAX(z.b) AS b FROM y AS z);
++
++# title: preserve correlated scalar subquery in LEFT JOIN ON
++# execute: true
++SELECT x.a FROM x LEFT JOIN y ON y.b = (SELECT MAX(z.b) AS b FROM y AS z WHERE z.b = x.a);
++SELECT x.a FROM x LEFT JOIN y ON y.b = (SELECT MAX(z.b) AS b FROM y AS z WHERE z.b = x.a);
++
++# title: preserve correlation to the right source in JOIN ON
++# execute: true
++SELECT x.a FROM x JOIN y ON x.a = (SELECT MAX(z.b) AS b FROM y AS z WHERE z.b = y.b);
++SELECT x.a FROM x JOIN y ON x.a = (SELECT MAX(z.b) AS b FROM y AS z WHERE z.b = y.b);
++
++# title: decorrelate left source before its use in JOIN ON
++# execute: true
++SELECT x.a FROM x JOIN y ON y.b = (SELECT MAX(z.b) AS b FROM y AS z WHERE z.b = x.a) ORDER BY x.a;
++SELECT x.a FROM x LEFT JOIN (SELECT MAX(z.b) AS b, z.b AS _u_1 FROM y AS z WHERE TRUE GROUP BY z.b) AS _u_0 ON _u_0._u_1 = x.a JOIN y ON y.b = _u_0.b ORDER BY x.a;
++
++# title: preserve IN in JOIN ON before a RIGHT JOIN
++# execute: true
++SELECT x.a, w.d FROM x JOIN y ON x.a = y.b AND y.b IN (SELECT z.b AS b FROM y AS z WHERE z.b = 2) RIGHT JOIN w ON FALSE;
++SELECT x.a, w.d FROM x JOIN y ON x.a = y.b AND y.b IN (SELECT z.b AS b FROM y AS z WHERE z.b = 2) RIGHT JOIN w ON FALSE;
++
++# title: preserve IN in JOIN ON before a FULL JOIN
++# execute: true
++SELECT x.a, w.d FROM x JOIN y ON x.a = y.b AND y.b IN (SELECT z.b AS b FROM y AS z WHERE z.b = 2) FULL JOIN w ON FALSE;
++SELECT x.a, w.d FROM x JOIN y ON x.a = y.b AND y.b IN (SELECT z.b AS b FROM y AS z WHERE z.b = 2) FULL JOIN w ON FALSE;
+diff --git a/tests/test_optimizer.py b/tests/test_optimizer.py
+index 33469a8eb4..16d6f06d3e 100644
+--- a/tests/test_optimizer.py
++++ b/tests/test_optimizer.py
+@@ -1,4 +1,5 @@
+ import json
++import sys
+ import unittest
+ from concurrent.futures import ProcessPoolExecutor, as_completed, wait
+ from functools import partial
+@@ -236,13 +237,19 @@ def check_file(
+                     canonicalize_table_aliases
+                 )
+ 
++            fixture_execute = False if execute is False else meta.get("execute", execute)
++            if min_python := meta.get("execute_min_python"):
++                fixture_execute = string_to_bool(fixture_execute) and sys.version_info >= tuple(
++                    map(int, min_python.split("."))
++                )
++
+             future = self.pool.submit(parse_and_optimize, func, sql, dialect, **func_kwargs)
+             results[future] = (
+                 sql,
+                 title,
+                 expected,
+                 dialect,
+-                False if execute is False else meta.get("execute", execute),
++                fixture_execute,
+             )
+ 
+         wait(results)
+@@ -1774,6 +1781,23 @@ def test_simplify_nested(self):
+     def test_unnest_subqueries(self):
+         self.check_file("unnest_subqueries", optimizer.unnest_subqueries.unnest_subqueries)
+ 
++    def test_optimize_subqueries_in_join_on(self):
++        for sql in (
++            "SELECT x.a, y.b FROM x LEFT JOIN y ON x.a = y.b "
++            "AND y.b IN (SELECT z.b FROM y AS z WHERE z.b = 2)",
++            "SELECT x.a, y.b FROM x JOIN y ON x.a = y.b "
++            "OR y.b IN (SELECT z.b FROM y AS z WHERE z.b > 100)",
++            "SELECT x.a, y.b FROM x LEFT JOIN y "
++            "ON y.b = (SELECT MAX(z.b) FROM y AS z WHERE z.b = x.a)",
++            "SELECT x.a, y.b FROM x LEFT JOIN y ON y.b = (SELECT MAX(z.b) FROM y AS z)",
++        ):
++            with self.subTest(sql=sql):
++                optimized = optimizer.optimize(sql, schema=self.schema, dialect="duckdb")
++                self.assertCountEqual(
++                    self.conn.execute(sql).fetchall(),
++                    self.conn.execute(optimized.sql("duckdb")).fetchall(),
++                )
++
+     def test_pushdown_predicates(self):
+         self.check_file("pushdown_predicates", optimizer.pushdown_predicates.pushdown_predicates)
+ 

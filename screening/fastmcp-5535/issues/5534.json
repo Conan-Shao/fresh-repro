@@ -1,0 +1,41 @@
+{
+ "number": 5534,
+ "title": "`EventStore(max_events_per_stream=0)` retains every event ID",
+ "body": "### What happened?\n\n````markdown\n`EventStore` documents `max_events_per_stream` as the maximum number of events retained per stream, but accepts zero without validation. When trimming the stream index, Python evaluates `event_ids[-0:]` as `event_ids[0:]`, which keeps the full list instead of removing all entries.\n\nWith `EventStore(max_events_per_stream=0, ttl=None)`, a local reproduction stored 20 events and retained all 20 event IDs. A control configured with a limit of five retained five. The default cap of 100 is unaffected.\n\nCould the constructor reject non-positive values, or define and implement explicit zero-cap behavior? The current behavior silently permits unbounded per-stream index growth for a configuration that appears to set the maximum to zero.\n\n### Example Code\n\n```Python\n\n```\n\n### Version Information\n\n```Text\n- FastMCP main: `5baeacfe20eca735cb949564b4915f93a622b916`\n- Python: 3.12.15\n- OS: macOS 15.0.1 arm64\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5534",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8624959423,
+   "node_id": "LA_kwDONWxnec8AAAACAhZvvw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/http",
+   "name": "http",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to HTTP transport, networking, or web server functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

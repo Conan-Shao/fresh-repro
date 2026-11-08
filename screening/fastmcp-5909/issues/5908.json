@@ -1,0 +1,30 @@
+{
+ "number": 5908,
+ "title": "`fastmcp call` drops bracketed text from elicitation prompts and crashes on `[/]`",
+ "body": "When a tool asks the user for input, `fastmcp call` prints the server's message and each field name with Rich markup enabled, so anything in square brackets is parsed as a style tag instead of being shown. A message like \"Deploy to production? [y/N]\" loses its \"[y/N]\" hint and \"Branch to deploy [main]\" loses its \"[main]\", so the person at the terminal sees a different question than the server asked. A message or field name that contains `[/]` makes Rich raise `MarkupError`, which aborts the call.\n\nThis affects anyone running `fastmcp call` against a server whose elicitation text or field names contain brackets. A minimal server that asks through the modern input-required flow:\n\n```python\n# server.py\nfrom fastmcp import Context, FastMCP\nfrom mcp.types import ElicitRequest, ElicitRequestFormParams, InputRequiredResult\n\nmcp = FastMCP(\"demo\")\n\n\n@mcp.tool\nasync def deploy(ctx: Context) -> str | InputRequiredResult:\n    if ctx.input_responses is None:\n        params = ElicitRequestFormParams(\n            message=\"Deploy to production? [y/N]\",\n            requested_schema={\n                \"type\": \"object\",\n                \"properties\": {\"answer\": {\"type\": \"string\"}},\n                \"required\": [\"answer\"],\n            },\n        )\n        return InputRequiredResult(\n            result_type=\"input_required\",\n            input_requests={\n                \"ok\": ElicitRequest(method=\"elicitation/create\", params=params)\n            },\n        )\n    return f\"answered: {ctx.input_responses['ok'].content['answer']}\"\n```\n\n```\nfastmcp call server.py deploy\n```\n\nActual output:\n\n```\nServer asks: Deploy to production? \n  answer (string) *:\n```\n\nExpected: the prompt reads `Server asks: Deploy to production? [y/N]`, with the message, field names and types shown exactly as the server sent them. Changing the message to `Tag format is v[/]MAJOR` currently ends in `rich.errors.MarkupError: closing tag '[/]' ... has nothing to close` instead of showing the prompt.\n\nThe other server-provided strings in `fastmcp/cli/client.py` (tool results, descriptions, prompt messages) already go through `_sanitize_untrusted_text`; the elicitation handler is the one place that does not.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5908",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

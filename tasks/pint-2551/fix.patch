@@ -1,0 +1,13 @@
+diff --git a/pint/facets/numpy/quantity.py b/pint/facets/numpy/quantity.py
+index 48f47901e..379340adf 100644
+--- a/pint/facets/numpy/quantity.py
++++ b/pint/facets/numpy/quantity.py
+@@ -315,7 +315,7 @@ def dim_error():
+             )
+ 
+         try:
+-            if isinstance(value, self.__class__):
++            if isinstance(value, PlainQuantity):
+                 # m_as handles offset units (e.g. degC into kelvin).
+                 try:
+                     factor = value.m_as(self._units)

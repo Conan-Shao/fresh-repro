@@ -1,0 +1,30 @@
+{
+ "number": 6199,
+ "title": "Empty include_tags is ignored in multi-server MCPConfig",
+ "body": "### What happened?\n\nAn explicit `include_tags: []` returns no tools when an MCPConfig contains one server. Add a second server and the first server's tools all appear, even though its configuration has not changed. The multi-server proxy treats an empty inclusion set as if the option were omitted.\n\nThe expected multi-server result below is only `allowed_public_tool`. This uses the tools' original tags and no tool transforms; it is separate from the single-server transform-order report in #6196.\n\n### Example Code\n\nSave as `repro.py` and run `python repro.py`:\n\n```python\nimport asyncio\nimport sys\n\nfrom fastmcp import Client, FastMCP\n\nserver = FastMCP(\"tag-filter-repro\")\n\n\n@server.tool(tags={\"public\"})\ndef public_tool() -> str:\n    return \"public\"\n\n\n@server.tool(tags={\"private\"})\ndef private_tool() -> str:\n    return \"private\"\n\n\nasync def listed(servers: dict) -> list[str]:\n    client = Client({\"mcpServers\": servers})\n    try:\n        async with client:\n            return sorted(tool.name for tool in await client.list_tools())\n    finally:\n        await client.close()\n\n\nasync def main() -> None:\n    entry = {\"command\": sys.executable, \"args\": [__file__, \"serve\"]}\n    filtered = entry | {\"include_tags\": []}\n    print(\"single:\", await listed({\"filtered\": filtered}))\n    print(\"multi:\", await listed({\n        \"filtered\": filtered,\n        \"allowed\": entry | {\"include_tags\": [\"public\"]},\n    }))\n\n\nif __name__ == \"__main__\":\n    if sys.argv[1:] == [\"serve\"]:\n        server.run(show_banner=False)\n    else:\n        asyncio.run(main())\n```\n\nActual on unchanged main:\n\n```text\nsingle: []\nmulti: ['allowed_public_tool', 'filtered_private_tool', 'filtered_public_tool']\n```\n\n### Version Information\n\nReproduced on main `1b243c1cc90e2a15a6960108e0418bb6ffd14b5c`, FastMCP `4.2.0a2.dev28+1b243c1cc`, MCP `2.3.0`, Python `3.12.13`, Windows. HTTP, SSE and stdio config parsing also reproduce through in-memory connection boundaries.\n\nFound and reproduced with OpenAI Codex assistance.",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6199",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

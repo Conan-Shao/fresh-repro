@@ -1,0 +1,275 @@
+diff --git a/docs/user/nonmult.rst b/docs/user/nonmult.rst
+index 9dbb4642e..c531ca0f2 100644
+--- a/docs/user/nonmult.rst
++++ b/docs/user/nonmult.rst
+@@ -114,6 +114,8 @@ to be explicitly created:
+ .. doctest::
+ 
+     >>> ureg = UnitRegistry()
++    >>> Q_ = ureg.Quantity
++
+     >>> home = 25.4 * ureg.degC
+     Traceback (most recent call last):
+         ...
+diff --git a/pint/_typing.py b/pint/_typing.py
+index ebeb1c491..3a9404a18 100644
+--- a/pint/_typing.py
++++ b/pint/_typing.py
+@@ -33,7 +33,6 @@
+ 
+ type Magnitude = Scalar | Array
+ 
+-# TODO: Should `UnitLike` include `UnitDefinition` as well?
+ type UnitLike = str | dict[str, Scalar] | UnitsContainer | Unit
+ 
+ type QuantityOrUnitLike = Quantity[Any] | UnitLike
+diff --git a/pint/facets/plain/registry.py b/pint/facets/plain/registry.py
+index 1b247be52..1c43896b1 100644
+--- a/pint/facets/plain/registry.py
++++ b/pint/facets/plain/registry.py
+@@ -361,12 +361,7 @@ def _after_init(self) -> None:
+     def _register_adder[T](
+         self,
+         definition_class: type[T],
+-        adder_func: Callable[
+-            [
+-                T,
+-            ],
+-            None,
+-        ],
++        adder_func: Callable[[T], None],
+     ) -> None:
+         """Register a block definition."""
+         self._adders[definition_class] = adder_func
+@@ -380,34 +375,43 @@ def _register_definition_adders(self) -> None:
+         self._register_adder(DimensionDefinition, self._add_dimension)
+         self._register_adder(DerivedDimensionDefinition, self._add_derived_dimension)
+ 
+-    def __deepcopy__(self, memo) -> type[Self]:
++    def __deepcopy__(self, memo: dict[int, Any] | None = None) -> Self:
+         new = object.__new__(type(self))
+         new.__dict__ = copy.deepcopy(self.__dict__, memo)
+         new._init_dynamic_classes()
+         return new
+ 
+-    def __getattr__(self, item: str) -> UnitT:
++    def __getattr__(self, item: str, /) -> UnitT:
+         getattr_maybe_raise(self, item)
+ 
+         # self.Unit will call parse_units
+         return self.Unit(item)
+ 
+-    def __contains__(self, item: str | UnitT) -> bool:
+-        """Support checking prefixed units with the `in` operator"""
+-        if isinstance(item, self.Unit):
+-            item = str(item)
+-        try:
+-            self.__getattr__(item)
++    def __contains__(self, item: str | UnitT, /) -> bool:
++        """Support checking prefixed units with the `in` operator."""
++        if isinstance(item, str):
++            try:
++                self.parse_units_as_container(item)
++                return True
++            except UndefinedUnitError:
++                return False
++        elif isinstance(item, self.Unit):
++            if item._REGISTRY is not self:
++                # maybe we can also raise an error here
++                return False
++            # NOTE: this is guaranteed by an invariant of Unit. See `self._into_unit()` for details
+             return True
+-        except UndefinedUnitError:
+-            return False
++        else:
++            raise TypeError(
++                f"Unsupported operation: `UnitRegistry.__contains__(<instance of {type(item)}>)`."
++            )
+ 
+-    def __dir__(self) -> list[str]:
++    def __dir__(self, /) -> list[str]:
+         #: Calling dir(registry) gives all units, methods, and attributes.
+         #: Also used for autocompletion in IPython.
+         return list(self._units.keys()) + list(object.__dir__(self))
+ 
+-    def __iter__(self) -> Iterator[str]:
++    def __iter__(self, /) -> Iterator[str]:
+         """Allows for listing all units in registry with `list(ureg)`.
+ 
+         Returns
+@@ -417,7 +421,7 @@ def __iter__(self) -> Iterator[str]:
+         return iter(sorted(self._units.keys()))
+ 
+     @property
+-    def cache_folder(self) -> pathlib.Path | None:
++    def cache_folder(self, /) -> pathlib.Path | None:
+         if self._diskcache:
+             return self._diskcache.cache_folder
+         return None
+@@ -1359,7 +1363,7 @@ def _parse_units_as_container(
+             value = units[name]
+             if not cname:
+                 continue
+-            if as_delta and (many or (not many and value != 1)):
++            if as_delta and (many or value != 1):
+                 definition = self._units[cname]
+                 # Logarithmic units have no delta counterpart.
+                 if not (definition.is_multiplicative or definition.is_logarithmic):
+@@ -1531,19 +1535,36 @@ def _into_units(
+         """Convenience method that converts the argument into units.
+ 
+         Intended for use by the `Unit` and `Quantity` constructors.
++
++        This function's return value is guaranteed to only contain units that are registered in `self`.
+         """
+         if units is None:
+             return self.UnitsContainer()
+-        if isinstance(units, (UnitsContainer, UnitDefinition)):
+-            return units
+-        elif isinstance(units, str):
+-            return self.parse_units(units)._units
+         elif isinstance(units, PlainUnit):
++            if units._REGISTRY is not self:
++                raise ValueError(
++                    "Pint explicitly disallows mixing units from different registries, "
++                    "because they are not guaranteed to have the same meaning."
++                )
++            # NOTE: since it's a PlainUnit invariant, we know these units are valid for this registry,
++            #   so we can return them as-is without further validation.
+             return units._units
++        elif isinstance(units, UnitsContainer):
++            for u in units:
++                # this will raise `UndefinedUnitError` if the unit is not defined here
++                self.get_name(u)
++            return units
++        elif isinstance(units, str):
++            return self.parse_units_as_container(units)
+         elif isinstance(units, PlainQuantity):
++            if units._REGISTRY is not self:
++                raise ValueError(
++                    "Pint explicitly disallows mixing units from different registries, "
++                    "because they are not guaranteed to have the same meaning."
++                )
+             if units.magnitude != 1:
+                 logger.warning(
+-                    "Treating a non-unity quantity as units: the magnitude has been ignored!"
++                    "Treating a non-unity quantity as pure units: the magnitude has been ignored!"
+                     # specialized warning message for maintaining backwards compatibility
+                     if target_class_name is None
+                     else f"Creating new {target_class_name} using a non unity PlainQuantity as units."
+diff --git a/pint/testsuite/test_issues.py b/pint/testsuite/test_issues.py
+index 32149adf1..3d2b2310d 100644
+--- a/pint/testsuite/test_issues.py
++++ b/pint/testsuite/test_issues.py
+@@ -1951,3 +1951,15 @@ def test_issue1887_ndarray_to_latex_template_and_spec():
+     expected = r"\begin{pmatrix}1.00 & 2.50\end{pmatrix}"
+     assert ndarray_to_latex(arr, ".2f") == expected
+     assert ndarray_to_latex(arr, "{:.2f}") == expected
++
++
++def test_issue2535(func_registry):
++    # A dimensionality is not a valid set of units: reject it at creation.
++    ureg = func_registry
++    d = (1 * ureg.m).dimensionality
++    with pytest.raises(UndefinedUnitError):
++        ureg.Unit(d)
++    with pytest.raises(UndefinedUnitError):
++        ureg.Quantity(2, d)
++    with pytest.raises(TypeError):
++        d in ureg
+diff --git a/pint/testsuite/test_non_int.py b/pint/testsuite/test_non_int.py
+index d5b30f16e..3676a9d41 100644
+--- a/pint/testsuite/test_non_int.py
++++ b/pint/testsuite/test_non_int.py
+@@ -57,7 +57,7 @@ def test_quantity_creation(self, caplog):
+             assert x.magnitude == value
+             assert x.units == self.ureg.UnitsContainer(meter=1)
+ 
+-        x = self.Q_(value, UnitsContainer(length=1))
++        x = self.Q_(value, UnitsContainer(meter=1))
+         y = self.Q_(x)
+         assert x.magnitude == y.magnitude
+         assert x.units == y.units
+diff --git a/pint/testsuite/test_quantity.py b/pint/testsuite/test_quantity.py
+index 7a2630d96..2301f0d37 100644
+--- a/pint/testsuite/test_quantity.py
++++ b/pint/testsuite/test_quantity.py
+@@ -57,7 +57,7 @@ def test_quantity_creation(self, caplog):
+             assert x.magnitude == 4.2
+             assert x.units == UnitsContainer(meter=1)
+ 
+-        x = self.Q_(4.2, UnitsContainer(length=1))
++        x = self.Q_(4.2, UnitsContainer(meter=1))
+         y = self.Q_(x)
+         assert x.magnitude == y.magnitude
+         assert x.units == y.units
+diff --git a/pint/util.py b/pint/util.py
+index d447dc296..9e9a8e6a2 100644
+--- a/pint/util.py
++++ b/pint/util.py
+@@ -27,6 +27,7 @@
+     TYPE_CHECKING,
+     Any,
+     ClassVar,
++    Literal,
+     Self,
+     TypeAlias,
+ )
+@@ -584,7 +585,7 @@ def __setstate__(self, state: tuple[udict, Scalar, type]):
+         self._d, self._one, self._non_int_type = state
+         self._hash = None
+ 
+-    def __eq__(self, other: Any) -> bool:
++    def __eq__(self, other: UnitsContainer | dict | str, /) -> bool:
+         if isinstance(other, UnitsContainer):
+             # UnitsContainer.__hash__(self) is not the same as hash(self); see
+             # ParserHelper.__hash__ and __eq__.
+@@ -605,10 +606,10 @@ def __eq__(self, other: Any) -> bool:
+ 
+         return dict.__eq__(self._d, other)
+ 
+-    def __str__(self) -> str:
++    def __str__(self, /) -> str:
+         return self.__format__("")
+ 
+-    def __repr__(self) -> str:
++    def __repr__(self, /) -> str:
+         return f"UnitsContainer({repr(self._d)})"
+ 
+     def __format__(self, spec: str) -> str:
+@@ -623,7 +624,7 @@ def format_babel(self, spec: str, registry=None, **kwspec) -> str:
+ 
+         return format_unit(self, spec, registry=registry, **kwspec)
+ 
+-    def __copy__(self):
++    def __copy__(self, /) -> Self:
+         # Skip expensive health checks performed by __init__
+         out = object.__new__(self.__class__)
+         out._d = self._d.copy()
+@@ -632,7 +633,7 @@ def __copy__(self):
+         out._one = self._one
+         return out
+ 
+-    def __mul__(self, other: Any):
++    def __mul__(self, other: Self, /) -> Self:
+         if not isinstance(other, self.__class__):
+             err = "Cannot multiply UnitsContainer by {}"
+             raise TypeError(err.format(type(other)))
+@@ -659,7 +660,7 @@ def __pow__(self, other: Any):
+         new._hash = None
+         return new
+ 
+-    def __truediv__(self, other: Any):
++    def __truediv__(self, other: Self, /) -> Self:
+         if not isinstance(other, self.__class__):
+             err = "Cannot divide UnitsContainer by {}"
+             raise TypeError(err.format(type(other)))
+@@ -673,7 +674,7 @@ def __truediv__(self, other: Any):
+         new._hash = None
+         return new
+ 
+-    def __rtruediv__(self, other: Any):
++    def __rtruediv__(self, other: Self | Literal[1], /) -> Self:
+         if not isinstance(other, self.__class__) and other != 1:
+             err = "Cannot divide {} by UnitsContainer"
+             raise TypeError(err.format(type(other)))

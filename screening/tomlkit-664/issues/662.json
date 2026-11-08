@@ -1,0 +1,7 @@
+{
+ "number": 662,
+ "title": "Deleting the last key under a dotted key in an inline table produces invalid TOML",
+ "body": "`d = tomlkit.parse('t = {a=\"\", b.c=1, d=1}\\n'); del d[\"t\"][\"b\"][\"c\"]; tomlkit.dumps(d)` returns `'t = {a=\"\", , d=1}\\n'`.\r\n`tomllib.loads` rejects that output (\"Invalid initial character for a key part\"). Expected valid TOML that still holds `b` as an empty table, e.g. `t = {a=\"\", b = {}, d=1}`.\r\nIf `b.c` is the last key you get a trailing comma (`{a = 1, }`), if it is the first a leading one (`{, a = 1}`), and if it is the only key the output is `{}` and `b` is gone.\r\n",
+ "html_url": "https://github.com/python-poetry/tomlkit/issues/662",
+ "labels": []
+}

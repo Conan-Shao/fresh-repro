@@ -1,0 +1,122 @@
+diff --git a/CHANGES.md b/CHANGES.md
+index 5f4b1cc7f67..81021605f97 100644
+--- a/CHANGES.md
++++ b/CHANGES.md
+@@ -56,6 +56,8 @@
+ 
+ - Write the content of a file passed through stdin that is excluded with
+   `--force-exclude` back unchanged, retaining line endings and non-UTF-8 files (#5530)
++- Fix `--check` passing when formatting multiple files is interrupted with Ctrl+C or
++  SIGTERM. The run is now reported as aborted and exits with code 1 (#5542)
+ 
+ ### _Blackd_
+ 
+diff --git a/src/black/concurrency.py b/src/black/concurrency.py
+index 88bfda82249..bba36d180aa 100644
+--- a/src/black/concurrency.py
++++ b/src/black/concurrency.py
+@@ -50,7 +50,7 @@ def maybe_use_uvloop() -> asyncio.AbstractEventLoop:
+ 
+ def cancel(tasks: Iterable[asyncio.Future[Any]]) -> None:
+     """asyncio signal handler that cancels all `tasks` and reports to stderr."""
+-    err("Aborted!")
++    err("Aborting...")
+     for task in tasks:
+         task.cancel()
+ 
+@@ -245,10 +245,12 @@ async def schedule_formatting(
+                 if write_back is WriteBack.YES or can_cache_unmodified:
+                     sources_to_cache.append(src)
+                 report.done(src, changed)
+-        if cancelled:
+-            await asyncio.gather(*cancelled, return_exceptions=True)
+         if sources_to_cache and not no_cache and cache is not None:
+             cache.write(sources_to_cache)
++        if cancelled:
++            await asyncio.gather(*cancelled, return_exceptions=True)
++            # Some files were never formatted, so don't report the run as a success.
++            raise KeyboardInterrupt
+     finally:
+         if manager is not None:
+             manager.shutdown()
+diff --git a/tests/test_black.py b/tests/test_black.py
+index 9b4534a2311..6319a91312a 100644
+--- a/tests/test_black.py
++++ b/tests/test_black.py
+@@ -10,12 +10,13 @@
+ import os
+ import pickle
+ import re
++import signal
+ import subprocess
+ import sys
+ import textwrap
+ import types
+ from collections.abc import Callable, Iterator, Sequence
+-from concurrent.futures import ThreadPoolExecutor
++from concurrent.futures import Executor, Future, ThreadPoolExecutor
+ from contextlib import contextmanager, redirect_stderr
+ from dataclasses import fields, replace
+ from importlib.metadata import version as imp_version
+@@ -3310,6 +3311,61 @@ def test_failed_formatting_does_not_get_cached(self) -> None:
+             assert cache.is_changed(failing)
+             assert not cache.is_changed(clean)
+ 
++    @pytest.mark.parametrize(
++        "executor, workers",
++        [("ProcessPoolExecutor", "2"), ("ThreadPoolExecutor", "1")],
++        ids=["process-pool", "thread-pool"],
++    )
++    @pytest.mark.parametrize(
++        "output", ["", "--check", "--diff"], ids=["format", "check", "diff"]
++    )
++    @event_loop()
++    def test_interrupted_run_is_not_reported_as_success(
++        self, output: str, executor: str, workers: str
++    ) -> None:
++        if sys.platform == "win32":
++            pytest.skip("Signal handlers aren't supported on Windows")
++
++        class InterruptingExecutor(Executor):
++            def __init__(self, max_workers: int) -> None:
++                self.submitted = 0
++
++            def submit(
++                self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any
++            ) -> Future[Any]:
++                future: Future[Any] = Future()
++                self.submitted += 1
++                if self.submitted == 1:
++                    future.set_result(fn(*args, **kwargs))
++                else:
++                    # Leave the file pending and interrupt Black like Ctrl+C would.
++                    asyncio.get_running_loop().call_soon(
++                        os.kill, os.getpid(), signal.SIGINT
++                    )
++                return future
++
++        mode = DEFAULT_MODE
++        with (
++            cache_dir() as workspace,
++            patch(f"black.concurrency.{executor}", new=InterruptingExecutor),
++        ):
++            clean = (workspace / "clean.py").resolve()
++            clean.write_text('print("hello")\n', encoding="utf-8")
++            pending = (workspace / "pending.py").resolve()
++            pending.write_text("print('hello')\n", encoding="utf-8")
++            args = ["--config", str(THIS_DIR / "empty.toml"), "--workers", workers]
++            if output:
++                args.append(output)
++            result = BlackRunner().invoke(black.main, [*args, str(workspace)])
++            assert result.exit_code == 1
++            assert "Aborting..." in result.stderr
++            assert "Aborted!" in result.stderr
++            assert "All done!" not in result.stderr
++            assert pending.read_text(encoding="utf-8") == "print('hello')\n"
++            cache = black.Cache.read(mode, workspace)
++            assert not cache.is_changed(clean)
++            assert cache.is_changed(pending)
++
+     def test_write_cache_write_fail(self) -> None:
+         mode = DEFAULT_MODE
+         with cache_dir() as workspace:

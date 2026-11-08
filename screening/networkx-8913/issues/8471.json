@@ -1,0 +1,19 @@
+{
+ "number": 8471,
+ "title": "Desired semantics: chordal graphs with self-loops",
+ "body": "What should the semantics for chordal graphs with self-loops be? Currently, an exception is raised:\n\n```python\n>>> G = nx.complete_graph(5)\n>>> G.add_edge(0, 0)\n>>> nx.is_chordal(G)\nTraceback (most recent call last)\n   ...\nNetworkXError: Self loop found in _is_complete_graph()\n```\n\nwhere the exception message originates from an internal function (and therefore is not particularly direct/clear).\n\nThe docstring for `is_chordal` (and several internal functions) state that self-loops are ignored, but that's clearly not the case. How should self-loops be handled in this context? A few options:\n - Raise when a self-loop is found (current behavior)\n - Ignore self-loops (what the documentation currently says should happen)\n - Treat graphs with self-loops as not chordal\n - Other ideas?",
+ "html_url": "https://github.com/networkx/networkx/issues/8471",
+ "labels": [
+  {
+   "id": 4272273912,
+   "node_id": "LA_kwDOAA2WCc7-pbn4",
+   "url": "https://api.github.com/repos/networkx/networkx/labels/Discussion",
+   "name": "Discussion",
+   "color": "EF5666",
+   "default": false,
+   "description": "Issues for discussion and decision making",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}
