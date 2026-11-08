@@ -1,5 +1,5 @@
 # 3.2 挖候选 PR：在 GitHub Actions 上跑 scripts/mine_prs.py，结果推到 data/mining 分支的 mining/ 下。
-# 手动触发：Actions → Mine PRs (3.2) → Run workflow，填时间窗起点（1.4 定的模型发布日期）。
+# 手动触发：Actions → Mine PRs (3.2) → Run workflow。时间窗起点默认 2026-10-17（1.4 定的）。
 # 只读公开仓库的 GitHub API，不调任何模型。
 #
 # token：仓库 secret MINING_TOKEN（只读公开仓库的 fine-grained token，每小时 5000 次请求）。
@@ -16,6 +16,7 @@ on:
         description: "时间窗起点 YYYY-MM-DD（1.4 定的模型发布日期）"
         required: true
         type: string
+        default: "2026-10-17"
       until:
         description: "时间窗终点 YYYY-MM-DD，留空是今天"
         required: false

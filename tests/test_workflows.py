@@ -40,6 +40,7 @@ def test_mining_is_manual_with_a_time_window():
     inputs = wf["on"]["workflow_dispatch"]["inputs"]
     assert set(wf["on"]) == {"workflow_dispatch"}
     assert inputs["since"]["required"] is True
+    assert inputs["since"]["default"] == "2026-10-17"  # 1.4 定的时间窗起点
     assert inputs["until"]["required"] is False and inputs["repos"]["required"] is False
     # 只要往结果分支推的权限
     assert wf["permissions"] == {"contents": "write"}
