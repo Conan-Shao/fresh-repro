@@ -59,6 +59,17 @@ def up(*, docker: str = "docker", image: str = BASE_IMAGE) -> None:
         raise RuntimeError(f"docker network connect {NETWORK} {RELAY}: {message}")
 
 
+def ready(*, docker: str = "docker") -> list[str]:
+    """agent 能不能起：网络在、转发容器在跑。返回问题（`fresh-repro run` 起 agent 前查）。"""
+    problems = []
+    if _docker(docker, "network", "inspect", NETWORK).returncode:
+        problems.append(f"the agent network {NETWORK} does not exist")
+    done = _docker(docker, "container", "inspect", "-f", "{{.State.Running}}", RELAY)
+    if done.returncode or done.stdout.strip() != "true":
+        problems.append(f"the relay container {RELAY} is not running")
+    return problems
+
+
 def down(*, docker: str = "docker") -> None:
     _docker(docker, "rm", "-f", RELAY)
     _docker(docker, "network", "rm", NETWORK)
@@ -90,4 +101,15 @@ def check(*, docker: str = "docker", image: str = BASE_IMAGE) -> list[str]:
     return problems
 
 
-__all__ = ["NETWORK", "RELAY", "RELAY_IP", "SUBNET", "agent_options", "check", "down", "up"]
+__all__ = [
+    "ALLOWED_HOST",
+    "NETWORK",
+    "RELAY",
+    "RELAY_IP",
+    "SUBNET",
+    "agent_options",
+    "check",
+    "down",
+    "ready",
+    "up",
+]

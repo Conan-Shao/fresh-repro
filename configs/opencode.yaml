@@ -1,0 +1,5 @@
+# OpenCode：opencode run --auto，配置 configs/opencode/opencode.jsonc。怎么跑见 configs/frozen.yaml
+# 和 docs/2.2-agents.md。调模型，只在云主机上跑。
+name: opencode
+agent: opencode
+sandbox: docker
