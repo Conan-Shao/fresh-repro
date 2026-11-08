@@ -35,4 +35,6 @@ how_upload_off: configs/dsh/common.patch.yml
 notes: ""                     # 超时、出错、看到的异常
 ```
 
+2.2 的适配器接上以后，`fresh-repro run` 会把每次运行的轨迹存进 `trajectories/<run_id>/<题目>/run-<n>/`（布局见 docs/2.2-agents.md），可以直接从那里挑，再补上 `meta.yaml`。
+
 提交前检查里面没有 API key（`grep -rn "sk-" fixtures/`），单个目录不超过 1 MB。步骤见 [docs/1.2-dsh.md](../docs/1.2-dsh.md)、[docs/1.3-opencode.md](../docs/1.3-opencode.md)。

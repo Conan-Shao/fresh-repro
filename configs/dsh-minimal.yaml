@@ -1,0 +1,6 @@
+# DSH minimal（Web 端的极简模式）：Python SDK 的 sdk-minimal profile，补丁 common、minimal。
+# 怎么跑见 configs/frozen.yaml 和 docs/2.2-agents.md。调模型，只在云主机上跑。
+name: dsh-minimal
+agent: dsh
+preset: minimal
+sandbox: docker

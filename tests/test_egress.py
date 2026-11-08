@@ -128,3 +128,31 @@ def test_cli(docker, capsys):
     assert "github.com" in capsys.readouterr().err
     assert main(["egress", "down", "--docker", script]) == 0
     assert Path(script).exists()
+
+
+# --- ready：fresh-repro run 起 agent 前查 ------------------------------------------------
+
+
+def test_ready_when_the_relay_runs_on_the_network(docker):
+    script, calls, answer = docker
+    answer({"container inspect": [0, f"true bridge {egress.NETWORK}\n"]})
+    assert egress.ready(docker=script) == []
+    assert ["network", "inspect", egress.NETWORK] in calls()
+
+
+def test_ready_reports_a_missing_network_and_a_stopped_relay(docker):
+    script, _, answer = docker
+    answer({"network inspect": [1, ""], "container inspect": [0, "false bridge\n"]})
+    problems = egress.ready(docker=script)
+    assert any("does not exist" in p for p in problems)
+    assert any("not running" in p for p in problems)
+    answer({"container inspect": [1, ""]})  # 转发容器不存在
+    assert egress.ready(docker=script) == [f"the relay container {egress.RELAY} is not running"]
+
+
+def test_ready_reports_a_relay_left_off_a_recreated_network(docker):
+    script, _, answer = docker
+    answer({"container inspect": [0, "true bridge\n"]})
+    assert egress.ready(docker=script) == [
+        f"the relay container {egress.RELAY} is not attached to {egress.NETWORK}"
+    ]

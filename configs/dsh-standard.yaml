@@ -1,0 +1,6 @@
+# DSH standard（Web 端的标准模式）：headless，补丁 common、headless、no-web。怎么跑见 configs/frozen.yaml
+# 和 docs/2.2-agents.md。调模型，只在云主机上跑。
+name: dsh-standard
+agent: dsh
+preset: standard
+sandbox: docker

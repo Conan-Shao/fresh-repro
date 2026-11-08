@@ -129,10 +129,9 @@ def test_run_unknown_task(make_toy_task, tmp_path, capsys):
 
 
 def test_run_bad_config(make_toy_task, tmp_path, capsys):
-    cfg, common = _run_setup(make_toy_task, tmp_path, name="opencode", agent="opencode",
-                             sandbox="docker")  # fmt: skip
+    cfg, common = _run_setup(make_toy_task, tmp_path, name="dsh-x", agent="dsh", sandbox="docker")
     assert main(["run", "--config", str(cfg), *common]) == 2
-    assert "fixtures" in capsys.readouterr().err
+    assert "preset" in capsys.readouterr().err
 
 
 def test_run_skips_tasks_without_a_snapshot(make_toy_task, tmp_path, capsys):
@@ -147,6 +146,68 @@ def test_run_skips_tasks_without_a_snapshot(make_toy_task, tmp_path, capsys):
     assert "skipping 1 tasks" in capsys.readouterr().err
     assert main(["run", "--config", str(cfg), "--run-id", "r4", *common, "calc-12"]) == 2
     assert "calc-12" in capsys.readouterr().err
+
+
+# --- run 的 docker 沙箱：起容器前的检查（真的起容器只在云主机上）--------------------------------
+
+DOCKER_STUB = """#!/usr/bin/env bash
+# image inspect：$IMAGES 里列的镜像算建好了；network / container inspect：$EGRESS=up 时算起好了
+case "$1 $2" in
+  "image inspect") [[ " $IMAGES " == *" $3 "* ]] ;;
+  "network inspect") [ "$EGRESS" = up ] ;;
+  "container inspect") [ "$EGRESS" = up ] && echo "true bridge fresh-repro-agents" ;;
+  *) exit 99 ;;
+esac
+"""
+
+
+def _stub_docker(tmp_path, monkeypatch, *, images="", egress="down"):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / "docker").write_text(DOCKER_STUB)
+    (bin_dir / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{__import__('os').environ['PATH']}")
+    monkeypatch.setenv("IMAGES", images)
+    monkeypatch.setenv("EGRESS", egress)
+
+
+def test_run_in_docker_needs_the_images(make_toy_task, tmp_path, monkeypatch, capsys):
+    cfg, common = _run_setup(make_toy_task, tmp_path)
+    _stub_docker(tmp_path, monkeypatch)
+    assert main(["run", "--config", str(cfg), "--sandbox", "docker", *common]) == 2
+    err = capsys.readouterr().err
+    assert "images not built: fresh-repro/toy-calc:v1" in err
+    assert "egress" not in err and "DEEPSEEK_API_KEY" not in err  # 对照组不联网
+
+
+def test_run_an_agent_needs_egress_and_the_key(make_toy_task, tmp_path, monkeypatch, capsys):
+    cfg, common = _run_setup(
+        make_toy_task, tmp_path, name="dsh-code", agent="dsh", preset="code", sandbox="docker"
+    )
+    _stub_docker(tmp_path, monkeypatch, images="fresh-repro/toy-calc:v1")
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    assert main(["run", "--config", str(cfg), *common]) == 2
+    err = capsys.readouterr().err
+    assert "images not built" not in err
+    assert "fresh-repro egress up" in err and "DEEPSEEK_API_KEY is not set" in err
+    _stub_docker(tmp_path, monkeypatch, images="fresh-repro/toy-calc:v1", egress="up")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key-not-real")
+    assert main(["run", "--config", str(cfg), "--preflight", *common]) == 0
+
+
+def test_preflight_runs_the_local_checks_too(make_toy_task, tmp_path, capsys):
+    cfg, common = _run_setup(make_toy_task, tmp_path)
+    assert main(["run", "--config", str(cfg), "--preflight", *common]) == 0
+    assert "oracle: 1 tasks, local sandbox ready" in capsys.readouterr().out
+    assert main(["run", "--config", str(cfg), "--preflight", *common, "nope"]) == 2
+
+
+def test_agents_cannot_be_switched_to_the_local_sandbox(make_toy_task, tmp_path, capsys):
+    cfg, common = _run_setup(
+        make_toy_task, tmp_path, name="opencode", agent="opencode", sandbox="docker"
+    )
+    assert main(["run", "--config", str(cfg), "--sandbox", "local", *common]) == 2
+    assert "runs only in docker" in capsys.readouterr().err
 
 
 # --- fresh-repro workspace ------------------------------------------------------------

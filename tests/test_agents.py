@@ -8,7 +8,7 @@ import pytest
 import yaml
 from conftest import TOY_BASE, TOY_TEST, write
 
-from freshrepro.agents import AGENTS, AgentConfig, ConfigError, agent_for, load_config
+from freshrepro.agents import AGENTS, ConfigError, agent_for, load_config
 from freshrepro.agents.base import (
     NOT_CHANGES,
     AgentResult,
@@ -69,10 +69,23 @@ def test_real_agents_only_run_in_docker(tmp_path, agent):
     assert "docker" in text
 
 
-def test_adapters_not_written_yet(tmp_path):
-    config = AgentConfig(name="opencode", agent="opencode", sandbox="docker")
-    with pytest.raises(NotImplementedError, match="fixtures"):
-        agent_for(config)
+@pytest.mark.parametrize(
+    ("name", "agent", "preset"),
+    [("dsh-standard", "dsh", "standard"), ("dsh-code", "dsh", "code"),
+     ("dsh-minimal", "dsh", "minimal"), ("opencode", "opencode", None)],
+)  # fmt: skip
+def test_agent_configs_in_the_repo(name, agent, preset):
+    config = load_config(ROOT / "configs" / f"{name}.yaml")
+    assert (config.agent, config.preset, config.sandbox) == (agent, preset, "docker")
+    assert callable(agent_for(config))
+
+
+def test_frozen_presets_all_have_a_config():
+    from freshrepro.frozen import load_frozen
+
+    presets = load_frozen(ROOT / "configs" / "frozen.yaml").harnesses.dsh.presets
+    for preset in presets:
+        assert load_config(ROOT / "configs" / f"dsh-{preset}.yaml").preset == preset
 
 
 def test_bad_yaml(tmp_path):

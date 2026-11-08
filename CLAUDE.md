@@ -19,7 +19,7 @@
 - uv run pytest
 - uv run ruff check . && uv run ruff format --check .
 - uv run fresh-repro selfcheck（真实题目加 --images，在题目镜像里判，只在云主机上跑；4.2 用 --oracle --runs 3）
-- uv run fresh-repro run --config configs/<name>.yaml（现在只有 oracle、noop）
+- uv run fresh-repro run --config configs/<name>.yaml（dsh-standard、dsh-code、dsh-minimal、opencode 调模型，只在云主机上跑；oracle、noop 加 --sandbox docker 在题目镜像里跑；--preflight 只检查起不起得来；见 docs/2.2-agents.md）
 - uv run fresh-repro report results/<run_id> -o report/<run_id>
 - uv run fresh-repro dataset check（数据集约束；labels / split 见 tasks/README.md）
 - uv run fresh-repro egress up / check / down（agent 容器只能连 api.deepseek.com，云主机上；见 docs/1.5-agent-base.md）

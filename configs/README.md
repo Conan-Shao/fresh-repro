@@ -8,7 +8,13 @@
 uv run fresh-repro run --config configs/oracle.yaml
 ```
 
-dsh、opencode 的适配器要等 1.2、1.3 在云主机上录下真实轨迹再写，四个被测配置到时一起加。
+四个被测配置都用 docker 沙箱：每次运行从题目镜像起一个新容器，接在只放行 api.deepseek.com 的网络上。调模型，只在云主机上跑，步骤见 docs/2.2-agents.md：
+
+```bash
+uv run fresh-repro run --config configs/dsh-standard.yaml toy-pager
+```
+
+对照组也可以用 `--sandbox docker` 在题目镜像里跑（不联网、不调模型），先试 docker 流水线。
 
 ## harness 自己的配置
 
