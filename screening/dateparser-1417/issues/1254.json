@@ -1,0 +1,7 @@
+{
+ "number": 1254,
+ "title": "Support parsing quarters of the year like `2025Q02`",
+ "body": "Hi, thank you so much for conceiving this excellent library, [dateparser is awesome](https://github.com/scrapinghub/dateparser/issues/925).\n\nWe are just having the need to parse date strings like `2025Q01`, `2025Q02`, and so forth. Maybe parsing them could be a valuable addition to _dateparser_, when possible?\n",
+ "html_url": "https://github.com/scrapinghub/dateparser/issues/1254",
+ "labels": []
+}

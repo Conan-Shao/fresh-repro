@@ -1,0 +1,448 @@
+diff --git a/dateparser/search/__init__.py b/dateparser/search/__init__.py
+index 0321b8fc6..a9d2042a2 100644
+--- a/dateparser/search/__init__.py
++++ b/dateparser/search/__init__.py
+@@ -15,6 +15,7 @@ def search_dates(
+     add_detected_language: bool = False,
+     detect_languages_function: Callable[..., list[str]] | None = None,
+     strategy: str = "split",
++    date_formats: Iterable[str] | None = None,
+     add_period: bool = False,
+ ) -> (
+     list[tuple[str, datetime]]
+@@ -54,6 +55,13 @@ def search_dates(
+         produce more predictable results, at the cost of more parse attempts.
+     :type strategy: str
+ 
++    :param date_formats:
++        A list of :ref:`format strings <python:strftime-strptime-behavior>`.
++        Text that matches any of them is found before the rest of the text is
++        searched, as long as it does not start or end with whitespace or any of
++        ``,|()@``. Requires ``strategy="ngram"``.
++    :type date_formats: list
++
+     :param add_period:
+         Indicates if we want the period of each date (``time``, ``part_of_day``,
+         ``day``, ``week``, ``month`` or ``year``) returned in the tuple, before the
+@@ -94,6 +102,7 @@ def search_dates(
+         settings=settings,
+         detect_languages_function=detect_languages_function,
+         strategy=strategy,
++        date_formats=date_formats,
+     )
+     if not dates:
+         return None
+diff --git a/dateparser/search/ngram_search.py b/dateparser/search/ngram_search.py
+index d6c1b4dc3..a14c7c739 100644
+--- a/dateparser/search/ngram_search.py
++++ b/dateparser/search/ngram_search.py
+@@ -8,13 +8,14 @@
+ """
+ 
+ import logging
+-from collections.abc import Sequence
++from collections.abc import Callable, Iterator, Sequence
+ from datetime import datetime
++from functools import partial
+ 
+ import regex as re
+ 
+ from dateparser.conf import Settings
+-from dateparser.date import DateData, DateDataParser
++from dateparser.date import DateData, DateDataParser, parse_with_formats
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -67,13 +68,22 @@ def __init__(self, max_tokens: int = 7) -> None:
+         self.max_tokens = max_tokens
+ 
+     def search_parse(
+-        self, languages: list[str], text: str, settings: Settings
++        self,
++        languages: list[str],
++        text: str,
++        settings: Settings,
++        date_formats: Sequence[str] | None = None,
+     ) -> list[_DateResult]:
+         """Find all dates in ``text`` and return ``(substring, date, period)``
+         tuples.
+ 
+         ``languages`` are tried in the given order for every candidate
+         n-gram.
++
++        Text that matches ``date_formats`` is found first, in a separate scan.
++        A longer n-gram may still contain such a match, e.g. to add a time to
++        a date, as long as it keeps the date and time parts of the match, but
++        no n-gram may contain only part of one.
+         """
+         parser = DateDataParser(
+             languages=languages, use_given_order=True, settings=settings
+@@ -83,41 +93,144 @@ def search_parse(
+             for token in _TOKEN_RE.finditer(text)
+             if token.group() not in _NOISE_TOKENS
+         ]
++
++        def span(index: int, size: int) -> str:
++            return text[tokens[index].start() : tokens[index + size - 1].end()]
++
++        def parse_formats(index: int, size: int) -> DateData | None:
++            assert date_formats
++            return _try_parse(
++                partial(_parse_with_formats, parser, date_formats),
++                span(index, size),
++                languages,
++            )
++
++        format_dates = dict(self._scan(tokens, parse_formats)) if date_formats else {}
++        inside_format_dates = {
++            index + offset for index, size in format_dates for offset in range(1, size)
++        }
++        format_sizes = dict(format_dates.keys())
++
++        def parse(index: int, size: int) -> DateData | None:
++            if (index, size) in format_dates:
++                return format_dates[index, size]
++            if index + size in inside_format_dates:
++                return None
++            words = [token.group() for token in tokens[index : index + size]]
++            if _BAD_CANDIDATE_RE.match(" ".join(words)):
++                return None
++            date_data = parse_words(words)
++            matches = [
++                (start, format_sizes[start])
++                for start in range(index, index + size)
++                if start in format_sizes
++            ]
++            if date_data is None or all(
++                _agrees(date_data, format_dates[match]) for match in matches
++            ):
++                return date_data
++            # The n-gram reads a format match differently, e.g. "12/03/2024
++            # 10:00" as December with a "%d/%m/%Y" format, so parse it again
++            # with each match written unambiguously.
++            for start, length in reversed(matches):
++                iso = _iso_format(format_dates[start, length])
++                if iso is None:
++                    return None
++                words[start - index : start - index + length] = [iso]
++            date_data = parse_words(words)
++            if date_data is not None and all(
++                _agrees(date_data, format_dates[match]) for match in matches
++            ):
++                return date_data
++            return None
++
++        def parse_words(words: list[str]) -> DateData | None:
++            return _try_parse(
++                lambda c: parser.get_date_data(c, date_formats),
++                " ".join(words),
++                languages,
++            )
++
+         results: list[_DateResult] = []
++        for (index, size), date_data in self._scan(tokens, parse):
++            assert date_data.date_obj is not None
++            results.append(
++                (
++                    span(index, size).strip(_STRIP_CHARS),
++                    date_data.date_obj,
++                    date_data.period,
++                )
++            )
++        return results
++
++    def _scan(
++        self,
++        tokens: Sequence[re.Match[str]],
++        parse: Callable[[int, int], DateData | None],
++    ) -> Iterator[tuple[tuple[int, int], DateData]]:
++        """Yield the index and size of every n-gram of *tokens* that *parse*
++        parses, longest first, with the parsed date data."""
+         index = 0
+         while index < len(tokens):
+             for size in range(min(self.max_tokens, len(tokens) - index), 0, -1):
+-                ngram = tokens[index : index + size]
+-                candidate = " ".join(token.group() for token in ngram)
+-                if _BAD_CANDIDATE_RE.match(candidate):
+-                    continue
+-                date_data = self._parse_candidate(parser, candidate, languages)
+-                if date_data is not None and date_data.date_obj is not None:
+-                    substring = text[ngram[0].start() : ngram[-1].end()]
+-                    results.append(
+-                        (
+-                            substring.strip(_STRIP_CHARS),
+-                            date_data.date_obj,
+-                            date_data.period,
+-                        )
+-                    )
++                date_data = parse(index, size)
++                if date_data is not None:
++                    yield (index, size), date_data
+                     index += size
+                     break
+             else:
+                 index += 1
+-        return results
+ 
+-    @staticmethod
+-    def _parse_candidate(
+-        parser: DateDataParser, candidate: str, languages: Sequence[str]
+-    ) -> DateData | None:
+-        try:
+-            return parser.get_date_data(candidate)
+-        except Exception:
+-            logger.warning(
+-                "Failed to parse %r (languages=%r)",
+-                candidate,
+-                languages,
+-                exc_info=True,
+-            )
+-            return None
++
++def _parse_with_formats(
++    parser: DateDataParser, date_formats: Sequence[str], date_string: str
++) -> DateData | None:
++    date_data = parse_with_formats(date_string, date_formats, parser._settings)
++    if date_data.date_obj is not None:
++        return date_data
++    return parser._parse_with_localized_formats(date_string, date_formats)
++
++
++_PART_FIELDS = {
++    "year": ("year",),
++    "month": ("month",),
++    "day": ("day",),
++    "time": ("hour", "minute", "second"),
++}
++
++
++def _agrees(date_data: DateData, format_data: DateData) -> bool:
++    """Return whether *date_data* has the date and time parts that
++    *format_data* was parsed with."""
++    return all(
++        getattr(date_data.date_obj, field) == getattr(format_data.date_obj, field)
++        for part in format_data.parts
++        for field in _PART_FIELDS[part]
++    )
++
++
++def _iso_format(format_data: DateData) -> str | None:
++    """Return the parts of *format_data* in ISO 8601 format, or ``None`` if it
++    lacks a year, month or day."""
++    date_obj = format_data.date_obj
++    assert date_obj is not None
++    if not {"year", "month", "day"} <= set(format_data.parts):
++        return None
++    if "time" in format_data.parts:
++        return date_obj.isoformat(" ")
++    return date_obj.date().isoformat()
++
++
++def _try_parse(
++    parse: Callable[[str], DateData | None], candidate: str, languages: Sequence[str]
++) -> DateData | None:
++    try:
++        date_data = parse(candidate)
++    except Exception:
++        logger.warning(
++            f"Failed to parse {candidate!r} (languages={languages!r})", exc_info=True
++        )
++        return None
++    if date_data is None or date_data.date_obj is None:
++        return None
++    return date_data
+diff --git a/dateparser/search/search.py b/dateparser/search/search.py
+index 025c81e90..14ac64290 100644
+--- a/dateparser/search/search.py
++++ b/dateparser/search/search.py
+@@ -822,6 +822,7 @@ def search_dates(
+         settings: Settings | dict[str, Any] | None = None,
+         detect_languages_function: Callable[..., list[str]] | None = None,
+         strategy: str = "split",
++        date_formats: Iterable[str] | None = None,
+     ) -> _SearchResult:
+         """
+         Find all substrings of the given string which represent date and/or time and parse them.
+@@ -851,6 +852,14 @@ def search_dates(
+                produce more predictable results, at the cost of more parse attempts.
+         :type strategy: str
+ 
++        :param date_formats:
++               A list of :ref:`format strings
++               <python:strftime-strptime-behavior>`. Text that matches any of
++               them is found before the rest of the text is searched, as long
++               as it does not start or end with whitespace or any of ``,|()@``.
++               Requires ``strategy="ngram"``.
++        :type date_formats: list
++
+         :return: a dict mapping keys to two letter language code and a list of tuples of pairs:
+                 substring representing date expressions and corresponding :mod:`datetime.datetime` object.
+             For example:
+@@ -865,6 +874,7 @@ def search_dates(
+             settings=settings,
+             detect_languages_function=detect_languages_function,
+             strategy=strategy,
++            date_formats=date_formats,
+         )
+         return {
+             "Language": language,
+@@ -879,11 +889,18 @@ def _search_dates(
+         settings: Settings | dict[str, Any] | None = None,
+         detect_languages_function: Callable[..., list[str]] | None = None,
+         strategy: str = "split",
++        date_formats: Iterable[str] | None = None,
+     ) -> tuple[str | None, list[_DateResult] | None]:
+         if strategy not in ("split", "ngram"):
+             raise ValueError(
+                 f'strategy must be "split" or "ngram" ({strategy!r} given)'
+             )
++        if date_formats is not None:
++            if strategy != "ngram":
++                raise ValueError('date_formats requires strategy="ngram"')
++            if isinstance(date_formats, str):
++                raise TypeError("date_formats must be a list of strings")
++            date_formats = tuple(date_formats)
+ 
+         assert isinstance(settings, Settings)
+         check_settings(settings)
+@@ -903,7 +920,7 @@ def _search_dates(
+ 
+         if strategy == "ngram":
+             dates = self.ngram_search.search_parse(
+-                candidate_languages, text, settings=settings
++                candidate_languages, text, settings=settings, date_formats=date_formats
+             )
+             _add_time_span_results(dates, text, settings)
+             return language_shortname, dates
+diff --git a/tests/test_search.py b/tests/test_search.py
+index 588c462e0..ab956fe7b 100644
+--- a/tests/test_search.py
++++ b/tests/test_search.py
+@@ -7,6 +7,7 @@
+ from parameterized import param, parameterized
+ 
+ from dateparser.conf import Settings, apply_settings
++from dateparser.date import DateDataParser
+ from dateparser.search import search_dates
+ from dateparser.search.search import DateSearchWithDetection
+ from dateparser.timezone_parser import StaticTzInfo
+@@ -2885,6 +2886,119 @@ def test_search_dates_ngram_strategy_returns_none_when_no_dates_found(self) -> N
+             )
+         )
+ 
++    @parameterized.expand(
++        [
++            param(
++                "Ref 15032024 due 2 Apr 2024",
++                ["%d%m%Y"],
++                [
++                    ("15032024", datetime.datetime(2024, 3, 15)),
++                    ("2 Apr 2024", datetime.datetime(2024, 4, 2)),
++                ],
++            ),
++            param(
++                "A 15 March 2024 B",
++                ["%d %B %Y"],
++                [("15 March 2024", datetime.datetime(2024, 3, 15))],
++            ),
++            param(
++                "Posted 2024-03-15 14:30",
++                ["%Y-%m-%d"],
++                [("2024-03-15 14:30", datetime.datetime(2024, 3, 15, 14, 30))],
++            ),
++            param(
++                "x 2024-03-15 14:30 (12/03/2024 @ 10:00)",
++                iter(["%Y-%m-%d %H:%M", "%d/%m/%Y @ %H:%M"]),
++                [
++                    ("2024-03-15 14:30", datetime.datetime(2024, 3, 15, 14, 30)),
++                    ("12/03/2024 @ 10:00", datetime.datetime(2024, 3, 12, 10, 0)),
++                ],
++            ),
++            param(
++                "Posted 12/03/2024 10:00, updated 1 June 2024",
++                ["%d/%m/%Y", "%B %Y"],
++                [
++                    ("12/03/2024 10:00", datetime.datetime(2024, 3, 12, 10, 0)),
++                    ("1 June 2024", datetime.datetime(2024, 6, 1)),
++                ],
++            ),
++            param(
++                "Due 12/03/2024 10:00 +0200, 12/03 2024, 13/03/2024 tomorrow",
++                ["%d/%m/%Y %H:%M", "%d/%m/%Y", "%d/%m"],
++                [
++                    (
++                        "12/03/2024 10:00 +0200",
++                        datetime.datetime(
++                            2024,
++                            3,
++                            12,
++                            10,
++                            0,
++                            tzinfo=StaticTzInfo("UTC+02:00", timedelta(hours=2)),
++                        ),
++                    ),
++                    ("12/03", datetime.datetime(2026, 3, 12)),
++                    ("2024", datetime.datetime(2024, 1, 1)),
++                    ("13/03/2024", datetime.datetime(2024, 3, 13)),
++                    ("tomorrow", datetime.datetime(2026, 1, 2)),
++                ],
++            ),
++        ]
++    )
++    def test_search_dates_with_date_formats(
++        self,
++        text: str,
++        date_formats: Any,
++        expected: list[tuple[str, datetime.datetime]],
++    ) -> None:
++        result = search_dates(
++            text,
++            languages=["en"],
++            settings={"RELATIVE_BASE": datetime.datetime(2026, 1, 1)},
++            strategy="ngram",
++            date_formats=date_formats,
++        )
++        self.assertEqual(result, expected)
++
++    def test_parse_errors_are_logged_and_skipped(self) -> None:
++        get_date_data = DateDataParser.get_date_data
++
++        def fail_on_x(self: DateDataParser, date_string: str, *args: Any) -> Any:
++            if "x" in date_string:
++                raise RuntimeError
++            return get_date_data(self, date_string, *args)
++
++        with (
++            patch.object(DateDataParser, "get_date_data", fail_on_x),
++            self.assertLogs("dateparser.search.ngram_search", "WARNING") as logs,
++        ):
++            result = search_dates("x 2 Apr 2024", languages=["en"], strategy="ngram")
++        self.assertEqual(result, [("2 Apr 2024", datetime.datetime(2024, 4, 2))])
++        self.assertIn("Failed to parse 'x 2 Apr 2024'", logs.output[0])
++
++    def test_date_formats_with_period_and_language(self) -> None:
++        result = search_dates(
++            "Ref 15032024",
++            languages=["en"],
++            strategy="ngram",
++            date_formats=["%d%m%Y"],
++            add_period=True,
++            add_detected_language=True,
++        )
++        self.assertEqual(
++            result, [("15032024", datetime.datetime(2024, 3, 15), "day", "en")]
++        )
++
++    def test_date_formats_require_ngram_strategy(self) -> None:
++        with self.assertRaisesRegex(ValueError, "date_formats requires"):
++            search_dates("15032024", languages=["en"], date_formats=[])
++
++    def test_date_formats_string_raises_error(self) -> None:
++        with self.assertRaisesRegex(TypeError, "list of strings"):
++            search_dates(
++                "15032024", languages=["en"], strategy="ngram", date_formats="%d%m%Y"
++            )
++
+     def test_unknown_strategy_raises_error(self) -> None:
+         with self.assertRaisesRegex(ValueError, "strategy must be"):
+             search_dates("4 October 1957", languages=["en"], strategy="unknown")

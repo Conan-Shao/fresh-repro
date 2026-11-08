@@ -1,0 +1,30 @@
+{
+ "number": 5752,
+ "title": "OpenAPI tool input schemas require readOnly properties such as a server-assigned id",
+ "body": "### What happened?\n\nA schema shared by a request body and its response marks `id` as `readOnly` and required. The server assigns `id`, so the client never sends it. The generated tool's input schema still makes `id` a required argument, and the `readOnly` marker is stripped, so a client following the schema has to make up an `id` and send it to the API.\n\nOpenAPI 3.0 says a `readOnly` property in `required` is required in responses only, and that it should not be sent in a request. This is the input-side counterpart of #5321, which made output schemas drop `writeOnly` properties.\n\n### Example Code\n\n```python\nimport asyncio\n\nimport httpx2\n\nfrom fastmcp import Client, FastMCP\n\npet = {\n    \"type\": \"object\",\n    \"required\": [\"id\", \"name\"],\n    \"properties\": {\n        \"id\": {\"type\": \"integer\", \"readOnly\": True},\n        \"name\": {\"type\": \"string\"},\n    },\n}\nspec = {\n    \"openapi\": \"3.0.3\",\n    \"info\": {\"title\": \"Pets\", \"version\": \"1\"},\n    \"paths\": {\n        \"/pets\": {\n            \"post\": {\n                \"operationId\": \"create_pet\",\n                \"requestBody\": {\"required\": True, \"content\": {\"application/json\": {\"schema\": pet}}},\n                \"responses\": {\"201\": {\"description\": \"Created\", \"content\": {\"application/json\": {\"schema\": pet}}}},\n            }\n        }\n    },\n}\n\n\nasync def main():\n    client = httpx2.AsyncClient(base_url=\"https://api.example.com\")\n    mcp = FastMCP.from_openapi(spec, client=client)\n    async with Client(mcp) as c:\n        (tool,) = await c.list_tools()\n        print(tool.input_schema)\n\n\nasyncio.run(main())\n# {'type': 'object', 'properties': {'id': {'type': 'integer'}, 'name': {'type': 'string'}}, 'required': ['id', 'name']}\n# expected: no `id` argument, required == ['name']\n```\n\n### Version Information\n\n```Text\nFastMCP version:                                 4.1.1.dev2+e2fcc412\nMCP version:                                                   2.0.0\nPython version:                                               3.12.5\nPlatform:                               macOS-26.6.2-arm64-arm-64bit\nFastMCP root path: /Users/aarnavnoble/Documents/fastmcp/fastmcp_slim\n```\n\n🤖 Generated with Claude Code. I have a fix with tests ready and will open a PR for it.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5752",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

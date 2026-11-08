@@ -1,0 +1,55 @@
+diff --git a/fastmcp_slim/fastmcp/prompts/function_prompt.py b/fastmcp_slim/fastmcp/prompts/function_prompt.py
+index 525eaae745..1bc5a5df51 100644
+--- a/fastmcp_slim/fastmcp/prompts/function_prompt.py
++++ b/fastmcp_slim/fastmcp/prompts/function_prompt.py
+@@ -5,6 +5,7 @@
+ import functools
+ import inspect
+ import json
++import logging
+ from collections.abc import Callable
+ from dataclasses import dataclass, field
+ from types import MethodType
+@@ -22,7 +23,7 @@
+ from mcp_types import Icon
+ from pydantic.json_schema import SkipJsonSchema
+ 
+-from fastmcp.exceptions import FastMCPError, PromptError
++from fastmcp.exceptions import FastMCPError, PromptError, ValidationError
+ from fastmcp.prompts.base import Prompt, PromptArgument, PromptResult
+ from fastmcp.utilities.async_utils import (
+     call_sync_fn_in_threadpool,
+@@ -329,7 +330,10 @@ async def render(
+             provided = set(arguments or {})
+             missing = required - provided
+             if missing:
+-                raise ValueError(f"Missing required arguments: {missing}")
++                raise ValidationError(
++                    f"Missing required arguments: {missing}",
++                    log_level=logging.WARNING,
++                )
+ 
+         try:
+             # Prepare arguments
+diff --git a/fastmcp_slim/fastmcp/server/middleware/error_handling.py b/fastmcp_slim/fastmcp/server/middleware/error_handling.py
+index af90933120..729c927c47 100644
+--- a/fastmcp_slim/fastmcp/server/middleware/error_handling.py
++++ b/fastmcp_slim/fastmcp/server/middleware/error_handling.py
+@@ -9,7 +9,7 @@
+ import anyio
+ from mcp import MCPError
+ 
+-from fastmcp.exceptions import NotFoundError
++from fastmcp.exceptions import NotFoundError, ValidationError
+ 
+ from .middleware import CallNext, Middleware, MiddlewareContext
+ 
+@@ -90,7 +90,7 @@ def _transform_error(
+         # Map common exceptions to appropriate MCP error codes
+         error_type = type(error.__cause__) if error.__cause__ else type(error)
+ 
+-        if error_type in (ValueError, TypeError):
++        if error_type in (ValueError, TypeError, ValidationError):
+             return MCPError(code=-32602, message=f"Invalid params: {error!s}")
+         elif error_type in (FileNotFoundError, KeyError, NotFoundError):
+             # MCP spec defines -32002 specifically for resource not found

@@ -1,0 +1,7 @@
+{
+ "number": 685,
+ "title": "[FR] Integration tests with plum or something",
+ "body": "I think it would be great to add some sort of integration tests of bear type.door with plum. A simple way would be to run plum tests once a day or before bear type releases , and warn if they error?",
+ "html_url": "https://github.com/beartype/beartype/issues/685",
+ "labels": []
+}

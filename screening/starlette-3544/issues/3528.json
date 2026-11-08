@@ -1,0 +1,7 @@
+{
+ "number": 3528,
+ "title": "`include_query_params` doesn't support multi valued values",
+ "body": "- [x] Initially raised as discussion #3481 \n\nExample Starlette app:\n\n```python\n# main.py\nfrom starlette.applications import Starlette\nfrom starlette.requests import Request\nfrom starlette.responses import JSONResponse\nfrom starlette.routing import Route\n\n\nasync def homepage(request: Request) -> JSONResponse:\n    return JSONResponse({\"next\": str(request.url_for(\"homepage\").include_query_params(a=\"b\", c=[\"d\", \"e\"]))})\n\n\nroutes = [\n    Route(\"/\", endpoint=homepage)\n]\n\napp = Starlette(debug=True, routes=routes)\n```\n\nWhen I run this with `uvicorn main:app` and go to http://localhost:8000/ in my browser, I get this output:\n```json\n{\n  \"next\": \"http://localhost:8000/?a=b&c=%5B%27d%27%2C+%27e%27%5D\"\n}\n```\n\nwhen ideally I would get:\n```json\n{\n  \"next\": \"http://localhost:8000/?a=b&c=d&c=e\"\n}\n```\n\n`starlette.datastructures.URL` does seem to have some support for multi-valued values, but it's `include_query_params` doesn't seem to interrogate the type to check if it's a `list`/`tuple` before stringifying the value.\n\nThis is on Starlette main (d9ed5b0f98fdf081fb138473129b72eb035153a3) and `uvicorn==0.52.4`.",
+ "html_url": "https://github.com/Kludex/starlette/issues/3528",
+ "labels": []
+}

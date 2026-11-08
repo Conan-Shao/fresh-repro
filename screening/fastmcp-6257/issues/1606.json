@@ -1,0 +1,30 @@
+{
+ "number": 1606,
+ "title": "Pydantic ValidationError is mapped to Internal error (-32603) instead of Invalid params (-32602) in ErrorHandlingMiddleware",
+ "body": "### Description\n\n**Summary**\nWhen a tool’s Pydantic model raises a validation error (e.g., via @model_validator or @field_validator), Pydantic v2 raises pydantic_core.ValidationError. \nIn ErrorHandlingMiddleware, errors are classified using exact type equality; since ValidationError is neither ValueError nor TypeError, it falls through to the final else and is returned as an Internal error (-32603) rather than Invalid params (-32602).\nFile: https://github.com/jlowin/fastmcp/blob/main/src/fastmcp/server/middleware/error_handling.py#L78\n\nProposed fix:\nUse isinstance instead of error_type = type(error) to catch subclasses of the error\n\n```\ndef _transform_error(self, error: Exception) -> Exception:\n    \"\"\"Transform non-MCP errors to proper MCP errors.\"\"\"\n    if isinstance(error, McpError):\n        return error\n\n    if not self.transform_errors:\n        return error\n\n    # Use isinstance so subclasses (e.g., pydantic_core.ValidationError -> ValueError) are matched\n    if isinstance(error, (ValueError, TypeError)):\n        return McpError(ErrorData(code=-32602, message=f\"Invalid params: {error}\"))\n\n    if isinstance(error, (FileNotFoundError, KeyError)):\n        return McpError(ErrorData(code=-32001, message=f\"Resource not found: {error}\"))\n\n    if isinstance(error, PermissionError):\n        return McpError(ErrorData(code=-32000, message=f\"Permission denied: {error}\"))\n\n    if isinstance(error, (TimeoutError, asyncio.TimeoutError)):\n        return McpError(ErrorData(code=-32000, message=f\"Request timeout: {error}\"))\n\n    return McpError(ErrorData(code=-32603, message=f\"Internal error: {error}\"))\n```\n\n\nOr if we are afraid of the performance hit of the isinstance add the ValidationError to the error list\n`    if error_type in (ValueError, TypeError, ValidationError):`\n\n### Example Code\n\n```Python\nfrom pydantic import BaseModel, model_validator\nfrom fastmcp import FastMCP\n\nclass Payload(BaseModel):\n    @model_validator(mode=\"before\")\n    def parse(cls, v):\n        if not isinstance(v, dict):\n            raise ValueError(\"invalid\")\n        return v\n\nmcp = FastMCP(\"demo\")\n\n@mcp.tool()\nasync def demo(payload: Payload) -> str:\n    return \"ok\"\n```\n\n### Version Information\n\n```Text\nFastMCP version: 2.9.2\nMCP version: 1.9.4\nPython version: 3.13.4\nPlatform: macOS-15.5-arm64-arm-64bit-Mach-O\n\nPydantic: v2.x (ValidationError from pydantic_core)\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/1606",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

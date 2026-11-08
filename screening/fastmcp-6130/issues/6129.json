@@ -1,0 +1,52 @@
+{
+ "number": 6129,
+ "title": "Mounted resource templates do not split comma-joined list query parameters in `matches()` or parent `ResourceSecurity` screening",
+ "body": "### What happened?\n\nWhen a server with a resource template that uses a non-exploded list query parameter (e.g. `files://{category}{?paths}` with `paths: list[str]`) is mounted onto a parent server (or wrapped with `FastMCPProviderResourceTemplate.wrap()`), calling `.matches()` on the wrapped template returns the query parameter as a single comma-joined string (`\"a,b\"`) instead of a list (`[\"a\", \"b\"]`).\n\nBecause the parent server's `read_resource()` path-security check validates `template.matches(uri)` on the wrapped template before delegating to the child server, comma-joined list query values like `?paths=safe.txt,..` or `?paths=safe.txt,/etc/passwd` are screened as a single string (`\"safe.txt,..\"` / `\"safe.txt,/etc/passwd\"`) rather than `[\"safe.txt\", \"..\"]` / `[\"safe.txt\", \"/etc/passwd\"]`, allowing path-traversal and absolute-path elements after the first item to bypass the parent server's `ResourceSecurity` policy when the child server has `resource_security=None`. \n\n### Example Code\n\n```Python\nimport asyncio\nfrom pydantic import Field\nfrom fastmcp import FastMCP\nfrom fastmcp.server.providers.fastmcp_provider import FastMCPProviderResourceTemplate\n\n\nasync def demo():\n    child = FastMCP(\"child\", resource_security=None)\n\n    @child.resource(\"files://{category}{?paths}\")\n    def read_files(\n        category: str, paths: list[str] = Field(default_factory=list)\n    ) -> str:\n        return str(paths)\n\n    [source] = await child.list_resource_templates()\n    assert source.matches(\"files://docs?paths=a,b\") == {\n        \"category\": \"docs\",\n        \"paths\": [\"a\", \"b\"],\n    }\n\n    wrapped = FastMCPProviderResourceTemplate.wrap(child, source)\n    # 1. Returns 'a,b' (str) instead of ['a', 'b'] (list[str])\n    print(\"wrapped.matches:\", wrapped.matches(\"files://docs?paths=a,b\"))\n\n    # 2. Parent ResourceSecurity does not reject '..' or '/etc/passwd' after the first comma\n    parent = FastMCP(\"parent\")\n    parent.mount(child)\n    result = await parent.read_resource(\"files://docs?paths=safe.txt,/etc/passwd\")\n    print(\"read_resource:\", result.contents[0].content)\n\n\nif __name__ == \"__main__\":\n    asyncio.run(demo())\n```\n\n### Version Information\n\n```Text\nFastMCP version:                                                              3.2.0\nMCP version:                                                                  1.26.0\nPython version:                                                               3.12.9\nPlatform:                                          Windows-11-10.0.26100-SP0\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6129",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10434063695,
+   "node_id": "LA_kwDONWxnec8AAAACbestTw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/security",
+   "name": "security",
+   "color": "d73a4a",
+   "default": false,
+   "description": "Security fixes: input validation, SSRF/LFI prevention, auth hardening, injection defenses.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11760309236,
+   "node_id": "LA_kwDONWxnec8AAAACvPgT9A",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/high-priority",
+   "name": "high-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

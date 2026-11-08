@@ -1,0 +1,7 @@
+{
+ "number": 1887,
+ "title": "With NumPy Shape (2,2) problem with f-string latex formatting",
+ "body": "![image](https://github.com/hgrecco/pint/assets/110968398/9a1ad726-9673-4591-a049-f0d6c0545c8c)\r\n\r\nIn the latex string the matrix is empty.\r\n\r\n```python\r\nimport pint\r\n\r\nimport numpy as np\r\n\r\nnp.array([[2,1],[3,1]])\r\n\r\nureg = pint.UnitRegistry()\r\n\r\nnp.array([[2,1],[3,1]]) * ureg.meter\r\n\r\nf\"{np.array([[2,1],[3,1]]) * ureg.meter:L}\"\r\n\r\npint.__version__\r\n```",
+ "html_url": "https://github.com/hgrecco/pint/issues/1887",
+ "labels": []
+}

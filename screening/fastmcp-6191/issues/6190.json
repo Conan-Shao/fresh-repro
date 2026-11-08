@@ -1,0 +1,30 @@
+{
+ "number": 6190,
+ "title": "Generated CLI drops explicitly supplied JSON null tool arguments",
+ "body": "`generate-cli` drops an explicitly supplied JSON `null` before calling a tool. A required nullable parameter is reported as missing; an optional nullable parameter with a non-null default silently uses the default instead.\n\nFor example, save this as `server.py`:\n\n```python\nfrom fastmcp import FastMCP\n\nmcp = FastMCP(\"Profiles\")\n\n@mcp.tool\ndef set_profile(profile: dict[str, str] | None) -> str:\n    \"\"\"Set a profile, or clear it with null.\"\"\"\n    return \"cleared\" if profile is None else \"set\"\n```\n\nGenerate the CLI and pass a valid value for the nullable parameter:\n\n```bash\nfastmcp generate-cli server.py cli.py\npython cli.py call-tool set_profile --profile null\n```\n\nExpected: `cleared`. Actual: `Missing required argument` for `profile`, with exit code 1. Passing a JSON object works. Direct `Client.call_tool(\"set_profile\", {\"profile\": None})` also succeeds.\n\nI reproduced the failure on main at ffccd325f99b44626ddca0e86681f599dd462bb5 using the actual generated Cyclopts command and an in-memory MCP server, on Windows/Python 3.12.10. The generated command decodes JSON to `None`, then `_call_tool` removes all `None` values, conflating supplied null with an omitted optional flag. The documented JSON input path should preserve that distinction.",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6190",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

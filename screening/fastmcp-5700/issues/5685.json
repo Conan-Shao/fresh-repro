@@ -1,0 +1,41 @@
+{
+ "number": 5685,
+ "title": "fastmcp run fails with FileNotFoundError when fastmcp.json sets deployment.cwd",
+ "body": "Running a fastmcp.json that sets `deployment.cwd` from a relative path crashes with a traceback. The documented behaviour is that the working directory is changed for the server process and relative paths are resolved from the config file location, but the CLI changes the process working directory while it is still loading the config, and then reopens the config by its original relative name.\n\nReproduction:\n\n```\nproject/\n  fastmcp.json   {\"source\": {\"path\": \"server.py\"}, \"deployment\": {\"cwd\": \"src\"}}\n  src/server.py  (a FastMCP server named \"demo\" bound to `mcp`)\n```\n\n```\ncd project\nfastmcp run fastmcp.json\n```\n\nActual output:\n\n```\nFileNotFoundError: [Errno 2] No such file or directory: 'fastmcp.json'\n  ... fastmcp/cli/cli.py in run\n  ... fastmcp/cli/run.py:178 in run_command\n```\n\nExpected: the server starts with `src` as its working directory. `fastmcp inspect fastmcp.json` on the same file works, because it never reopens the spec, which shows the config itself is valid.\n\nThe cause is in `load_and_merge_config`: it calls `Deployment.apply_runtime_settings`, which does `os.chdir`, and then returns the spec unchanged (`\"fastmcp.json\"`). `run_command` then does `open(\"fastmcp.json\")` from the new directory. The same relative spec is also passed to the `uv run fastmcp run <spec>` child process, which starts in the changed directory too. Even if the file were found, `load_mcp_server_config` applies the settings a second time, resolving the relative `cwd` against `Path(\"fastmcp.json\").parent`, which is now the wrong directory. Absolute config paths work, which is why the existing tests (which all use `tmp_path`) pass.\n\nThis makes `deployment.cwd` unusable for the normal case of running `fastmcp run fastmcp.json` from the project directory.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5685",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 9176906422,
+   "node_id": "LA_kwDONWxnec8AAAACIvx6tg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/fastmcp.json",
+   "name": "fastmcp.json",
+   "color": "9ee5b5",
+   "default": false,
+   "description": "Functionality related to fastmcp.json or FastMCPConfig files.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

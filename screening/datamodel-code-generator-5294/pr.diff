@@ -1,0 +1,547 @@
+diff --git a/docs/architecture.md b/docs/architecture.md
+index 4ecf0ccaa1..a5c310681f 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -388,7 +388,7 @@ writes, and moves fields whose default the template keeps after the fields witho
+ | L3 `delete_duplicate_models` (`parser/_passes/structure.py`) | rendered model text (`ModelShapes.key` of `parser/_model_shapes.py`) | redirects users, edits base lists (drops root-model bases, not the stand-ins of `x-python-import`), removes models |
+ | L3 `replace_duplicate_name_in_module` (`parser/_passes/structure.py`) | class names, the imports stand-ins stand for (bound in each module that inherits one) | `class_name` (not of stand-ins) |
+ | L3 `reuse_model_tree_scope` (`parser/_passes/structure.py`) | rendered model text across modules | moves canonicals to a shared module, replaces duplicates by empty subclasses or removes them |
+-| L3 `resolve_circular_imports` (`parser/_passes/structure.py`) | module dependency graph (without stand-ins), class names | merges cyclic modules into `_internal` modules, relocates models; a model whose class name an earlier model of the merge holds takes `<name>_<n>` with the smallest `n` no merged model holds (`_merged_class_names`); a stand-in moves along without taking part in the names or the re-exports |
++| L3 `resolve_circular_imports` (`parser/_passes/structure.py`) | module dependency graph (the references of field and base types and of the types that schema validator rules name, those of an alias written as a class for its rules included; without stand-ins), class names | merges cyclic modules into `_internal` modules, relocates models; a model whose class name an earlier model of the merge holds takes `<name>_<n>` with the smallest `n` no merged model holds (`_merged_class_names`); a stand-in moves along without taking part in the names or the re-exports |
+ | L4 `flatten_conflicting_base_layouts` (`parser/_passes/plans.py`, msgspec) | bases, fields, possible tags (`find_possible_tag_names`) and reuse duplicates (`find_possible_reuse_duplicates`) | copies base fields into Structs whose generated bases have conflicting layouts, sorted by the construction key (`DataModel.FIELD_CONSTRUCTION_ORDER_KEY`), and drops those bases |
+ | L4 `unconstrain_union_members_in_modules` (`parser/_passes/plans.py`, msgspec) | union members | field types |
+ | L4 `set_circular_root_model_paths` (`parser/_passes/plans.py`) | root-model reference graph | the circular root models (`RecursionFacts` by model key) that every module's collapse reads |
+diff --git a/docs/llms-full.txt b/docs/llms-full.txt
+index 838896bcbc..8ad7e7a3fe 100644
+--- a/docs/llms-full.txt
++++ b/docs/llms-full.txt
+@@ -66713,7 +66713,7 @@ writes, and moves fields whose default the template keeps after the fields witho
+ | L3 `delete_duplicate_models` (`parser/_passes/structure.py`) | rendered model text (`ModelShapes.key` of `parser/_model_shapes.py`) | redirects users, edits base lists (drops root-model bases, not the stand-ins of `x-python-import`), removes models |
+ | L3 `replace_duplicate_name_in_module` (`parser/_passes/structure.py`) | class names, the imports stand-ins stand for (bound in each module that inherits one) | `class_name` (not of stand-ins) |
+ | L3 `reuse_model_tree_scope` (`parser/_passes/structure.py`) | rendered model text across modules | moves canonicals to a shared module, replaces duplicates by empty subclasses or removes them |
+-| L3 `resolve_circular_imports` (`parser/_passes/structure.py`) | module dependency graph (without stand-ins), class names | merges cyclic modules into `_internal` modules, relocates models; a model whose class name an earlier model of the merge holds takes `<name>_<n>` with the smallest `n` no merged model holds (`_merged_class_names`); a stand-in moves along without taking part in the names or the re-exports |
++| L3 `resolve_circular_imports` (`parser/_passes/structure.py`) | module dependency graph (the references of field and base types and of the types that schema validator rules name, those of an alias written as a class for its rules included; without stand-ins), class names | merges cyclic modules into `_internal` modules, relocates models; a model whose class name an earlier model of the merge holds takes `<name>_<n>` with the smallest `n` no merged model holds (`_merged_class_names`); a stand-in moves along without taking part in the names or the re-exports |
+ | L4 `flatten_conflicting_base_layouts` (`parser/_passes/plans.py`, msgspec) | bases, fields, possible tags (`find_possible_tag_names`) and reuse duplicates (`find_possible_reuse_duplicates`) | copies base fields into Structs whose generated bases have conflicting layouts, sorted by the construction key (`DataModel.FIELD_CONSTRUCTION_ORDER_KEY`), and drops those bases |
+ | L4 `unconstrain_union_members_in_modules` (`parser/_passes/plans.py`, msgspec) | union members | field types |
+ | L4 `set_circular_root_model_paths` (`parser/_passes/plans.py`) | root-model reference graph | the circular root models (`RecursionFacts` by model key) that every module's collapse reads |
+diff --git a/src/datamodel_code_generator/_reference_graph.py b/src/datamodel_code_generator/_reference_graph.py
+index ad933509eb..4b1a2ba74c 100644
+--- a/src/datamodel_code_generator/_reference_graph.py
++++ b/src/datamodel_code_generator/_reference_graph.py
+@@ -44,6 +44,8 @@ class EdgeKind(Enum):
+     """The references that the mapping-key annotations of a root model reach."""
+     CONTAINER_ITEM = "container-item"
+     """The aliases that an alias references as a container item."""
++    RULE_TYPE = "rule-type"
++    """The other models that the schema validator rules of a model name, which its class body evaluates."""
+     CLASS_BODY = "class-body"
+     """The other models a class body evaluates: base classes, root types and runtime rule types."""
+     DEFINITION = "definition"
+diff --git a/src/datamodel_code_generator/parser/_passes/structure.py b/src/datamodel_code_generator/parser/_passes/structure.py
+index 7008c26d3f..7f5a2c26e0 100644
+--- a/src/datamodel_code_generator/parser/_passes/structure.py
++++ b/src/datamodel_code_generator/parser/_passes/structure.py
+@@ -31,6 +31,7 @@
+ from datamodel_code_generator.parser._passes._shared import (
+     BaseStandInHost,
+     _get_mapping_discriminator_values,
++    _parsed_rule_data_types,
+     _runtime_validation_reference_keys,
+     _sort_models_by_class_body_references,
+     redirect_collapsed_reuse_users,
+@@ -824,6 +825,8 @@ def module_dependency_cycles(
+ ) -> list[set[tuple[str, ...]]]:
+     """Find the modules that import each other, from the snapshot of the references between their models.
+ 
++    The models that the schema validator rules of a model name count as its field types do: its module imports them
++    for the class body that evaluates the rules, an alias written as a class for its rules included.
+     A stand-in is no member of its module: its module imports nothing for it, and nothing imports it.
+     """
+     if stand_ins := parser._base_stand_in_imports:  # noqa: SLF001
+@@ -838,13 +841,20 @@ def module_dependency_cycles(
+         for model in models:
+             module_of[model_key_of(model.reference)] = module
+     index = parser.generation_store.index
++    rule_references = {
++        key: keyed.keys_of(
++            reference for data_type in _parsed_rule_data_types(model) if (reference := data_type.reference) is not None
++        )
++        for key, model in keyed.models.items()
++    }
+     graph = reference_graph(
+         snapshot,
+         keyed.models,
+         {
+             EdgeKind.REFERENCE: {
+                 key: index.referenced_keys_for_model(model, keyed) for key, model in keyed.models.items()
+-            }
++            },
++            EdgeKind.RULE_TYPE: rule_references,
+         },
+     )
+ 
+@@ -854,12 +864,16 @@ def old() -> list[set[tuple[str, ...]]]:
+         for module, models in module_models_list:
+             module_graph[module] = set()
+             for model in models:
+-                for reference_key in index.referenced_keys_for_model(model, silent):
++                for reference_key in (
++                    index.referenced_keys_for_model(model, silent) | rule_references[model_key_of(model.reference)]
++                ):
+                     if (target_module := module_of.get(reference_key)) is not None and target_module != module:
+                         module_graph[module].add(target_module)
+         return find_circular_sccs(module_graph)
+ 
+-    return graph_answer(snapshot, find_circular_sccs(graph.quotient(module_of, (EdgeKind.REFERENCE,))), old)
++    return graph_answer(
++        snapshot, find_circular_sccs(graph.quotient(module_of, (EdgeKind.REFERENCE, EdgeKind.RULE_TYPE))), old
++    )
+ 
+ 
+ def resolve_circular_imports(
+diff --git a/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[class].payloads.txt b/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[class].payloads.txt
+new file mode 100644
+index 0000000000..14cb2ae488
+--- /dev/null
++++ b/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[class].payloads.txt
+@@ -0,0 +1,4 @@
++valid: accepted
++invalid box: rejected (int_parsing)
++invalid box: rejected (model_type)
++invalid box: rejected (int_parsing)
+diff --git a/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[class]/__init__.py b/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[class]/__init__.py
+new file mode 100644
+index 0000000000..5d2f8b4990
+--- /dev/null
++++ b/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[class]/__init__.py
+@@ -0,0 +1,12 @@
++# generated by datamodel-codegen:
++#   filename:  rule_type_module_cycle.json
++
++from __future__ import annotations
++
++from pydantic import BaseModel
++
++from ._internal import Box
++
++
++class Model(BaseModel):
++    box: Box | None = None
+diff --git a/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[class]/_internal.py b/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[class]/_internal.py
+new file mode 100644
+index 0000000000..7441be6f75
+--- /dev/null
++++ b/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[class]/_internal.py
+@@ -0,0 +1,89 @@
++# generated by datamodel-codegen:
++#   filename:  _internal
++
++from __future__ import annotations
++
++import re
++from collections.abc import Mapping as _Mapping
++from typing import Any, ClassVar
++
++from pydantic import BaseModel, ConfigDict, TypeAdapter, model_validator
++
++
++class _JsonSchemaRuntimeValidationBase(BaseModel):
++    __json_schema_pattern_properties__: ClassVar[tuple[Any, ...]] = ()
++
++    @model_validator(mode='before')
++    @classmethod
++    def _validate_json_schema_runtime_rules(cls, data: Any) -> Any:
++        data = cls._validate_json_schema_pattern_properties(data)
++        return data
++
++    @classmethod
++    def _validate_json_schema_pattern_properties(cls, data: Any) -> Any:
++        if not (isinstance(data, dict) or isinstance(data, _Mapping)):
++            return data
++        values = data
++        for rule in cls.__json_schema_pattern_properties__:
++            pattern_adapters = None
++            additional_adapter = None
++            for key, value in data.items():
++                if key in rule['declared_properties']:
++                    continue
++                if any(
++                    re.search(pattern, key) for pattern in rule['rejected_patterns']
++                ):
++                    raise ValueError(
++                        f'Property {key!r} is not allowed by patternProperties'
++                    )
++                matched = False
++                for index, (pattern, value_type) in enumerate(
++                    rule['pattern_properties'],
++                ):
++                    if not re.search(pattern, key):
++                        continue
++                    matched = True
++                    if pattern_adapters is None:
++                        pattern_adapters = {}
++                    if (adapter := pattern_adapters.get(index)) is None:
++                        adapter = TypeAdapter(value_type)
++                        pattern_adapters[index] = adapter
++                    value = adapter.validate_python(value)
++                if matched:
++                    if values is data:
++                        values = dict(data)
++                    values[key] = value
++                    continue
++                if rule['additional_property_type'] is not None:
++                    if additional_adapter is None:
++                        additional_adapter = TypeAdapter(
++                            rule['additional_property_type'],
++                        )
++                    if values is data:
++                        values = dict(data)
++                    values[key] = additional_adapter.validate_python(value)
++                    continue
++                if not rule['allow_unmatched']:
++                    raise ValueError(f'Unexpected property {key!r}')
++        return values
++
++
++class Box(BaseModel):
++    holder: Holder | None = None
++    n: int | None = None
++
++
++class Holder(_JsonSchemaRuntimeValidationBase):
++    model_config = ConfigDict(
++        extra='allow',
++    )
++
++    __json_schema_pattern_properties__: ClassVar[tuple[Any, ...]] = (
++        {
++            'declared_properties': (),
++            'rejected_patterns': (),
++            'pattern_properties': (('^b', Box),),
++            'additional_property_type': None,
++            'allow_unmatched': True,
++        },
++    )
+diff --git a/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[class]/common.py b/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[class]/common.py
+new file mode 100644
+index 0000000000..7e730317a2
+--- /dev/null
++++ b/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[class]/common.py
+@@ -0,0 +1,6 @@
++# generated by datamodel-codegen:
++#   filename:  rule_type_module_cycle.json
++
++from ._internal import Box
++
++__all__ = ["Box"]
+diff --git a/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[class]/other.py b/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[class]/other.py
+new file mode 100644
+index 0000000000..139a8d17b8
+--- /dev/null
++++ b/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[class]/other.py
+@@ -0,0 +1,6 @@
++# generated by datamodel-codegen:
++#   filename:  rule_type_module_cycle.json
++
++from ._internal import Holder
++
++__all__ = ["Holder"]
+diff --git a/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[use-type-alias].payloads.txt b/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[use-type-alias].payloads.txt
+new file mode 100644
+index 0000000000..b2acc3a339
+--- /dev/null
++++ b/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[use-type-alias].payloads.txt
+@@ -0,0 +1,4 @@
++valid: accepted
++invalid box: accepted
++invalid box: accepted
++invalid box: rejected (int_parsing)
+diff --git a/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[use-type-alias]/__init__.py b/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[use-type-alias]/__init__.py
+new file mode 100644
+index 0000000000..71822b7ea4
+--- /dev/null
++++ b/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[use-type-alias]/__init__.py
+@@ -0,0 +1,12 @@
++# generated by datamodel-codegen:
++#   filename:  alias_rule_type_module_cycle.json
++
++from __future__ import annotations
++
++from pydantic import BaseModel
++
++from ._internal import Box
++
++
++class Model(BaseModel):
++    box: Box | None = None
+diff --git a/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[use-type-alias]/_internal.py b/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[use-type-alias]/_internal.py
+new file mode 100644
+index 0000000000..3979624daa
+--- /dev/null
++++ b/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[use-type-alias]/_internal.py
+@@ -0,0 +1,17 @@
++# generated by datamodel-codegen:
++#   filename:  _internal
++
++from __future__ import annotations
++
++from typing import Any
++
++from pydantic import BaseModel, RootModel
++
++
++class Box(BaseModel):
++    holder: Holder | None = None
++    n: int | None = None
++
++
++class Holder(RootModel[dict[str, Any]]):
++    root: dict[str, Any]
+diff --git a/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[use-type-alias]/common.py b/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[use-type-alias]/common.py
+new file mode 100644
+index 0000000000..154fd3319f
+--- /dev/null
++++ b/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[use-type-alias]/common.py
+@@ -0,0 +1,6 @@
++# generated by datamodel-codegen:
++#   filename:  alias_rule_type_module_cycle.json
++
++from ._internal import Box
++
++__all__ = ["Box"]
+diff --git a/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[use-type-alias]/other.py b/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[use-type-alias]/other.py
+new file mode 100644
+index 0000000000..76ce6f4148
+--- /dev/null
++++ b/tests/data/expected/main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[use-type-alias]/other.py
+@@ -0,0 +1,6 @@
++# generated by datamodel-codegen:
++#   filename:  alias_rule_type_module_cycle.json
++
++from ._internal import Holder
++
++__all__ = ["Holder"]
+diff --git a/tests/data/jsonschema/object_maps/alias_rule_type_module_cycle.json b/tests/data/jsonschema/object_maps/alias_rule_type_module_cycle.json
+new file mode 100644
+index 0000000000..6e5c782890
+--- /dev/null
++++ b/tests/data/jsonschema/object_maps/alias_rule_type_module_cycle.json
+@@ -0,0 +1,35 @@
++{
++  "$schema": "https://json-schema.org/draft/2020-12/schema",
++  "title": "Model",
++  "type": "object",
++  "properties": {
++    "box": {
++      "$ref": "#/$defs/common.Box"
++    }
++  },
++  "$defs": {
++    "common.Box": {
++      "type": "object",
++      "properties": {
++        "holder": {
++          "$ref": "#/$defs/other.Holder"
++        },
++        "n": {
++          "type": "integer"
++        }
++      }
++    },
++    "other.Holder": {
++      "type": "object",
++      "patternProperties": {
++        "^b": {
++          "$ref": "#/$defs/common.Box"
++        }
++      },
++      "additionalProperties": {
++        "type": "string",
++        "maxLength": 3
++      }
++    }
++  }
++}
+diff --git a/tests/data/jsonschema/object_maps/rule_type_module_cycle.json b/tests/data/jsonschema/object_maps/rule_type_module_cycle.json
+new file mode 100644
+index 0000000000..99d386f340
+--- /dev/null
++++ b/tests/data/jsonschema/object_maps/rule_type_module_cycle.json
+@@ -0,0 +1,31 @@
++{
++  "$schema": "https://json-schema.org/draft/2020-12/schema",
++  "title": "Model",
++  "type": "object",
++  "properties": {
++    "box": {
++      "$ref": "#/$defs/common.Box"
++    }
++  },
++  "$defs": {
++    "common.Box": {
++      "type": "object",
++      "properties": {
++        "holder": {
++          "$ref": "#/$defs/other.Holder"
++        },
++        "n": {
++          "type": "integer"
++        }
++      }
++    },
++    "other.Holder": {
++      "type": "object",
++      "patternProperties": {
++        "^b": {
++          "$ref": "#/$defs/common.Box"
++        }
++      }
++    }
++  }
++}
+diff --git a/tests/data/payloads/object_maps/alias_rule_type_module_cycle.json b/tests/data/payloads/object_maps/alias_rule_type_module_cycle.json
+new file mode 100644
+index 0000000000..ca67f24cce
+--- /dev/null
++++ b/tests/data/payloads/object_maps/alias_rule_type_module_cycle.json
+@@ -0,0 +1,36 @@
++{
++  "valid": {
++    "box": {
++      "holder": {
++        "b1": {
++          "n": 1
++        },
++        "z": "abc"
++      },
++      "n": 2
++    }
++  },
++  "invalid": [
++    {
++      "box": {
++        "holder": {
++          "b1": {
++            "n": "x"
++          }
++        }
++      }
++    },
++    {
++      "box": {
++        "holder": {
++          "z": "abcd"
++        }
++      }
++    },
++    {
++      "box": {
++        "n": "x"
++      }
++    }
++  ]
++}
+diff --git a/tests/data/payloads/object_maps/rule_type_module_cycle.json b/tests/data/payloads/object_maps/rule_type_module_cycle.json
+new file mode 100644
+index 0000000000..386e08000e
+--- /dev/null
++++ b/tests/data/payloads/object_maps/rule_type_module_cycle.json
+@@ -0,0 +1,39 @@
++{
++  "valid": {
++    "box": {
++      "holder": {
++        "b1": {
++          "n": 1,
++          "holder": {
++            "b2": {}
++          }
++        },
++        "z": 1
++      },
++      "n": 2
++    }
++  },
++  "invalid": [
++    {
++      "box": {
++        "holder": {
++          "b1": {
++            "n": "x"
++          }
++        }
++      }
++    },
++    {
++      "box": {
++        "holder": {
++          "b1": 3
++        }
++      }
++    },
++    {
++      "box": {
++        "n": "x"
++      }
++    }
++  ]
++}
+diff --git a/tests/main/jsonschema/test_object_maps.py b/tests/main/jsonschema/test_object_maps.py
+index 575749a59b..5c96d24c72 100644
+--- a/tests/main/jsonschema/test_object_maps.py
++++ b/tests/main/jsonschema/test_object_maps.py
+@@ -457,6 +457,38 @@ def test_object_maps_schema_validators_cross_module_rule_types(output_dir: Path,
+     assert_output(_payload_verdicts(output_dir, "pydantic_v2.BaseModel", payloads), name="payloads")
+ 
+ 
++@pytest.mark.parametrize(
++    ("name", "extra_args"),
++    [
++        pytest.param("rule_type_module_cycle", [], id="class"),
++        pytest.param("alias_rule_type_module_cycle", ["--use-type-alias"], id="use-type-alias"),
++    ],
++)
++def test_object_maps_schema_validators_rule_type_module_cycle(
++    output_dir: Path, name: str, extra_args: list[str]
++) -> None:
++    """Merge the modules that a validator rule type closes a cycle of into ``_internal``, as a field type closes one.
++
++    ``common.Box`` holds ``other.Holder``, whose rule names ``Box``: the class body evaluates the rule as the module
++    runs, so the two modules imported each other and the package failed to import. Under ``--use-type-alias``
++    ``Holder`` is an alias written as a class for its rules only once every module is processed.
++    """
++    input_path = OBJECT_MAPS / f"{name}.json"
++    run_main_and_assert(
++        input_path=input_path,
++        output_path=output_dir,
++        input_file_type="jsonschema",
++        extra_args=["--formatters", "builtin", "--disable-timestamp", "--generate-schema-validators", *extra_args],
++    )
++    payloads = json.loads((PAYLOADS / f"{name}.json").read_text())
++    validator = Draft202012Validator(json.loads(input_path.read_text()))
++    validator.validate(payloads["valid"])
++    for change in payloads["invalid"]:
++        with pytest.raises(SchemaValidationError):
++            validator.validate({**payloads["valid"], **change})
++    assert_output(_payload_verdicts(output_dir, "pydantic_v2.BaseModel", payloads), name="payloads")
++
++
+ @pytest.mark.parametrize(
+     "extra_args",
+     [
+diff --git a/tests/main/jsonschema/test_object_maps.refs b/tests/main/jsonschema/test_object_maps.refs
+index f332638ef8..86436c1501 100644
+--- a/tests/main/jsonschema/test_object_maps.refs
++++ b/tests/main/jsonschema/test_object_maps.refs
+@@ -1476,6 +1476,11 @@ recursive_cycle	main/jsonschema/object_maps/schema_validators_recursive_values[r
+ recursive_cycle	main/jsonschema/object_maps/schema_validators_recursive_values[recursive_cycle].py
+ recursive_pattern	main/jsonschema/object_maps/schema_validators_recursive_values[recursive_pattern].payloads.txt
+ recursive_pattern	main/jsonschema/object_maps/schema_validators_recursive_values[recursive_pattern].py
++[test_object_maps_schema_validators_rule_type_module_cycle]
++class	main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[class].payloads.txt
++class	main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[class]/
++use-type-alias	main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[use-type-alias].payloads.txt
++use-type-alias	main/jsonschema/object_maps/schema_validators_rule_type_module_cycle[use-type-alias]/
+ [test_object_maps_schema_validators_same_name_rule_types]
+ tree-scope	main/jsonschema/object_maps/schema_validators_same_name_rule_types[tree-scope].payloads.txt
+ tree-scope	main/jsonschema/object_maps/schema_validators_same_name_rule_types[tree-scope]/

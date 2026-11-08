@@ -1,0 +1,19 @@
+{
+ "number": 14073,
+ "title": "Defer formatting discarded errors during nested union serialization",
+ "body": "> This issue was posted by Codex Desktop using gpt-6.1-sol on behalf of David.\n\nSerializing a valid dataclass subclass through `str | list[str | Content]` calls its `__repr__` twice, although serialization succeeds without warnings. This becomes expensive when the representation includes large byte payloads.\n\nReproduced on Pydantic 2.13.5 / pydantic-core 2.46.5 and current Pydantic main `37dc34b4f001191b4f3db707cc52bac95baf17f0` (2.15.0a0+dev / core 2.50.0).\n\n<details>\n<summary>Minimal reproduction</summary>\n\n```python\nfrom pydantic import TypeAdapter\nfrom pydantic.dataclasses import dataclass\n\ncalls = []\n\n@dataclass\nclass Content:\n    data: bytes\n\n@dataclass\nclass Image(Content):\n    def __repr__(self):\n        calls.append(1)\n        return f'Image(data={self.data!r})'\n\nvalue = [Image(data=b'abc')]\nadapter = TypeAdapter(str | list[str | Content])\nprint(adapter.dump_json(value, warnings='error'))\nprint(len(calls))\n# b'[{\"data\":\"abc\"}]'\n# 2\n```\n\nThe same case calls `repr` zero times when the annotation is `list[str | Content]`, without the outer union. `dump_python` also reproduces the eager calls.\n\n</details>\n\nThe nested union fails its strict pass because the value is a subclass. `UnionChoices::serialize` calls `union_serialization_unexpected_value`, which immediately joins the child exceptions with `ToString::to_string`. The outer union then succeeds during its lax pass and discards those formatted errors.\n\nAffected source: [union.rs at the tested commit](https://github.com/pydantic/pydantic/blob/37dc34b4f001191b4f3db707cc52bac95baf17f0/pydantic-core/src/serializers/type_serializers/union.rs#L380-L416).\n\n[pydantic-core #1652](https://github.com/pydantic/pydantic-core/pull/1652) deferred formatting individual unexpected values, but the nested aggregate still formats eagerly. [pydantic-core #1649](https://github.com/pydantic/pydantic-core/issues/1649) describes the earlier case.\n\nA local prototype retaining child exceptions until `__str__` removes the unnecessary calls without changing strict/lax branch selection. It also removes five repr calls in the downstream [Pydantic AI #11138](https://github.com/pydantic/pydantic-ai/issues/11138) example. Output, final warning/error text, filtering, and metadata serializer counts match the unmodified upstream build in the executed probes.\n\nThe prototype is not ready for a PR: a wrap serializer can catch an intermediate aggregate, so its exception protocol needs care. Constructing that aggregate directly currently changes `.args` from `(message, None, None, None)` to `()`. Retained exceptions also need correct GC traversal. The intended fix is lazy formatting while preserving those observable details.\n",
+ "html_url": "https://github.com/pydantic/pydantic/issues/14073",
+ "labels": [
+  {
+   "id": 1459150269,
+   "node_id": "MDU6TGFiZWwxNDU5MTUwMjY5",
+   "url": "https://api.github.com/repos/pydantic/pydantic/labels/topic-performance",
+   "name": "topic-performance",
+   "color": "24e5b8",
+   "default": false,
+   "description": "",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

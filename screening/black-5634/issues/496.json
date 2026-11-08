@@ -1,0 +1,41 @@
+{
+ "number": 496,
+ "title": "empty lines at end of file trimmed even with fmt: off",
+ "body": "Operating system: Linux Mint\r\nPython version: 3.6.6\r\n*Black* version: latest\r\nDoes also happen on master: yes\r\n\r\nThe following file:\r\n```\r\n# fmt: off\r\n\r\nprint(\"hello\")\r\n\r\n```\r\ngets trimmed to:\r\n```\r\n# fmt: off\r\n\r\nprint(\"hello\")\r\n```\r\n\r\nIOW, if the file ends with empty lines, they are removed.",
+ "html_url": "https://github.com/psf/black/issues/496",
+ "labels": [
+  {
+   "id": 867432792,
+   "node_id": "MDU6TGFiZWw4Njc0MzI3OTI=",
+   "url": "https://api.github.com/repos/psf/black/labels/T:%20bug",
+   "name": "T: bug",
+   "color": "d73a4a",
+   "default": false,
+   "description": "Something isn't working",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 879629035,
+   "node_id": "MDU6TGFiZWw4Nzk2MjkwMzU=",
+   "url": "https://api.github.com/repos/psf/black/labels/F:%20empty%20lines",
+   "name": "F: empty lines",
+   "color": "bfd4f2",
+   "default": false,
+   "description": "Wasting vertical space efficiently.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 3042738224,
+   "node_id": "MDU6TGFiZWwzMDQyNzM4MjI0",
+   "url": "https://api.github.com/repos/psf/black/labels/F:%20fmtoff",
+   "name": "F: fmtoff",
+   "color": "BFD4F2",
+   "default": false,
+   "description": "fmt: off implementation",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

@@ -1,0 +1,30 @@
+{
+ "number": 5486,
+ "title": "Data-backed File names its resource URI after the MIME subtype, so format=\"txt\" gives resource.plain",
+ "body": "### What happened?\n\nA data-backed `File` builds the embedded resource URI from the MIME subtype rather than the `format` it was given. `File(data=..., format=\"txt\")` resolves to `text/plain` and is exposed as `file:///resource.plain`; `format=\"md\"` becomes `file:///resource.markdown`. The same happens with a `name` that has no extension (`name=\"README\", format=\"md\"` -> `file:///README.markdown`). `format=\"pdf\"` and `format=\"csv\"` are fine because their subtype happens to equal the extension. I expected the extension to follow the format: `resource.txt`, `resource.md`, `README.md`.\n\nThe `md` case changed with #5334 (before it, `format=\"md\"` produced `file:///resource.md`); the `txt` case predates it.\n\nDisclosure: found, reproduced and the draft fix tested locally with the help of an AI coding agent (Claude Code); reviewed before filing.\n\n### Example Code\n\n```python\nfrom fastmcp.utilities.types import File\n\nfor kwargs in [\n    dict(format=\"txt\"),\n    dict(format=\"md\"),\n    dict(format=\"md\", name=\"README\"),\n]:\n    resource = File(data=b\"hello\", **kwargs).to_resource_content().resource\n    print(kwargs, resource.mime_type, resource.uri)\n\n# {'format': 'txt'}                  text/plain     file:///resource.plain\n# {'format': 'md'}                   text/markdown  file:///resource.markdown\n# {'format': 'md', 'name': 'README'} text/markdown  file:///README.markdown\n```\n\n### Version Information\n\n```\nFastMCP version:                                           4.0.12.dev59+5baeacfe\nMCP version:                                                               2.0.0\nPython version:                                                          3.12.13\nPlatform:                                           macOS-15.3.1-arm64-arm-64bit\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5486",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11739863688,
+   "node_id": "LA_kwDONWxnec8AAAACu8AaiA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/low-priority",
+   "name": "low-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

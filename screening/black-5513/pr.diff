@@ -1,0 +1,191 @@
+diff --git a/CHANGES.md b/CHANGES.md
+index cffe8927aea..f7a26b80b53 100644
+--- a/CHANGES.md
++++ b/CHANGES.md
+@@ -43,6 +43,9 @@
+ 
+ - Enable the cache when using `--diff` to skip unmodified files and record unmodified
+   files as well-formatted (#5499)
++- Emit a clear error instead of a confusing `OSError: AF_UNIX path too long` traceback
++  when running `--diff` in environments where the temporary directory path is too long
++  (#5513)
+ 
+ ### Packaging
+ 
+diff --git a/src/black/concurrency.py b/src/black/concurrency.py
+index bba36d180aa..558d6546300 100644
+--- a/src/black/concurrency.py
++++ b/src/black/concurrency.py
+@@ -11,6 +11,7 @@
+ import os
+ import signal
+ import sys
++import tempfile
+ import traceback
+ from collections.abc import Iterable
+ from concurrent.futures import Executor, ProcessPoolExecutor, ThreadPoolExecutor
+@@ -156,6 +157,20 @@ def reformat_many(
+             executor.shutdown()
+ 
+ 
++def _is_tempdir_too_long_for_unix_sockets() -> bool:
++    """Return True if temp directory path is too long for Unix domain sockets.
++
++    On POSIX systems, Unix domain sockets created by multiprocessing.Manager()
++    must fit within sockaddr_un.sun_path (104 bytes on macOS/BSD, 108 bytes on Linux).
++    multiprocessing adds ~35 characters (/pymp-XXXXXXXX/listener-YYYYYYYY).
++    """
++    if sys.platform == "win32":
++        return False
++    else:
++        max_socket_path_length = 108 if sys.platform.startswith("linux") else 104
++        return len(tempfile.gettempdir()) + 35 >= max_socket_path_length
++
++
+ async def schedule_formatting(
+     sources: set[Path],
+     fast: bool,
+@@ -194,8 +209,23 @@ async def schedule_formatting(
+     if write_back in (WriteBack.DIFF, WriteBack.COLOR_DIFF):
+         # For diff output, we need locks to ensure we don't interleave output
+         # from different processes.
+-        manager = Manager()
+-        lock = manager.Lock()
++        if _is_tempdir_too_long_for_unix_sockets():
++            err(
++                "Cannot start multiprocessing manager for --diff because the temporary"
++                " directory path is too long for Unix domain sockets (AF_UNIX path"
++                " limit). Please set TMPDIR to a shorter path."
++            )
++            sys.exit(1)
++
++        try:
++            manager = Manager()
++            lock = manager.Lock()
++        except (OSError, EOFError) as e:
++            err(
++                f"Cannot start multiprocessing manager for --diff: {e}. "
++                "Please set TMPDIR to a shorter path."
++            )
++            sys.exit(1)
+ 
+     try:
+         tasks = {
+diff --git a/tests/test_concurrency_manager_shutdown.py b/tests/test_concurrency_manager_shutdown.py
+index 18758da476b..588725cedb4 100644
+--- a/tests/test_concurrency_manager_shutdown.py
++++ b/tests/test_concurrency_manager_shutdown.py
+@@ -1,10 +1,14 @@
+ from __future__ import annotations
+ 
+ import asyncio
++import sys
++import tempfile
+ from concurrent.futures import ThreadPoolExecutor
+ from pathlib import Path
+ from typing import Any, Optional
+ 
++import pytest
++
+ import black.concurrency as concurrency
+ from black import Mode, WriteBack
+ from black.report import Report
+@@ -64,3 +68,98 @@ async def run() -> None:
+     asyncio.run(run())
+ 
+     assert fake_manager.shutdown_called is True
++
++
++def test_is_tempdir_too_long_for_unix_sockets(monkeypatch: Any) -> None:
++    monkeypatch.setattr(sys, "platform", "win32")
++    monkeypatch.setattr(tempfile, "gettempdir", lambda: "/long" * 50)
++    assert concurrency._is_tempdir_too_long_for_unix_sockets() is False
++
++    monkeypatch.setattr(sys, "platform", "darwin")
++    monkeypatch.setattr(tempfile, "gettempdir", lambda: "/tmp")
++    assert concurrency._is_tempdir_too_long_for_unix_sockets() is False
++
++    monkeypatch.setattr(tempfile, "gettempdir", lambda: "/var/folders/" + "a" * 80)
++    assert concurrency._is_tempdir_too_long_for_unix_sockets() is True
++
++    monkeypatch.setattr(sys, "platform", "linux")
++    monkeypatch.setattr(tempfile, "gettempdir", lambda: "/tmp")
++    assert concurrency._is_tempdir_too_long_for_unix_sockets() is False
++
++    monkeypatch.setattr(tempfile, "gettempdir", lambda: "/tmp/" + "a" * 80)
++    assert concurrency._is_tempdir_too_long_for_unix_sockets() is True
++
++
++def test_schedule_formatting_long_tempdir_error(
++    monkeypatch: Any, tmp_path: Path
++) -> None:
++    monkeypatch.setattr(sys, "platform", "darwin")
++    monkeypatch.setattr(tempfile, "gettempdir", lambda: "/very/long/temp/dir" * 10)
++
++    err_messages: list[str] = []
++    monkeypatch.setattr(concurrency, "err", lambda msg: err_messages.append(msg))
++
++    src = tmp_path / "a.py"
++    src.write_text("x=1\n", encoding="utf8")
++
++    async def run() -> None:
++        loop = asyncio.get_running_loop()
++        with ThreadPoolExecutor(max_workers=1) as executor:
++            await concurrency.schedule_formatting(
++                sources={src},
++                fast=False,
++                write_back=WriteBack.DIFF,
++                mode=Mode(),
++                report=Report(),
++                loop=loop,
++                executor=executor,
++                no_cache=True,
++            )
++
++    with pytest.raises(SystemExit) as exc_info:
++        asyncio.run(run())
++
++    assert exc_info.value.code == 1
++    assert any("AF_UNIX path limit" in m for m in err_messages)
++
++
++@pytest.mark.parametrize(
++    "exc",
++    [OSError("AF_UNIX path too long"), EOFError()],
++    ids=["oserror", "eoferror"],
++)
++def test_schedule_formatting_manager_failure_error(
++    monkeypatch: Any, tmp_path: Path, exc: Exception
++) -> None:
++    def failing_manager() -> Any:
++        raise exc
++
++    monkeypatch.setattr(concurrency, "Manager", failing_manager)
++
++    err_messages: list[str] = []
++    monkeypatch.setattr(concurrency, "err", lambda msg: err_messages.append(msg))
++
++    src = tmp_path / "a.py"
++    src.write_text("x=1\n", encoding="utf8")
++
++    async def run() -> None:
++        loop = asyncio.get_running_loop()
++        with ThreadPoolExecutor(max_workers=1) as executor:
++            await concurrency.schedule_formatting(
++                sources={src},
++                fast=False,
++                write_back=WriteBack.DIFF,
++                mode=Mode(),
++                report=Report(),
++                loop=loop,
++                executor=executor,
++                no_cache=True,
++            )
++
++    with pytest.raises(SystemExit) as exc_info:
++        asyncio.run(run())
++
++    assert exc_info.value.code == 1
++    assert any(
++        "Cannot start multiprocessing manager for --diff" in m for m in err_messages
++    )

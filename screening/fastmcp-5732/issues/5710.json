@@ -1,0 +1,30 @@
+{
+ "number": 5710,
+ "title": "list_resources/list_resource_templates/list_prompts dispatch middleware with message={} while list_tools sends a typed request model",
+ "body": "### What happened?\n\nThe four typed list hooks on `Middleware` declare `context.message` as a request model: `on_list_tools` / `on_list_resources` / `on_list_resource_templates` / `on_list_prompts` are typed `MiddlewareContext[mt.ListToolsRequest]` / `[mt.ListResourcesRequest]` / `[mt.ListResourceTemplatesRequest]` / `[mt.ListPromptsRequest]` (`fastmcp_slim/fastmcp/server/middleware/middleware.py:262`-`285`, same signatures in the middleware docs). At runtime `on_list_tools` receives `ListToolsRequest(method=\"tools/list\")`, but the other three receive a bare `{}`, so a middleware written against the declared types can read `context.message.method` on `tools/list` yet hits `AttributeError` on the other three list methods.\n\nOutput of the example below:\n\n```\non_list_tools                message type=ListToolsRequest       .method=tools/list\non_list_resources            message type=dict                   .method=<AttributeError: no .method on dict>\non_list_resource_templates   message type=dict                   .method=<AttributeError: no .method on dict>\non_list_prompts              message type=dict                   .method=<AttributeError: no .method on dict>\n```\n\nThe same drift shows up in the bundled `StructuredLoggingMiddleware(include_payloads=True)`: `tools/list` logs `payload {\"method\":\"tools/list\",\"params\":null}` with `payload_type ListToolsRequest`, while `resources/list` and `prompts/list` log `payload {}` with `payload_type dict`.\n\nExpected: all four hooks receive their declared request models, as the tools path already does.\n\nWhere it comes from (checked on current `main`, e2fcc412): `list_tools` builds `MiddlewareContext(message=mcp_types.ListToolsRequest(method=\"tools/list\"))` (`fastmcp_slim/fastmcp/server/server.py:835`), but `list_resources`, `list_resource_templates`, and `list_prompts` pass `message={}` (`fastmcp_slim/fastmcp/server/server.py:976`, `:1111`, `:1245`).\n\nI searched open issues/PRs and didn't find a prior report of this. Happy to open a PR that constructs the three declared request models at those sites, mirroring the tools path.\n\n### Example Code\n\n```python\nimport anyio\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.server.middleware.middleware import Middleware\n\n\nclass InspectListMessageMiddleware(Middleware):\n    async def _report(self, hook: str, context) -> None:\n        message = context.message\n        try:\n            method = message.method  # attribute on every typed mcp request model\n        except AttributeError:\n            method = f\"<AttributeError: no .method on {type(message).__name__}>\"\n        print(f\"{hook:<28} message type={type(message).__name__:<22} \"\n              f\".method={method}\")\n\n    async def on_list_tools(self, context, call_next):\n        await self._report(\"on_list_tools\", context)\n        return await call_next(context)\n\n    async def on_list_resources(self, context, call_next):\n        await self._report(\"on_list_resources\", context)\n        return await call_next(context)\n\n    async def on_list_resource_templates(self, context, call_next):\n        await self._report(\"on_list_resource_templates\", context)\n        return await call_next(context)\n\n    async def on_list_prompts(self, context, call_next):\n        await self._report(\"on_list_prompts\", context)\n        return await call_next(context)\n\n\nasync def main() -> None:\n    mcp = FastMCP(\"t\")\n    mcp.add_middleware(InspectListMessageMiddleware())\n\n    @mcp.tool\n    def t1() -> str:\n        return \"ok\"\n\n    async with Client(mcp, mode=\"legacy\") as client:\n        await client.list_tools()\n        await client.list_resources()\n        await client.list_resource_templates()\n        await client.list_prompts()\n\n\nif __name__ == \"__main__\":\n    anyio.run(main)\n```\n\n### Version Information\n\n```\nFastMCP version: 0.0.1.dev53+e2fcc412 (source checkout of main @ e2fcc412001ff7414095c5dc282f94c70299a612)\nMCP version: 2.0.0\nPython version: 3.12.14\nPlatform: macOS-26.6.2-arm64\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5710",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

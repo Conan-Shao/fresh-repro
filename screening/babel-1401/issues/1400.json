@@ -1,0 +1,7 @@
+{
+ "number": 1400,
+ "title": "format_timedelta loses fractional seconds and rounds negative durations asymmetrically",
+ "body": "## Reproduction\n\nOn unchanged master `e2a17919f0eb988bfea2883b00793ca4d5d37c4f`:\n\n```python\nfrom datetime import timedelta\nfrom babel.dates import format_timedelta\n\nformat_timedelta(timedelta(seconds=0.5), locale=\"en\", add_direction=True)\n# 'in 0 seconds'\nformat_timedelta(timedelta(seconds=-0.5), locale=\"en\", add_direction=True)\n# '1 second ago'\nformat_timedelta(timedelta(seconds=1.9), locale=\"en\")\n# '1 second'\nformat_timedelta(timedelta(seconds=-1.9), locale=\"en\")\n# '2 seconds'\n```\n\n`timedelta.days * 86400 + timedelta.seconds` omits microseconds and floors negative durations. This makes magnitude rounding asymmetric and can even choose a different unit: plus 50.999999 seconds becomes “50 seconds”, while minus the same magnitude becomes “1 minute”.\n\nUsing `delta.total_seconds()` preserves the fractional value and sign for the existing rounding, threshold and minimum-granularity logic. Tests cover both signs, direction on/off, rounding boundaries, the minute threshold and integer/zero/large-duration controls. Against unchanged master, sixteen cases fail and twenty-eight controls pass. Investigated with AI assistance; a focused tested PR will follow.\n",
+ "html_url": "https://github.com/python-babel/babel/issues/1400",
+ "labels": []
+}

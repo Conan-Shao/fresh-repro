@@ -1,0 +1,7 @@
+{
+ "number": 1935,
+ "title": "`lines_before_import` adds newlines above module's docstring when used with `float_to_top`",
+ "body": "Using MacOS, python `3.7.11`, isort `5.10.1`, and the following config in `pyproject.toml`:\r\n\r\n```toml\r\n[tool.isort]\r\nlines_before_imports = 1\r\nfloat_to_top = true\r\n```\r\n\r\nBefore running `isort tmp.py`:\r\n\r\n```python\r\n\"\"\"\r\nTmp module.\r\n\"\"\"\r\nimport os\r\nos.getcwd()\r\n```\r\n\r\nAfter:\r\n\r\n```python\r\n  \r\n\"\"\"\r\nTmp module.\r\n\"\"\"\r\n\r\nimport os\r\n\r\nos.getcwd()\r\n```\r\n\r\n(note the added leading empty line)",
+ "html_url": "https://github.com/PyCQA/isort/issues/1935",
+ "labels": []
+}

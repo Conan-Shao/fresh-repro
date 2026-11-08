@@ -1,0 +1,19 @@
+{
+ "number": 985,
+ "title": "`RELATIVE_BASE` memory leak",
+ "body": "Minimal code:\r\n\r\n```python\r\nfrom dateparser import parse\r\n\r\nwhile True:\r\n    ret = parse('24 august', settings={'RELATIVE_BASE': datetime.now()})\r\n```\r\n\r\nSince for each new relative_base, a new settings object is created and cached, memory grows VERY quickly.\r\n",
+ "html_url": "https://github.com/scrapinghub/dateparser/issues/985",
+ "labels": [
+  {
+   "id": 150972439,
+   "node_id": "MDU6TGFiZWwxNTA5NzI0Mzk=",
+   "url": "https://api.github.com/repos/scrapinghub/dateparser/labels/Type:%20Enhancement",
+   "name": "Type: Enhancement",
+   "color": "84b6eb",
+   "default": false,
+   "description": "",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

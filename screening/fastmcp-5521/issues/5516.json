@@ -1,0 +1,30 @@
+{
+ "number": 5516,
+ "title": "ProxyProvider can roll back a newer tool cache when list requests finish out of order",
+ "body": "### What happened?\n\nProblem\n\nOverlapping explicit tool-list requests can leave ProxyProvider's shared lookup cache older than a listing that already completed successfully. If an earlier request captures the old backend catalog and is delayed, a later request can return and cache a newly added tool; when the earlier request finally returns, it overwrites that cache with the old catalog. A subsequent call to the newly listed tool then fails with Unknown tool until another list refresh repairs the cache.\n\n## Reproduction\n\nUse a backend that initially exposes old_tool and a ProxyProvider with a positive cache_ttl. Start proxy.list_tools() and pause its client after the backend listing has returned old_tool but before ProxyProvider stores the result. Add newly_added_tool to the backend, complete a second proxy.list_tools(), then release the first request. The second list contains both tools, but the first request replaces the shared cache with only old_tool. Calling proxy.call_tool(\"newly_added_tool\", {}) raises NotFoundError; a further list refresh makes the call succeed.\n\nThis schedule reproduced in three fresh processes with the current main implementation. A deterministic reproducer is included in the report's companion local evidence.\n\n## Expected behavior\n\nA result captured before a newer successful listing should not overwrite the shared lookup cache committed by that newer listing. The delayed request may still return its own captured listing to its caller.\n\n## Related work\n\nIssue #5228 and open PR #5479 concern cache_ttl behavior for explicit listings. This report concerns out-of-order cache commits; the current PR diff does not appear to guard that case.\n\n\n### Example Code\n\n```Python\n\n```\n\n### Version Information\n\n```Text\n- FastMCP main: `5baeacfe20eca735cb949564b4915f93a622b916`\n- Python: 3.12.15\n- OS: macOS 15.0.1 arm64\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5516",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

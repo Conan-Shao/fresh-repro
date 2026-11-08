@@ -1,0 +1,14 @@
+diff --git a/pint/facets/numpy/quantity.py b/pint/facets/numpy/quantity.py
+index 89a4f9587..a7c3633f4 100644
+--- a/pint/facets/numpy/quantity.py
++++ b/pint/facets/numpy/quantity.py
+@@ -421,6 +421,9 @@ def to_compact(
+             power = np.ceil(np.log10(np.abs(magnitude)) / float(unit_power) / 3) * 3
+ 
+         finite_powers = power[np.isfinite(power)]
++        if finite_powers.size == 0:
++            # Only zeros, nan and inf: there is no prefix to pick.
++            return self
+         pivot = (
+             finite_powers[np.argmax(np.abs(finite_powers))]
+             if maximumPrefix

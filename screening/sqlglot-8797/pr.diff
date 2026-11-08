@@ -1,0 +1,113 @@
+diff --git a/sqlglot/generator.py b/sqlglot/generator.py
+index b9501e8252..54ae413062 100644
+--- a/sqlglot/generator.py
++++ b/sqlglot/generator.py
+@@ -333,6 +333,9 @@ class Generator:
+     # Whether MERGE ... WHEN MATCHED/NOT MATCHED THEN UPDATE/INSERT ... WHERE is supported
+     SUPPORTS_MERGE_WHERE = False
+ 
++    # Whether MERGE uses ALL BY NAME instead of a star to update or insert all columns
++    MERGE_ALL_BY_NAME = False
++
+     # Whether the INTERVAL expression works only with values like '1 day'
+     SINGLE_STRING_INTERVAL = False
+ 
+@@ -5015,13 +5018,27 @@ def when_sql(self, expression: exp.When) -> str:
+ 
+         then_expression = expression.args.get("then")
+         if isinstance(then_expression, exp.Insert):
+-            this = self.sql(then_expression, "this")
++            this = (
++                "ALL BY NAME"
++                if self.MERGE_ALL_BY_NAME and isinstance(then_expression.this, exp.Star)
++                else self.sql(then_expression, "this")
++            )
+             this = f"INSERT {this}" if this else "INSERT"
+             then = self.sql(then_expression, "expression")
+             then = f"{this} VALUES {then}" if then else this
+         elif isinstance(then_expression, exp.Update):
+             if isinstance(then_expression.args.get("expressions"), exp.Star):
+-                then = f"UPDATE {self.sql(then_expression, 'expressions')}"
++                then = (
++                    "UPDATE ALL BY NAME"
++                    if self.MERGE_ALL_BY_NAME
++                    else f"UPDATE {self.sql(then_expression, 'expressions')}"
++                )
++            elif (
++                self.MERGE_ALL_BY_NAME
++                and len(then_expression.expressions) == 1
++                and isinstance(then_expression.expressions[0], exp.Star)
++            ):
++                then = "UPDATE ALL BY NAME"
+             else:
+                 expressions_sql = self.expressions(then_expression)
+                 then = f"UPDATE SET{self.sep()}{expressions_sql}" if expressions_sql else "UPDATE"
+diff --git a/sqlglot/generators/snowflake.py b/sqlglot/generators/snowflake.py
+index 0b623ef6fc..21290f7c63 100644
+--- a/sqlglot/generators/snowflake.py
++++ b/sqlglot/generators/snowflake.py
+@@ -374,6 +374,7 @@ class SnowflakeGenerator(generator.Generator):
+     SELECT_KINDS: tuple[str, ...] = ()
+     PARAMETER_TOKEN = "$"
+     MATCHED_BY_SOURCE = False
++    MERGE_ALL_BY_NAME = True
+     SINGLE_STRING_INTERVAL = True
+     CAST_TO_INT_ROUNDS = True
+     JOIN_HINTS = False
+diff --git a/sqlglot/parser.py b/sqlglot/parser.py
+index 2f14208f00..a72ba661d9 100644
+--- a/sqlglot/parser.py
++++ b/sqlglot/parser.py
+@@ -9888,7 +9888,9 @@ def _parse_when_matched(self) -> exp.Whens:
+             self._match(TokenType.THEN)
+ 
+             if self._match(TokenType.INSERT):
+-                this = self._parse_star()
++                this = (
++                    exp.Star() if self._match_text_seq("ALL", "BY", "NAME") else self._parse_star()
++                )
+                 if this:
+                     then: exp.Expr | None = self.expression(exp.Insert(this=this))
+                 else:
+@@ -9905,6 +9907,8 @@ def _parse_when_matched(self) -> exp.Whens:
+                 expressions = self._parse_star()
+                 if expressions:
+                     then = self.expression(exp.Update(expressions=expressions))
++                elif self._match_text_seq("ALL", "BY", "NAME"):
++                    then = self.expression(exp.Update(expressions=[exp.Star()]))
+                 else:
+                     then = self.expression(
+                         exp.Update(
+diff --git a/tests/dialects/test_snowflake.py b/tests/dialects/test_snowflake.py
+index 7565ef7726..ee78774219 100644
+--- a/tests/dialects/test_snowflake.py
++++ b/tests/dialects/test_snowflake.py
+@@ -6935,6 +6935,28 @@ def test_encryption_functions(self):
+         self.validate_identity("TRY_DECRYPT_RAW(encrypted, key, iv, aad, 'AES-GCM')")
+         self.validate_identity("TRY_DECRYPT_RAW(encrypted, key, iv, aad, 'AES-GCM', aead)")
+ 
++    def test_merge_all_by_name(self):
++        self.validate_all(
++            "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE ALL BY NAME WHEN NOT MATCHED THEN INSERT ALL BY NAME",
++            read={
++                "databricks": "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",
++                "": "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE * WHEN NOT MATCHED THEN INSERT *",
++            },
++            write={
++                "snowflake": "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE ALL BY NAME WHEN NOT MATCHED THEN INSERT ALL BY NAME",
++                "databricks": "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *",
++            },
++        )
++        self.validate_identity(
++            "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED AND s.value > 0 THEN UPDATE ALL BY NAME WHEN MATCHED THEN DELETE WHEN NOT MATCHED AND s.value > 0 THEN INSERT ALL BY NAME"
++        )
++        self.validate_identity(
++            "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE ALL BY NAME WHEN NOT MATCHED THEN INSERT (id, value) VALUES (s.id, s.value)"
++        )
++        self.validate_identity(
++            "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET value = s.value WHEN NOT MATCHED THEN INSERT ALL BY NAME"
++        )
++
+     def test_update_statement(self):
+         self.validate_identity("UPDATE test SET t = 1 FROM t1")
+         self.validate_identity("UPDATE test SET t = 1 FROM t2 JOIN t3 ON t2.id = t3.id")

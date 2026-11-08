@@ -1,0 +1,166 @@
+diff --git a/pint/facets/context/registry.py b/pint/facets/context/registry.py
+index e5f5856b4..876e007e9 100644
+--- a/pint/facets/context/registry.py
++++ b/pint/facets/context/registry.py
+@@ -124,9 +124,36 @@ def remove_context(self, name_or_alias: str) -> objects.Context:
+ 
+         return context
+ 
++    def define(self, definition: str | type, rebuild_cache: bool = True) -> None:
++        with self._writing_to_plain_units():
++            super().define(definition, rebuild_cache)
++
++    def load_definitions(
++        self, file, is_resource: bool = False, rebuild_cache: bool = True
++    ):
++        with self._writing_to_plain_units():
++            return super().load_definitions(file, is_resource, rebuild_cache)
++
++    @contextmanager
++    def _writing_to_plain_units(self) -> Generator[None]:
++        """Write definitions to the plain units, not an active context overlay."""
++        if not self._initialized:
++            yield
++            return
++        del self._units.maps[:-1]
++        try:
++            yield
++        finally:
++            self._switch_context_cache_and_units()
++
+     def _build_cache(self, loaded_files=None) -> None:
++        # Build the plain cache without context overlays, and drop the
++        # per-context variants since they derive from the old plain cache.
++        del self._units.maps[:-1]
+         super()._build_cache(loaded_files)
+-        self._caches[()] = self._cache
++        self._caches = {(): self._cache}
++        self._context_units = {}
++        self._switch_context_cache_and_units()
+ 
+     def _switch_context_cache_and_units(self) -> None:
+         """If any of the active contexts redefine units, create variant self._cache
+@@ -145,6 +172,7 @@ def _switch_context_cache_and_units(self) -> None:
+         try:
+             self._cache = self._caches[key]
+             self._units.maps.insert(0, self._context_units[key])
++            return
+         except KeyError:
+             pass
+ 
+@@ -157,6 +185,7 @@ def _switch_context_cache_and_units(self) -> None:
+         self._units.maps.insert(0, units_overlay)
+ 
+         on_redefinition_backup = self._on_redefinition
++        cache_stale_backup = self._cache_stale
+         self._on_redefinition = "ignore"
+         try:
+             for ctx in reversed(self._active_ctx.contexts):
+@@ -164,6 +193,7 @@ def _switch_context_cache_and_units(self) -> None:
+                     self._redefine(definition)
+         finally:
+             self._on_redefinition = on_redefinition_backup
++            self._cache_stale = cache_stale_backup
+ 
+     def _redefine(self, definition: UnitDefinition) -> None:
+         """Redefine a unit from a context"""
+@@ -204,7 +234,7 @@ def _redefine(self, definition: UnitDefinition) -> None:
+         )
+ 
+         # Write into the context-specific self._units.maps[0] and self._cache.root_units
+-        self.define(definition)
++        self._helper_dispatch_adder(definition)
+ 
+     def enable_contexts(
+         self, *names_or_contexts: str | objects.Context, **kwargs: Any
+diff --git a/pint/facets/plain/registry.py b/pint/facets/plain/registry.py
+index 9d9ad05d8..6e2163804 100644
+--- a/pint/facets/plain/registry.py
++++ b/pint/facets/plain/registry.py
+@@ -317,6 +317,9 @@ def __init__(
+         #: Map contexts to RegistryCache
+         self._cache = RegistryCache()
+ 
++        #: Set when a definition is overwritten after initialization.
++        self._cache_stale = False
++
+         self._initialized = False
+ 
+     def _init_dynamic_classes(self) -> None:
+@@ -417,13 +420,17 @@ def non_int_type(self):
+     # Extending the registry with new unit definitions
+     ############
+ 
+-    def define(self, definition: str | type) -> None:
++    def define(self, definition: str | type, rebuild_cache: bool = True) -> None:
+         """Add unit to the registry.
+ 
+         Parameters
+         ----------
+         definition : str or Definition
+             a dimension, unit or prefix definition.
++        rebuild_cache : bool
++            if False, delay rebuilding the cache after a redefinition until the
++            next call to `define` or `load_definitions` that rebuilds it.
++            (Default value = True)
+         """
+ 
+         if isinstance(definition, str):
+@@ -434,6 +441,15 @@ def define(self, definition: str | type) -> None:
+         else:
+             self._helper_dispatch_adder(definition)
+ 
++        if rebuild_cache:
++            self._rebuild_cache_if_stale()
++
++    def _rebuild_cache_if_stale(self) -> None:
++        """Rebuild the cache if a definition was overwritten since it was built."""
++        if self._cache_stale:
++            self._cache_stale = False
++            self._build_cache()
++
+     ############
+     # Adders
+     # - we first provide some helpers that deal with repetitive task.
+@@ -496,6 +512,8 @@ def _helper_single_adder(
+                 raise RedefinitionError(key, type(value))
+             elif self._on_redefinition == "warn":
+                 logger.warning(f"Redefining '{key}' ({type(value)})")
++            if self._initialized:
++                self._cache_stale = True
+ 
+         target_dict[key] = value
+         if casei_target_dict is not None:
+@@ -535,7 +553,10 @@ def _add_unit(self, definition: UnitDefinition) -> None:
+         self._helper_adder(definition, self._units, self._units_casei)
+ 
+     def load_definitions(
+-        self, file: Iterable[str] | str | pathlib.Path, is_resource: bool = False
++        self,
++        file: Iterable[str] | str | pathlib.Path,
++        is_resource: bool = False,
++        rebuild_cache: bool = True,
+     ):
+         """Add units and prefixes defined in a definition text file.
+ 
+@@ -546,6 +567,10 @@ def load_definitions(
+         is_resource :
+             used to indicate that the file is a resource file
+             and therefore should be loaded from the package. (Default value = False)
++        rebuild_cache :
++            if False, delay rebuilding the cache after a redefinition until the
++            next call to `define` or `load_definitions` that rebuilds it.
++            (Default value = True)
+         """
+ 
+         if isinstance(file, (list, tuple)):
+@@ -557,6 +582,9 @@ def load_definitions(
+         for definition in self._def_parser.iter_parsed_project(parsed_project):
+             self._helper_dispatch_adder(definition)
+ 
++        if rebuild_cache:
++            self._rebuild_cache_if_stale()
++
+         return parsed_project
+ 
+     def _build_cache(self, loaded_files=None) -> None:

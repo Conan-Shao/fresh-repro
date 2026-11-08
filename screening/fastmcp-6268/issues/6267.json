@@ -1,0 +1,30 @@
+{
+ "number": 6267,
+ "title": "`ClientGroup` drops its tool routes on exit, so calling a tool later requires every member connected",
+ "body": "### What happened?\n\n`ClientGroup` drops its tool routes when its last context exits. After that, `call_tool()` for a single server's tool reloads the whole catalog, which requires every member client to be connected, even when the caller has connected the one client that serves the tool.\n\nThe `ClientGroup` PR (#4904) says callers can \"connect the clients themselves and use the group only for discovery and routing\", and `resolve_tool` says a known route \"only requires its own client to be connected\". Neither holds once the group has been entered and exited once.\n\n\n### Example Code\n\n```Python\nimport asyncio\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.client.group import ClientGroup\n\ncalc = FastMCP(\"calc\")\n\n\n@calc.tool\ndef add(a: int, b: int) -> int:\n    return a + b\n\n\ngreet = FastMCP(\"greet\")\n\n\n@greet.tool\ndef hello(name: str) -> str:\n    return f\"hi {name}\"\n\n\nasync def main() -> None:\n    group = ClientGroup({\"calc\": Client(calc), \"greet\": Client(greet)})\n\n    async with group:\n        await group.list_tools()\n        route = await group.resolve_tool(\"calc_add\")  # works\n\n    async with route.client:\n        await group.call_tool(\"calc_add\", {\"a\": 1, \"b\": 2})\n        # RuntimeError: ClientGroup clients are not connected: 'greet'\n\n\nasyncio.run(main())\n```\n\n### Version Information\n\n```Text\nFastMCP version:                                 4.1.5\nMCP version:                                     2.3.0\nPython version:                                 3.11.2\nPlatform:          Linux-6.1.166-x86_64-with-glibc2.36\nFastMCP root path: /tmp/v/lib/python3.11/site-packages\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6267",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

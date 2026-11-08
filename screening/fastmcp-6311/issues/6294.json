@@ -1,0 +1,30 @@
+{
+ "number": 6294,
+ "title": "generate-cli gives `user_id` and `userId` the same flag",
+ "body": "### What happened?\n\nFound this while testing generate-cli: a tool with both `user_id` and `userId` gets the same `--user-id` flag for both, so I can't call it from the generated CLI. One `--user-id` fails with \"requires an argument\", two fail with \"specified multiple times\". `fastmcp call` handles the same tool fine. I'd expect each parameter to get its own flag.\n\n### Example Code\n\n```python\n# server.py\nfrom fastmcp import FastMCP\n\nmcp = FastMCP(\"Users\")\n\n\n@mcp.tool\ndef lookup(user_id: str, userId: str) -> str:\n    return f\"{user_id} {userId}\"\n```\n\n```text\n$ fastmcp generate-cli server.py cli.py\n$ python cli.py call-tool lookup --help\nUsage: server call-tool lookup --user-id STR --user-id STR\n\n$ python cli.py call-tool lookup --user-id a\nCommand \"call-tool lookup\" parameter --user-id requires an argument.\n\n$ python cli.py call-tool lookup --user-id a --user-id b\nParameter --user-id specified multiple times.\n```\n\n### Version Information\n\n```text\nFastMCP version: 4.1.6\nMCP version: 2.3.0\nPython version: 3.12.12\nPlatform: macOS-26.6.2-arm64-arm-64bit\n```\n\nAlso reproduces on main at f32d524.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6294",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

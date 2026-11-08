@@ -1,0 +1,41 @@
+{
+ "number": 5926,
+ "title": "Client call_tool().data returns plain dicts for list[Model] results whose schema uses $defs",
+ "body": "When a tool returns something that is not an object (a list of models, or `Model | None`), the server wraps the result as `{\"result\": ...}` and keeps the schema's `$defs` at the root of the output schema. `Client.call_tool(...).data` is then left as plain dicts with unparsed strings instead of typed objects with `date`/`datetime` values. A single `Model` return hydrates correctly, and no error or warning is logged. With default settings this hits any tool returning a list of a recursive model (trees, comment threads, folders); with `dereference_schemas=False`, or when a schema is over the inline limit, it hits `list[Model]` and `Model | None` as well.\n\nReproduction:\n\n```python\nimport asyncio\nfrom datetime import date\n\nfrom pydantic import BaseModel\n\nfrom fastmcp import Client, FastMCP\n\n\nclass TreeNode(BaseModel):\n    value: int\n    day: date\n    children: list[\"TreeNode\"] = []\n\n\nmcp = FastMCP(\"demo\")\n\n\n@mcp.tool\ndef tree() -> TreeNode:\n    return TreeNode(value=1, day=date(2024, 1, 2), children=[])\n\n\n@mcp.tool\ndef trees() -> list[TreeNode]:\n    return [TreeNode(value=1, day=date(2024, 1, 2), children=[])]\n\n\nasync def main() -> None:\n    async with Client(mcp) as client:\n        print(\"tree :\", (await client.call_tool(\"tree\")).data)\n        print(\"trees:\", (await client.call_tool(\"trees\")).data)\n\n\nasyncio.run(main())\n```\n\nRun it with `python repro.py`.\n\nActual output:\n\n```\ntree : Root(value=1, day=datetime.date(2024, 1, 2), children=[])\ntrees: [{'value': 1, 'day': '2024-01-02', 'children': []}]\n```\n\nExpected: `trees` hydrates to a list of typed objects with a `datetime.date` for `day`, the same way `tree` does.\n\nThe client narrows the output schema to `properties.result` before building the type, which seems to drop the `$defs` that the inner `$ref`s point at.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5926",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 9111825692,
+   "node_id": "LA_kwDONWxnec8AAAACHxttHA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs%20more%20info",
+   "name": "needs more info",
+   "color": "9966FF",
+   "default": false,
+   "description": "Issue lacks detail to reproduce or understand. Waiting for reporter to provide context.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

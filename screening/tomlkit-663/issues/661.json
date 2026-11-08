@@ -1,0 +1,7 @@
+{
+ "number": 661,
+ "title": "AttributeError on an out-of-order table under an indented header (4+ levels)",
+ "body": "`tomlkit.parse(\" [a.b.c.d]\\n[a.b.c]\")` raises `ParseError: 'OutOfOrderTableProxy' object has no attribute 'trivia' at line 2 col 0`.\r\n`tomllib.loads` on the same input returns `{'a': {'b': {'c': {'d': {}}}}}`, and tomlkit accepts it without the leading space.\r\nSame with `\" [[a.b.c.d]]\\n[a.b.c]\"`. This is #263 one level deeper; the 3-level case from #263 works on master.\r\n",
+ "html_url": "https://github.com/python-poetry/tomlkit/issues/661",
+ "labels": []
+}

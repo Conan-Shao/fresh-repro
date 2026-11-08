@@ -1,0 +1,19 @@
+{
+ "number": 1367,
+ "title": "Improve ClientInfo payload from FastMCP Clients",
+ "body": "### Enhancement Description\n\nRight now it identifies as \"mcp version 0.1.0\" which is about 9 months out of date...\n\n### Use Case\n\n_No response_\n\n### Proposed Implementation\n\n```Python\n\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/1367",
+ "labels": [
+  {
+   "id": 7818657029,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc9BQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/enhancement",
+   "name": "enhancement",
+   "color": "C2E0C6",
+   "default": true,
+   "description": "Improvement to existing functionality. For issues and smaller PR improvements.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

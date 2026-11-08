@@ -1,0 +1,19 @@
+{
+ "number": 14089,
+ "title": "copy.copy() of a defer_build model's __pydantic_validator__ raises RecursionError",
+ "body": "### Initial Checks\n\n- [x] I confirm that I'm using Pydantic V2\n\n### Description\n\nCopying or unpickling the `MockValSer` placeholder that a `defer_build=True` model holds raises `RecursionError`. The new instance has no slots set yet, and `copy`/`pickle` look up `__setstate__` on it. That lookup falls through to `MockValSer.__getattr__`, which reads `self._attempt_rebuild`; reading the unset slot calls `__getattr__` again, until the recursion limit.\n\nWe hit it in Ray Serve when cloudpickle ships a model class by value (ray-project/ray#52211). Raising `AttributeError` for the slot names (or underscore names) in `__getattr__` before reading `self._attempt_rebuild` would fix copy and unpickle.\n\n### Example Code\n\n```Python\nimport copy\n\nfrom pydantic import BaseModel, ConfigDict\n\n\nclass Model(BaseModel):\n    model_config = ConfigDict(defer_build=True)\n\n    x: int\n\n\ncopy.copy(Model.__pydantic_validator__)\n```\n\n### Python, Pydantic & OS Version\n\n```Text\npydantic version: 2.14.1\n        pydantic-core version: 2.50.1\n          pydantic-core build: profile=release pgo=false\n               python version: 3.12.14 | packaged by Anaconda, Inc. | (main, Aug 27 2026, 14:46:43) [GCC 14.3.0]\n                     platform: Linux-5.15.0-1081-aws-x86_64-with-glibc2.31\n             related packages: typing_extensions-4.16.0 fastapi-0.141.1 pyright-1.1.408 mypy-1.7.0 pydantic-settings-2.16.0\n                       commit: unknown\n\n\nAlso reproduces on 2.12.3\n```",
+ "html_url": "https://github.com/pydantic/pydantic/issues/14089",
+ "labels": [
+  {
+   "id": 5233082176,
+   "node_id": "LA_kwDOBWBCuM8AAAABN-p_QA",
+   "url": "https://api.github.com/repos/pydantic/pydantic/labels/bug%20V2",
+   "name": "bug V2",
+   "color": "ee0701",
+   "default": false,
+   "description": "Bug related to Pydantic V2",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

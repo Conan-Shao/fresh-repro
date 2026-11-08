@@ -1,0 +1,16 @@
+diff --git a/Lib/fontTools/designspaceLib/split.py b/Lib/fontTools/designspaceLib/split.py
+index 04ef517c74..83822efdc1 100644
+--- a/Lib/fontTools/designspaceLib/split.py
++++ b/Lib/fontTools/designspaceLib/split.py
+@@ -189,6 +189,11 @@ def splitVariableFonts(
+             makeInstanceFilename=makeInstanceFilename,
+         )
+         vfDoc.lib = {**vfDoc.lib, **vf.lib}
++        if "public.fontInfo" in doc.lib and "public.fontInfo" in vf.lib:
++            vfDoc.lib["public.fontInfo"] = {
++                **doc.lib["public.fontInfo"],
++                **vf.lib["public.fontInfo"],
++            }
+         yield vf.name, vfDoc
+ 
+ 

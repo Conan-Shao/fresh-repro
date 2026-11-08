@@ -1,0 +1,41 @@
+{
+ "number": 5958,
+ "title": "generate-cli overwrites a valid parameter ending in _parsed when decoding JSON",
+ "body": "`fastmcp generate-cli` emits a temporary variable named `<parameter>_parsed` for each complex argument. If a tool already has a parameter with that name, the generated command overwrites its value before calling the server. These are distinct, valid Python parameter names, and the CLI documentation describes both named parameter mapping and JSON object arguments without reserving this suffix.\n\nSave this as `server.py`:\n\n```python\nfrom fastmcp import FastMCP\n\nmcp = FastMCP(\"demo\")\n\n\n@mcp.tool\ndef create_user(\n    metadata: dict[str, str], metadata_parsed: str\n) -> dict[str, object]:\n    return {\"metadata\": metadata, \"metadata_parsed\": metadata_parsed}\n\n\nif __name__ == \"__main__\":\n    mcp.run()\n```\n\nGenerate and invoke its CLI:\n\n```bash\nfastmcp generate-cli server.py cli.py\npython cli.py call-tool create_user --metadata '{\"role\":\"admin\"}' --metadata-parsed keep\n```\n\nExpected: the tool receives `metadata={\"role\": \"admin\"}` and `metadata_parsed=\"keep\"`. Actual: `metadata_parsed` receives the decoded metadata dictionary, and the tool fails validation with `metadata_parsed: Input should be a valid string`. If both parameters are objects, this can silently replace one object's contents with the other.\n\nReproduced against `main` at `d92276995f2f7b34dedbc7a8dfa8a4fa2ea4d013` (Python 3.12), including execution of the generated command through a real in-memory FastMCP client/server. The failure also affects an omitted complex parameter that uses a JSON default. I have a small fix that decodes into the original parameter variable and regression coverage for explicit/default object input with string/object siblings.\n\nAI assistance: investigated and prepared with OpenAI Codex.",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5958",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11739863688,
+   "node_id": "LA_kwDONWxnec8AAAACu8AaiA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/low-priority",
+   "name": "low-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

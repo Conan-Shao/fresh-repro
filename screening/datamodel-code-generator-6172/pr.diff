@@ -1,0 +1,242 @@
+diff --git a/docs/field-constraints.md b/docs/field-constraints.md
+index 5568756007..a77aec1c53 100644
+--- a/docs/field-constraints.md
++++ b/docs/field-constraints.md
+@@ -236,7 +236,8 @@ keywords, so `typing.List[int]`, `collections.abc.Sequence[int]` and `Annotated[
+ | `str`, `constr`, `StrictStr` | `minLength`, `maxLength`, `pattern` | `minLength`, `maxLength`, `pattern` |
+ | `bytes`, `StrictBytes` | `minLength`, `maxLength`, `pattern` | `minLength`, `maxLength` |
+ | `EmailStr` | `minLength`, `maxLength`, `pattern` | none |
+-| `Base64Str`, and the `Base64Bytes` of `--type-mappings byte=binary` | `minLength`, `maxLength`, `pattern`, which Pydantic checks on the decoded value | none |
++| `Base64Str` | `minLength`, `maxLength`, `pattern`, which Pydantic checks on the decoded value | none |
++| the `Base64Bytes` of `--type-mappings byte=binary` | `minLength`, `maxLength`; Pydantic cannot check a `pattern` on its base64 text | none |
+ | `conbytes`, `SecretStr` | `minLength`, `maxLength` | none |
+ | the `Literal` of a `const` | those of its value's type (a string: `minLength`, `maxLength`, `pattern`) | none |
+ | `list`, `set`, `frozenset`, `tuple` and other sequences | `minItems`, `maxItems`, `uniqueItems`, `minLength`, `maxLength` | `minItems`, `maxItems`, `minLength`, `maxLength`, except on a fixed-length tuple such as `tuple[int, int]` |
+diff --git a/docs/llms-full.txt b/docs/llms-full.txt
+index b60d79c4eb..adc4786657 100644
+--- a/docs/llms-full.txt
++++ b/docs/llms-full.txt
+@@ -10870,7 +10870,8 @@ A `format: byte` string stays `Base64Str`, or `Base64Bytes` with `--type-mapping
+ base64 text, also with `--strict-types str` or `bytes`. With `minLength` or `maxLength`, such bytes are written as
+ `Annotated[bytes, Field(max_length=8), EncodedBytes(encoder=Base64Encoder)]`, which checks the lengths on the base64
+ text, as JSON Schema counts them, before decoding it. Pydantic checks them so from 2.10 on, and an explicit
+-`--target-pydantic-version 2` warns about each such field.
++`--target-pydantic-version 2` warns about each such field. Pydantic cannot check a `pattern` on the text of such bytes,
++so `--field-constraints` and `--use-annotated` leave it out with a warning.
+ 
+ ### Without `--strict-types`
+ 
+@@ -12045,7 +12046,8 @@ keywords, so `typing.List[int]`, `collections.abc.Sequence[int]` and `Annotated[
+ | `str`, `constr`, `StrictStr` | `minLength`, `maxLength`, `pattern` | `minLength`, `maxLength`, `pattern` |
+ | `bytes`, `StrictBytes` | `minLength`, `maxLength`, `pattern` | `minLength`, `maxLength` |
+ | `EmailStr` | `minLength`, `maxLength`, `pattern` | none |
+-| `Base64Str`, and the `Base64Bytes` of `--type-mappings byte=binary` | `minLength`, `maxLength`, `pattern`, which Pydantic checks on the decoded value | none |
++| `Base64Str` | `minLength`, `maxLength`, `pattern`, which Pydantic checks on the decoded value | none |
++| the `Base64Bytes` of `--type-mappings byte=binary` | `minLength`, `maxLength`; Pydantic cannot check a `pattern` on its base64 text | none |
+ | `conbytes`, `SecretStr` | `minLength`, `maxLength` | none |
+ | the `Literal` of a `const` | those of its value's type (a string: `minLength`, `maxLength`, `pattern`) | none |
+ | `list`, `set`, `frozenset`, `tuple` and other sequences | `minItems`, `maxItems`, `uniqueItems`, `minLength`, `maxLength` | `minItems`, `maxItems`, `minLength`, `maxLength`, except on a fixed-length tuple such as `tuple[int, int]` |
+diff --git a/docs/type-mappings.md b/docs/type-mappings.md
+index efb0a3b1a0..a16d7ea8d4 100644
+--- a/docs/type-mappings.md
++++ b/docs/type-mappings.md
+@@ -109,7 +109,8 @@ A `format: byte` string stays `Base64Str`, or `Base64Bytes` with `--type-mapping
+ base64 text, also with `--strict-types str` or `bytes`. With `minLength` or `maxLength`, such bytes are written as
+ `Annotated[bytes, Field(max_length=8), EncodedBytes(encoder=Base64Encoder)]`, which checks the lengths on the base64
+ text, as JSON Schema counts them, before decoding it. Pydantic checks them so from 2.10 on, and an explicit
+-`--target-pydantic-version 2` warns about each such field.
++`--target-pydantic-version 2` warns about each such field. Pydantic cannot check a `pattern` on the text of such bytes,
++so `--field-constraints` and `--use-annotated` leave it out with a warning.
+ 
+ ### Without `--strict-types`
+ 
+diff --git a/src/datamodel_code_generator/_constraint_applicability.py b/src/datamodel_code_generator/_constraint_applicability.py
+index 88f3332ad4..2c0771b3c2 100644
+--- a/src/datamodel_code_generator/_constraint_applicability.py
++++ b/src/datamodel_code_generator/_constraint_applicability.py
+@@ -215,6 +215,10 @@ class enforces (``OutputKeywords.zero_bound_classes``) only at an object propert
+ _BASE64_DECODED_KEYWORDS: Final[frozenset[str]] = STRING_KEYWORDS
+ """The keywords a type that decodes base64 text takes, as written beside it in every release: Pydantic checks them on
+ the decoded value, not on the text the schema constrains."""
++_BASE64_BYTES_KEYWORDS: Final[frozenset[str]] = LENGTH_KEYWORDS
++"""The keywords bytes decoded from base64 text take: the lengths, but no ``pattern``, which Pydantic cannot check on
++the text: it refuses one in ``Field()`` beside ``Base64Bytes`` at import and checks one beside ``EncodedBytes`` on the
++decoded value."""
+ _BASE64_BYTES_LENGTH_ARGUMENTS: Final[Mapping[str, str]] = MappingProxyType({
+     "min_length": "minLength",
+     "max_length": "maxLength",
+@@ -288,9 +292,8 @@ class enforces (``OutputKeywords.zero_bound_classes``) only at an object propert
+     **dict.fromkeys(
+         (f"pydantic.{name}" for name in ("constr", "StrictStr", "StrictBytes", "EmailStr")), STRING_KEYWORDS
+     ),
+-    **dict.fromkeys(
+-        (f"pydantic.{name}" for name in ("Base64Str", "Base64Bytes", "EncodedBytes")), _BASE64_DECODED_KEYWORDS
+-    ),
++    "pydantic.Base64Str": _BASE64_DECODED_KEYWORDS,
++    **dict.fromkeys(("pydantic.Base64Bytes", "pydantic.EncodedBytes"), _BASE64_BYTES_KEYWORDS),
+     **dict.fromkeys((f"pydantic.{name}" for name in ("conbytes", "SecretStr")), LENGTH_KEYWORDS),
+ })
+ _MSGSPEC_TYPE_KEYWORDS: Final[Mapping[str, frozenset[str]]] = MappingProxyType({
+diff --git a/tests/data/expected/main/jsonschema/jsonschema_type_mappings_byte_to_binary_pattern.py b/tests/data/expected/main/jsonschema/jsonschema_type_mappings_byte_to_binary_pattern.py
+new file mode 100644
+index 0000000000..6b4d399ee9
+--- /dev/null
++++ b/tests/data/expected/main/jsonschema/jsonschema_type_mappings_byte_to_binary_pattern.py
+@@ -0,0 +1,16 @@
++# generated by datamodel-codegen:
++#   filename:  byte_pattern.json
++
++from __future__ import annotations
++
++from typing import Annotated
++
++from pydantic import Base64Bytes, Base64Encoder, BaseModel, EncodedBytes, Field
++
++
++class Model(BaseModel):
++    plain: Base64Bytes
++    sized: (
++        Annotated[bytes, Field(max_length=8), EncodedBytes(encoder=Base64Encoder)]
++        | None
++    ) = None
+diff --git a/tests/data/expected/main/jsonschema/jsonschema_type_mappings_byte_to_binary_pattern~type_mappings_byte_to_binary_pattern[pydantic_dataclass].py b/tests/data/expected/main/jsonschema/jsonschema_type_mappings_byte_to_binary_pattern~type_mappings_byte_to_binary_pattern[pydantic_dataclass].py
+new file mode 100644
+index 0000000000..e85f5f9c0b
+--- /dev/null
++++ b/tests/data/expected/main/jsonschema/jsonschema_type_mappings_byte_to_binary_pattern~type_mappings_byte_to_binary_pattern[pydantic_dataclass].py
+@@ -0,0 +1,18 @@
++# generated by datamodel-codegen:
++#   filename:  byte_pattern.json
++
++from __future__ import annotations
++
++from typing import Annotated
++
++from pydantic import Base64Bytes, Base64Encoder, EncodedBytes, Field
++from pydantic.dataclasses import dataclass
++
++
++@dataclass
++class Model:
++    plain: Base64Bytes
++    sized: (
++        Annotated[bytes, Field(max_length=8), EncodedBytes(encoder=Base64Encoder)]
++        | None
++    ) = None
+diff --git a/tests/data/expected/main/jsonschema/main_jsonschema/type_mappings_byte_to_binary_pattern[field_constraints].payloads.txt b/tests/data/expected/main/jsonschema/main_jsonschema/type_mappings_byte_to_binary_pattern[field_constraints].payloads.txt
+new file mode 100644
+index 0000000000..ce2bb6caad
+--- /dev/null
++++ b/tests/data/expected/main/jsonschema/main_jsonschema/type_mappings_byte_to_binary_pattern[field_constraints].payloads.txt
+@@ -0,0 +1,8 @@
++plain YWFh: accepted
++plain ZWFh: accepted
++plain YWFhYWFhYWFh: accepted
++sized YWFh: accepted
++sized ZWFh: accepted
++sized YWFhYWFhYWFh: rejected
++plain: b'aaa'
++sized: b'aaa'
+diff --git a/tests/data/expected/main/jsonschema/main_jsonschema/type_mappings_byte_to_binary_pattern[field_constraints].warnings.txt b/tests/data/expected/main/jsonschema/main_jsonschema/type_mappings_byte_to_binary_pattern[field_constraints].warnings.txt
+new file mode 100644
+index 0000000000..b111ceaf6d
+--- /dev/null
++++ b/tests/data/expected/main/jsonschema/main_jsonschema/type_mappings_byte_to_binary_pattern[field_constraints].warnings.txt
+@@ -0,0 +1,2 @@
++Pydantic does not take pattern on Base64Bytes; Model.plain is generated without this constraint.
++Pydantic does not take pattern on Annotated[bytes, Field(max_length=8), EncodedBytes(encoder=Base64Encoder)]; Model.sized is generated without this constraint.
+diff --git a/tests/main/jsonschema/test_main_jsonschema.py b/tests/main/jsonschema/test_main_jsonschema.py
+index 89247c30cf..e954408d60 100644
+--- a/tests/main/jsonschema/test_main_jsonschema.py
++++ b/tests/main/jsonschema/test_main_jsonschema.py
+@@ -19429,6 +19429,69 @@ def test_main_jsonschema_type_mappings_byte_to_binary(
+     )
+ 
+ 
++@pytest.mark.parametrize(
++    "extra_args",
++    [
++        pytest.param(["--field-constraints"], id="field_constraints"),
++        pytest.param(["--use-annotated"], id="use_annotated"),
++        pytest.param(["--output-model-type", "pydantic_v2.dataclass", "--field-constraints"], id="pydantic_dataclass"),
++    ],
++)
++def test_main_jsonschema_type_mappings_byte_to_binary_pattern(
++    tmp_path: Path, output_file: Path, extra_args: list[str]
++) -> None:
++    """Leave out the ``pattern`` of bytes mapped from base64 text with a warning: Pydantic cannot check it on the text.
++
++    Up to 0.88.0 ``Base64Bytes = Field(..., pattern=...)`` failed at import, and a pattern beside ``Base64Bytes`` in
++    ``Annotated`` or beside the ``EncodedBytes`` form that checks the lengths was checked on the decoded value, which
++    rejects text the schema accepts. The lengths stay checked on the text.
++    """
++    byte = {"type": "string", "format": "byte", "pattern": "^Y"}
++    input_file = tmp_path / "byte_pattern.json"
++    input_file.write_text(
++        json.dumps({
++            "title": "Model",
++            "type": "object",
++            "properties": {"plain": byte, "sized": {**byte, "maxLength": 8}},
++            "required": ["plain"],
++        }),
++        encoding="utf-8",
++    )
++    with warnings.catch_warnings(record=True) as recorded_warnings:
++        warnings.simplefilter("always")
++        run_main_and_assert(
++            input_path=input_file,
++            output_path=output_file,
++            input_file_type="jsonschema",
++            assert_func=assert_file_content,
++            extra_args=[
++                *extra_args,
++                *("--type-mappings", "string+byte=binary", "--formatters", "builtin", "--disable-timestamp"),
++            ],
++            force_exec_validation=True,
++        )
++    assert_output(
++        "".join(
++            dict.fromkeys(
++                f"{warning.message}\n" for warning in recorded_warnings if "does not take" in str(warning.message)
++            )
++        ),
++        name="warnings",
++    )
++    with _generated_model(output_file, "byte_pattern", "Model") as model:
++        validate = _model_json_validator(model)
++        verdicts = [
++            f"{field} {text}: {_validation_verdict(validate, json.dumps({'plain': 'YWFh', field: text}))}\n"
++            for field in ("plain", "sized")
++            for text in ("YWFh", "ZWFh", "YWFhYWFhYWFh")
++        ]
++        decoded = validate(json.dumps({"plain": "YWFh", "sized": "YWFh"}))
++    assert_output(
++        "".join(verdicts) + f"plain: {decoded.plain!r}\nsized: {decoded.sized!r}\n",
++        name="payloads",
++    )
++
++
+ def test_main_jsonschema_type_mappings_invalid_format(output_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
+     """Test --type-mappings option with invalid format raises error."""
+     run_main_and_assert(
+diff --git a/tests/main/jsonschema/test_main_jsonschema.refs b/tests/main/jsonschema/test_main_jsonschema.refs
+index 5bd4ecc99b..1963a90607 100644
+--- a/tests/main/jsonschema/test_main_jsonschema.refs
++++ b/tests/main/jsonschema/test_main_jsonschema.refs
+@@ -7756,6 +7756,16 @@ target_pydantic_2.py-extra_args6	main/jsonschema/type_mappings_byte_to_binary/ta
+ use_annotated.py-extra_args2	main/jsonschema/type_mappings_byte_to_binary/use_annotated.py
+ use_annotated.py-extra_args2	main/jsonschema/type_mappings_byte_to_binary/use_annotated_validated.txt
+ use_annotated.py-extra_args2	main/jsonschema/type_mappings_byte_to_binary/use_annotated_warnings.txt	= main/jsonschema/optional_nested_factory_requirements/no_warnings.txt
++[test_main_jsonschema_type_mappings_byte_to_binary_pattern]
++field_constraints	main/jsonschema/jsonschema_type_mappings_byte_to_binary_pattern.py
++field_constraints	main/jsonschema/main_jsonschema/type_mappings_byte_to_binary_pattern[field_constraints].payloads.txt
++field_constraints	main/jsonschema/main_jsonschema/type_mappings_byte_to_binary_pattern[field_constraints].warnings.txt
++pydantic_dataclass	main/jsonschema/jsonschema_type_mappings_byte_to_binary_pattern.py	= main/jsonschema/jsonschema_type_mappings_byte_to_binary_pattern~type_mappings_byte_to_binary_pattern[pydantic_dataclass].py
++pydantic_dataclass	main/jsonschema/main_jsonschema/type_mappings_byte_to_binary_pattern[pydantic_dataclass].payloads.txt	= main/jsonschema/main_jsonschema/type_mappings_byte_to_binary_pattern[field_constraints].payloads.txt
++pydantic_dataclass	main/jsonschema/main_jsonschema/type_mappings_byte_to_binary_pattern[pydantic_dataclass].warnings.txt	= main/jsonschema/main_jsonschema/type_mappings_byte_to_binary_pattern[field_constraints].warnings.txt
++use_annotated	main/jsonschema/jsonschema_type_mappings_byte_to_binary_pattern.py
++use_annotated	main/jsonschema/main_jsonschema/type_mappings_byte_to_binary_pattern[use_annotated].payloads.txt	= main/jsonschema/main_jsonschema/type_mappings_byte_to_binary_pattern[field_constraints].payloads.txt
++use_annotated	main/jsonschema/main_jsonschema/type_mappings_byte_to_binary_pattern[use_annotated].warnings.txt	= main/jsonschema/main_jsonschema/type_mappings_byte_to_binary_pattern[field_constraints].warnings.txt
+ [test_main_jsonschema_type_mappings_to_boolean]
+ 	main/jsonschema/type_mappings_to_boolean.py
+ [test_main_jsonschema_type_mappings_to_type_default]

@@ -1,0 +1,7 @@
+{
+ "number": 3689,
+ "title": "WSGI build_environ incorrectly strips PATH_INFO when root_path is a prefix but not a boundary",
+ "body": "## Description\n\nWhen `root_path` is a prefix of the request path (but not a path boundary), `build_environ` incorrectly strips characters from `PATH_INFO`.\n\n### Reproduction\n\n```python\nfrom starlette.middleware.wsgi import build_environ\n\nscope = {\n    \"type\": \"http\", \"method\": \"GET\",\n    \"path\": \"/application\", \"root_path\": \"/app\",\n    \"query_string\": b\"\", \"headers\": [], \"http_version\": \"1.1\",\n    \"scheme\": \"http\", \"server\": (\"localhost\", 80),\n}\nenv = build_environ(scope, b\"\")\nprint(env[\"PATH_INFO\"])  # '/lication' (wrong!)\n# Expected: '/application'\n```\n\n### Root cause\n\nThe code uses `path_info.startswith(script_name)` which matches `/application` starting with `/app`. Then it strips 4 characters, producing `/lication`.\n\n### Fix\n\nUse `path_info.startswith(script_name + \"/\")` or exact equality, so partial prefix matches don't cause incorrect stripping.\n\n### Found via\n\nManual code review of the `build_environ` function.\n",
+ "html_url": "https://github.com/Kludex/starlette/issues/3689",
+ "labels": []
+}

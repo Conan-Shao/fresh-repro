@@ -1,0 +1,7 @@
+{
+ "number": 8783,
+ "title": "Snowflake: MERGE ... UPDATE ALL BY NAME / INSERT ALL BY NAME is not supported",
+ "body": "**Fully reproducible code snippet**\n\n```python\nimport sqlglot\n\n# 1. Parsing fails\nsqlglot.parse_one(\n    \"MERGE INTO t USING s ON t.id = s.id \"\n    \"WHEN MATCHED THEN UPDATE ALL BY NAME \"\n    \"WHEN NOT MATCHED THEN INSERT ALL BY NAME\",\n    read=\"snowflake\",\n)\n# sqlglot.errors.ParseError: Invalid expression / Unexpected token. Line 1, Col: 64.\n\n# 2. Databricks -> Snowflake produces SQL that Snowflake rejects\nsqlglot.transpile(\n    \"MERGE INTO t USING s ON t.id = s.id \"\n    \"WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *\",\n    read=\"databricks\",\n    write=\"snowflake\",\n)\n# ['MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *']\n```\n\nSnowflake added `UPDATE ALL BY NAME` and `INSERT ALL BY NAME` to MERGE (release notes, Sept 30, 2025). They map source columns to target columns by name, similar to Databricks' `UPDATE SET *` / `INSERT *`.\n\nExpected:\n- the Snowflake syntax parses and round-trips\n- Databricks `UPDATE SET *` / `INSERT *` transpiles to Snowflake `UPDATE ALL BY NAME` / `INSERT ALL BY NAME`, and back\n\n**Official Documentation**\n\n- https://docs.snowflake.com/en/sql-reference/sql/merge\n- https://docs.snowflake.com/en/release-notes/2025/9_30#merge-all-by-name\n\nTested on sqlglot 30.24.0.",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/8783",
+ "labels": []
+}

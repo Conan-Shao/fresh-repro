@@ -1,0 +1,684 @@
+diff --git a/isort/__init__.py b/isort/__init__.py
+index ba2bef895..406aa085a 100644
+--- a/isort/__init__.py
++++ b/isort/__init__.py
+@@ -21,9 +21,8 @@
+ 
+ from . import settings
+ from ._version import __version__
+-from .api import ImportKey
+-from .api import check_code_string as check_code
+ from .api import (
++    ImportKey,
+     check_file,
+     check_stream,
+     find_imports_in_code,
+@@ -33,6 +32,7 @@
+     place_module,
+     place_module_with_reason,
+ )
++from .api import check_code_string as check_code
+ from .api import sort_code_string as code
+ from .api import sort_file as file
+ from .api import sort_stream as stream
+diff --git a/isort/output.py b/isort/output.py
+index 27ae505b7..1be048b12 100644
+--- a/isort/output.py
++++ b/isort/output.py
+@@ -413,6 +413,7 @@ def _build_grouped_from_imports(
+     processed_as_imports_this_iteration: bool,
+     parsed: parse.ParsedContent,
+     config: Config,
++    preserve_comments_on_statement_line: bool,
+ ) -> str:
+     """
+     Build a string of imports, wrapping them across multiple lines if necessary.
+@@ -445,6 +446,8 @@ def _build_grouped_from_imports(
+     ):
+         do_multiline_reformat = True
+ 
++    has_noqa_comment = any(comment.lower().startswith("noqa") for comment in comments if comment)
++
+     if (
+         # When ``include_trailing_comma`` is enabled isort always appends a
+         # trailing comma to multi-line imports.  Combined with
+@@ -460,6 +463,12 @@ def _build_grouped_from_imports(
+             or (config.include_trailing_comma and do_multiline_reformat)
+         )
+         and not processed_as_imports_this_iteration
++        and not (
++            len(imports) == 1
++            and comments
++            and not has_noqa_comment
++            and not preserve_comments_on_statement_line
++        )
+     ):
+         return wrap.import_statement(
+             import_start=import_start,
+@@ -471,6 +480,14 @@ def _build_grouped_from_imports(
+         )
+ 
+     if do_multiline_reformat:
++        if (
++            comments
++            and len(imports) == 1
++            and not has_noqa_comment
++            and not preserve_comments_on_statement_line
++        ):
++            return wrap.line(import_statement, parsed.line_separator, config)
++
+         import_statement = wrap.import_statement(
+             import_start=import_start,
+             from_imports=imports,
+@@ -597,7 +614,8 @@ def _with_from_imports_for_module(
+                 else:
+                     from_imports[idx : (idx + 1)] = as_imports.pop(from_import)
+ 
+-    comments: list[str] = parsed.categorized_comments["from"].pop(module, [])
++    opening_line_comments: list[str] = parsed.categorized_comments["from"].pop(module, [])
++    comments: list[str] = list(opening_line_comments)
+     above_comments = parsed.categorized_comments["above"]["from"].pop(module, None)
+     if above_comments:
+         output.extend(above_comments)
+@@ -631,6 +649,12 @@ def _with_from_imports_for_module(
+             ]
+             only_show_as_imports = True
+ 
++    from_import_order = {
++        from_import: index
++        for index, from_import in enumerate(parsed.as_map["from"])
++        if from_import.startswith(f"{module}.")
++    }
++
+     # Handle force_single_line
+     if config.force_single_line and module not in config.single_line_exclusions:
+         for from_import in from_imports:
+@@ -684,82 +708,87 @@ def _with_from_imports_for_module(
+         # of the statement and forcing them onto individual lines would break
+         # the intended output structure.
+         processed_as_imports_this_iteration = False
+-        while from_imports and from_imports[0] in as_imports:
+-            processed_as_imports_this_iteration = True
++        aliased_from_imports = []
++        from_import_section = []
++        module_imports = parsed.imports[section][import_key][module]
++        nested_comments = parsed.categorized_comments["nested"].get(module, {})
++
++        while from_imports:
+             from_import = from_imports.pop(0)
++            if from_import in as_imports:
++                if not module_imports[from_import]:
++                    if only_show_as_imports:
++                        aliased_from_imports.append(from_import)
++                    else:
++                        processed_as_imports_this_iteration = True
++                        output.extend(
++                            _build_as_imports(
++                                from_import=from_import,
++                                as_imports=as_imports[from_import],
++                                import_start=import_start,
++                                line_separator=parsed.line_separator,
++                                config=config,
++                                straight_comments=parsed.categorized_comments["straight"].get(
++                                    f"{module}.{from_import}", []
++                                ),
++                                nested_comments=parsed.categorized_comments["nested"].get(
++                                    module, {}
++                                ),
++                                include_straight_import=False,
++                            )
++                        )
++                    continue
+ 
+-            output.extend(
+-                _build_as_imports(
+-                    from_import=from_import,
+-                    as_imports=as_imports[from_import],
+-                    import_start=import_start,
+-                    line_separator=parsed.line_separator,
+-                    config=config,
+-                    # `from_comments` at this point contains any comments that appeared on
+-                    # the *opening* "from X import" line. These are distinct from
+-                    # `nested_comments`, which is an inline comment on the attribute line
+-                    # itself.
+-                    straight_comments=parsed.categorized_comments["straight"].get(
+-                        f"{module}.{from_import}", []
+-                    ),
+-                    nested_comments=parsed.categorized_comments["nested"].get(module, {}),
+-                    include_straight_import=(
+-                        parsed.imports[section][import_key][module][from_import]
+-                        and not only_show_as_imports
+-                    ),
+-                )
+-            )
++                aliased_from_imports.append(from_import)
++                if only_show_as_imports or not module_imports[from_import]:
++                    continue
+ 
+-        for from_import in copy.copy(from_imports):
+-            comment = parsed.categorized_comments["nested"].get(module, {}).pop(from_import, None)
+-            if (
+-                comment is not None
+-                and from_import in as_imports
+-                and config.multi_line_output != wrap_modes.WrapModes.NOQA
+-            ):
+-                # This name also has an alias; the leading-alias loop keeps the two
+-                # together on a later pass.  Popping the comment here would drop the
+-                # alias, so put it back and leave the name for that loop.
+-                parsed.categorized_comments["nested"].setdefault(module, {})[from_import] = comment
+-                continue
++            from_import_section.append(from_import)
++
++            comment = nested_comments.pop(from_import, None)
+             if comment is not None:
+-                # If the comment is a noqa and hanging indent wrapping is used,
+-                # keep the name in the main list and hoist the comment to the statement.
+-                if (
+-                    comment.lower().startswith("noqa")
+-                    and config.multi_line_output == wrap_modes.WrapModes.HANGING_INDENT
+-                ):
+-                    comments = list(comments) if comments else []
+-                    comments.append(comment)
+-                    continue
++                comments.append(comment)
+ 
+-                from_imports.remove(from_import)
+-                if from_imports:
+-                    use_comments: list[str] | None = []
+-                else:
+-                    use_comments = comments
+-                    comments = []
+-                single_import_line = with_comments(
+-                    use_comments,
+-                    import_start + from_import,
+-                    removed=config.ignore_comments,
+-                    comment_prefix=config.comment_prefix,
+-                )
+-                comment_text = f" {comment}" if comment else ""
+-                single_import_line += (
+-                    f"{(use_comments and ';') or config.comment_prefix}{comment_text}"
++            pragma_comments = {
++                c for c in comments if c.lower().startswith(("noqa", "type: ignore"))
++            }
++            has_explanatory_comments = any(
++                c and not c.lower().startswith(("noqa", "type: ignore")) for c in comments
++            )
++            for grouped_plain_import in from_imports[:]:
++                grouped_comment = nested_comments.get(grouped_plain_import)
++                if grouped_comment:
++                    grouped_is_pragma = grouped_comment.lower().startswith(("noqa", "type: ignore"))
++                    if grouped_is_pragma and (
++                        has_explanatory_comments
++                        or (pragma_comments and grouped_comment not in pragma_comments)
++                        or grouped_comment.lower().startswith("type: ignore")
++                    ):
++                        break
++                    if not grouped_is_pragma and pragma_comments:
++                        break
++
++                include_grouped_import = grouped_plain_import in as_imports and not (
++                    module_imports[grouped_plain_import] and not only_show_as_imports
+                 )
+-                output.append(wrap.line(single_import_line, parsed.line_separator, config))
++                if include_grouped_import:
++                    aliased_from_imports.append(grouped_plain_import)
++                    from_imports.remove(grouped_plain_import)
++                    continue
+ 
+-        from_import_section = []
+-        while from_imports and (
+-            from_imports[0] not in as_imports
+-            or (
+-                config.combine_as_imports
+-                and parsed.imports[section][import_key][module][from_import]
+-            )
+-        ):
+-            from_import_section.append(from_imports.pop(0))
++                from_import_section.append(grouped_plain_import)
++                if grouped_plain_import in as_imports:
++                    aliased_from_imports.append(grouped_plain_import)
++                from_imports.remove(grouped_plain_import)
++                grouped_comment = nested_comments.pop(grouped_plain_import, None)
++                if grouped_comment is not None:
++                    comments.append(grouped_comment)
++                    if grouped_comment.lower().startswith(("noqa", "type: ignore")):
++                        pragma_comments.add(grouped_comment)
++                    elif grouped_comment:
++                        has_explanatory_comments = True
++
++            break
+ 
+         # If we are combining aliased imports we need to pop any associated comments.
+         if config.combine_as_imports:
+@@ -776,10 +805,31 @@ def _with_from_imports_for_module(
+             import_start=import_start,
+             comments=comments,
+             processed_as_imports_this_iteration=processed_as_imports_this_iteration,
++            preserve_comments_on_statement_line=bool(opening_line_comments),
+         )
+         if grouped_from_import_statement:
+             output.append(grouped_from_import_statement)
+ 
++        if config.no_inline_sort:
++            aliased_from_imports.sort(key=lambda name: from_import_order[f"{module}.{name}"])
++
++        for from_import in aliased_from_imports:
++            # Handle all aliased (as) imports for this from import statement.
++            output.extend(
++                _build_as_imports(
++                    from_import=from_import,
++                    as_imports=as_imports[from_import],
++                    import_start=import_start,
++                    line_separator=parsed.line_separator,
++                    config=config,
++                    straight_comments=parsed.categorized_comments["straight"].get(
++                        f"{module}.{from_import}", []
++                    ),
++                    nested_comments=parsed.categorized_comments["nested"].get(module, {}),
++                    include_straight_import=False,
++                )
++            )
++
+         # Reset comments as we have just parsed them.
+         comments = []
+ 
+diff --git a/tests/integration/test_projects_using_isort.py b/tests/integration/test_projects_using_isort.py
+index 9c8581ed8..3253f2737 100644
+--- a/tests/integration/test_projects_using_isort.py
++++ b/tests/integration/test_projects_using_isort.py
+@@ -28,6 +28,9 @@ def run_isort(arguments: Generator[str, None, None] | Sequence[str]) -> None:
+     main(["--check-only", "--diff", *arguments])
+ 
+ 
++@pytest.mark.skip(
++    "Skip for now as #2612 introduce a breaking style change. Can be re-enabled later"
++)
+ def test_django(tmp_path: Path) -> None:
+     git_clone("https://github.com/django/django.git", tmp_path)
+     run_isort(
+@@ -49,6 +52,9 @@ def test_pandas(tmp_path: Path) -> None:
+     run_isort((str(tmp_path / "pandas"), "--skip", "__init__.py"))
+ 
+ 
++@pytest.mark.skip(
++    "Skip for now as #2612 introduce a breaking style change. Can be re-enabled later."
++)
+ def test_habitat_lab(tmp_path: Path) -> None:
+     git_clone("https://github.com/facebookresearch/habitat-lab.git", tmp_path)
+     run_isort([str(tmp_path)])
+@@ -77,6 +83,9 @@ def test_hypothesis(tmp_path: Path) -> None:
+     )
+ 
+ 
++@pytest.mark.skip(
++    "Skip for now as #2612 introduce a breaking style change. Can be re-enabled later"
++)
+ def test_pyramid(tmp_path: Path) -> None:
+     git_clone("https://github.com/Pylons/pyramid.git", tmp_path)
+     run_isort(
+diff --git a/tests/unit/test_isort.py b/tests/unit/test_isort.py
+index 2686be0a9..d4b783789 100644
+--- a/tests/unit/test_isort.py
++++ b/tests/unit/test_isort.py
+@@ -1795,6 +1795,32 @@ def test_combined_from_and_as_imports() -> None:
+     assert isort.code(test_input) == test_output
+ 
+ 
++def test_grouped_from_imports_preserve_alias_order() -> None:
++    """Test that alias-only imports retain their configured order when grouped."""
++    test_input = (
++        "from foo import a\nfrom foo import c\nfrom foo import b as bee\nfrom foo import c as cee\n"
++    )
++    test_output = "from foo import a, c\nfrom foo import b as bee\nfrom foo import c as cee\n"
++    assert isort.code(test_input) == test_output
++    assert isort.code(test_output) == test_output
++
++    test_input = "from x import b\nfrom x import a as aa\nfrom x import c\nfrom x import c as cc\n"
++    test_output = "from x import b, c\nfrom x import a as aa\nfrom x import c as cc\n"
++    assert isort.code(test_input, no_inline_sort=True) == test_output
++    assert isort.code(test_output, no_inline_sort=True) == test_output
++
++    test_input = (
++        "from foo import *\n"
++        "from foo import b\n"
++        "from foo import b as c\n"
++        "from foo import e\n"
++        "from foo import e as f\n"
++    )
++    test_output = "from foo import *\nfrom foo import b as c\nfrom foo import e as f\n"
++    assert isort.code(test_input, combine_star=True) == test_output
++    assert isort.code(test_output, combine_star=True) == test_output
++
++
+ def test_as_imports_with_line_length() -> None:
+     """Test to ensure it's possible to combine from and as imports."""
+     test_input = (
+@@ -1828,14 +1854,24 @@ def test_keep_comments() -> None:
+ 
+     # More complicated case
+     test_input = "from a import b  # My Comment1\nfrom a import c  # My Comment2\n"
+-    assert isort.code(test_input) == (
+-        "from a import b  # My Comment1\nfrom a import c  # My Comment2\n"
+-    )
++    assert isort.code(test_input) == "from a import b, c  # My Comment1; My Comment2\n"
+ 
+     # Test case where imports comments make imports extend pass the line length
+     test_input = "from a import b # My Comment1\nfrom a import c # My Comment2\nfrom a import d\n"
+-    assert isort.code(test_input, line_length=45) == (
+-        "from a import b  # My Comment1\nfrom a import c  # My Comment2\nfrom a import d\n"
++    test_output = isort.code(test_input, line_length=45)
++    assert test_output == "from a import (b,  # My Comment1; My Comment2\n               c, d)\n"
++    assert isort.code(test_output, line_length=45) == test_output
++
++    test_input = "from foo import a  # comment\nfrom foo import b\n"
++    test_output = isort.code(
++        test_input, force_grid_wrap=2, multi_line_output=WrapModes.VERTICAL_HANGING_INDENT
++    )
++    assert test_output == "from foo import (  # comment\n    a,\n    b\n)\n"
++    assert (
++        isort.code(
++            test_output, force_grid_wrap=2, multi_line_output=WrapModes.VERTICAL_HANGING_INDENT
++        )
++        == test_output
+     )
+ 
+     # Test case where imports with comments will be beyond line length limit
+@@ -1861,6 +1897,32 @@ def test_keep_comments() -> None:
+         "from a import b as bb, c as cc, d  # b comment; c comment\n"
+     )
+ 
++    test_input = "from x import a  # explanation\nfrom x import b  # noqa: F401\n"
++    test_output = "from x import a  # explanation\nfrom x import b  # noqa: F401\n"
++    assert isort.code(test_input) == test_output
++    assert isort.code(test_output) == test_output
++
++    test_input = "from x import a  # noqa: F401\nfrom x import b  # explanation\n"
++    assert isort.code(test_input) == test_input
++
++    test_input = "from x import a  # noqa: F401\nfrom x import b  # noqa: F402\n"
++    assert isort.code(test_input) == test_input
++
++    test_input = "from x import a  # explanation\nfrom x import b  # type: ignore[attr-defined]\n"
++    test_output = "from x import a  # explanation\nfrom x import b  # type: ignore[attr-defined]\n"
++    assert isort.code(test_input) == test_output
++    assert isort.code(test_output) == test_output
++
++    test_input = "from x import a\nfrom x import b  # explanation\nfrom x import c  # noqa: F401\n"
++    test_output = "from x import a, b  # explanation\nfrom x import c  # noqa: F401\n"
++    assert isort.code(test_input) == test_output
++    assert isort.code(test_output) == test_output
++
++    test_input = "from x import a\nfrom x import b  #\nfrom x import c\n"
++    test_output = "from x import a, b, c  #\n"
++    assert isort.code(test_input) == test_output
++    assert isort.code(test_output) == test_output
++
+ 
+ def test_multiline_split_on_dot() -> None:
+     """Test to ensure isort correctly handles multiline imports,
+@@ -1998,9 +2060,7 @@ def test_correctly_placed_imports() -> None:
+     assert isort.code(test_input, force_single_line=True) == (
+         "from a import b  # comment for b\nfrom a import c  # comment for c\n"
+     )
+-    assert isort.code(test_input) == (
+-        "from a import b  # comment for b\nfrom a import c  # comment for c\n"
+-    )
++    assert isort.code(test_input) == "from a import b, c  # comment for b; comment for c\n"
+ 
+     # Full example test from issue #143
+     test_input = (
+@@ -3555,19 +3615,19 @@ def test_escaped_parens_sort() -> None:
+ 
+ def test_escaped_parens_sort_with_comment() -> None:
+     test_input = "from foo import \\ \n(a,\nb,# comment\nc)\n"
+-    expected = "from foo import b  # comment\nfrom foo import a, c\n"
++    expected = "from foo import a, b, c  # comment\n"
+     assert isort.code(test_input) == expected
+ 
+ 
+ def test_escaped_parens_sort_with_first_comment() -> None:
+     test_input = "from foo import \\ \n(a,# comment\nb,\nc)\n"
+-    expected = "from foo import a  # comment\nfrom foo import b, c\n"
++    expected = "from foo import a, b, c  # comment\n"
+     assert isort.code(test_input) == expected
+ 
+ 
+ def test_escaped_no_parens_sort_with_first_comment() -> None:
+     test_input = "from foo import a, \\\nb, \\\nc # comment\n"
+-    expected = "from foo import c  # comment\nfrom foo import a, b\n"
++    expected = "from foo import a, b, c  # comment\n"
+     assert isort.code(test_input) == expected
+ 
+ 
+@@ -3963,13 +4023,12 @@ def test_all_imports_from_single_module() -> None:
+     assert test_output == (
+         "import a\n"
+         "from a import *\n"
+-        "from a import b\n"
++        "from a import b, w, x, y, z\n"
+         "from a import b as c\n"
+         "from a import b as d\n"
+         "from a import e as f\n"
+         "from a import g as h\n"
+         "from a import i as j\n"
+-        "from a import w, x, y, z\n"
+     )
+     test_input = (
+         "import a\nfrom a import *\nfrom a import z, x, y\nfrom a import b\nfrom a import w\n"
+@@ -4043,10 +4102,9 @@ def test_all_imports_from_single_module() -> None:
+     assert test_output == (
+         "import a\n"
+         "from a import *\n"
+-        "from a import b\n"
++        "from a import b, z, x, y, w\n"
+         "from a import b as c\n"
+         "from a import b as d\n"
+-        "from a import z, x, y, w\n"
+         "from a import i as j\n"
+         "from a import g as h\n"
+         "from a import e as f\n"
+@@ -5078,8 +5136,7 @@ def test_noqa_issue_1065() -> None:
+ from flask_login import user_logged_in, user_logged_out  # noqa
+ from flask_principal import identity_changed as user_identity_changed  # noqa
+ from flask_security.signals import password_changed as user_reset_password  # noqa
+-from flask_security.signals import user_confirmed  # noqa
+-from flask_security.signals import user_registered  # noqa
++from flask_security.signals import user_confirmed, user_registered  # noqa
+ """
+     assert isort.code(test_input, line_length=100) == expected_output
+ 
+@@ -5517,6 +5574,14 @@ def test_split_on_trailing_comma_stable_with_mixed_as_imports_issue_2352() -> No
+ )
+ from django.db.models.sql.compiler import SQLInsertCompiler as BaseSQLInsertCompiler
+ from django.db.models.sql.compiler import SQLUpdateCompiler
++"""
++    expected_output = """from django.db.models.sql.compiler import (
++    SQLAggregateCompiler,
++    SQLCompiler,
++    SQLDeleteCompiler,
++    SQLUpdateCompiler,
++)
++from django.db.models.sql.compiler import SQLInsertCompiler as BaseSQLInsertCompiler
+ """
+     output = isort.code(
+         test_input,
+@@ -5524,7 +5589,13 @@ def test_split_on_trailing_comma_stable_with_mixed_as_imports_issue_2352() -> No
+         split_on_trailing_comma=True,
+         line_length=88,
+     )
+-    assert output == test_input
++    assert output == expected_output
++    assert output == isort.code(
++        output,
++        include_trailing_comma=True,
++        split_on_trailing_comma=True,
++        line_length=88,
++    )
+ 
+     expected_output_with_combine = """from django.db.models.sql.compiler import (
+     SQLAggregateCompiler,
+diff --git a/tests/unit/test_regressions.py b/tests/unit/test_regressions.py
+index 8874cb9b0..2e3f13d7b 100644
+--- a/tests/unit/test_regressions.py
++++ b/tests/unit/test_regressions.py
+@@ -1721,8 +1721,8 @@ def test_isort_shouldnt_move_noqa_comment_issue_1594() -> None:
+             profile="black",
+         )
+         == """
+-from .test import TestTestTestTestTestTest1  # noqa: F401
+ from .test import (  # noqa: F401
++    TestTestTestTestTestTest1,
+     TestTestTestTestTestTest2,
+     TestTestTestTestTestTest3,
+     TestTestTestTestTestTest4,
+@@ -2313,6 +2313,116 @@ def test_sort_reexports_respects_black_profile_issue_2280() -> None:
+     assert isort.code(test_input, profile="black", sort_reexports=True) == expected_output
+ 
+ 
++def test_same_style_imports_should_be_grouped_with_and_without_section_sort() -> None:
++    """Ensure that plain imports are grouped together and sorted consistently.
++
++    See issue #2455.
++    """
++    code = """
++from module import BBB
++from module import CCC, ZZZ  # Comment
++from module import FFF
++from module import DDD as d
++import module
++import other_module
++"""
++
++    assert (
++        isort.code(code, profile="black", force_sort_within_sections=False)
++        == """
++import module
++import other_module
++from module import BBB, CCC, FFF, ZZZ  # Comment
++from module import DDD as d
++"""
++    )
++
++    assert (
++        isort.code(code, profile="black", force_sort_within_sections=True)
++        == """
++import module
++from module import BBB, CCC, FFF, ZZZ  # Comment
++from module import DDD as d
++import other_module
++"""
++    )
++
++    code_2 = """
++from module import GGG, ZZZ  # Comment
++from module import EEE
++from module import FFF
++from module import DDD as d
++import module
++import other_module
++"""
++
++    assert (
++        isort.code(code_2, profile="black", force_sort_within_sections=False)
++        == """
++import module
++import other_module
++from module import DDD as d
++from module import EEE, FFF, GGG, ZZZ  # Comment
++"""
++    )
++
++    assert (
++        isort.code(code_2, profile="black", force_sort_within_sections=True)
++        == """
++import module
++from module import DDD as d
++from module import EEE, FFF, GGG, ZZZ  # Comment
++import other_module
++"""
++    )
++
++
++def test_from_import_alias_only_sections_issue_2455() -> None:
++    """only_sections still emits preferred plain-before-alias grouping."""
++    src = "from module import A, B as b, C\n"
++    expected = "from module import A, C\nfrom module import B as b\n"
++    assert isort.code(src, only_sections=True) == expected
++
++
++def test_parenthesized_from_imports_grouping_issue_2455() -> None:
++    """Ensure that parenthesized from imports are grouped and sorted consistently."""
++    code = """
++from module import (
++    AAAAAAAAAAAAAAAAAAAAAAAAAA,
++    BBBBBBBBBBBBBBBBBBBBBBBBBB,
++    CCCCCCCCCCCCCCCCCCCCCCCCCC,
++)
++from module import DDDDDDDDDDDDDDDDDDDDDDDDDD as d
++from module import (
++    EEEEEEEEEEEEEEEEEEEEEEEEEE,
++    FFFFFFFFFFFFFFFFFFFFFFFFFF,
++    GGGGGGGGGGGGGGGGGGGGGGGGGG,
++)
++"""
++
++    assert (
++        isort.code(code, force_sort_within_sections=True, profile="black")
++        == """
++from module import (
++    AAAAAAAAAAAAAAAAAAAAAAAAAA,
++    BBBBBBBBBBBBBBBBBBBBBBBBBB,
++    CCCCCCCCCCCCCCCCCCCCCCCCCC,
++    EEEEEEEEEEEEEEEEEEEEEEEEEE,
++    FFFFFFFFFFFFFFFFFFFFFFFFFF,
++    GGGGGGGGGGGGGGGGGGGGGGGGGG,
++)
++from module import DDDDDDDDDDDDDDDDDDDDDDDDDD as d
++"""
++    )
++
++
++def test_force_single_line_keeps_comment_on_plain_import_with_alias() -> None:
++    assert isort.code(
++        "from foo import name  # plain comment\nfrom foo import name as alias\n",
++        force_single_line=True,
++    ) == ("from foo import name  # plain comment\nfrom foo import name as alias\n")
++
++
+ def test_literal_dict_sort_respects_black_profile_issue_2280() -> None:
+     """The ``# isort: dict`` literal sort shares the same formatter as ``--sort-reexports``
+     and must likewise honor the black profile rather than stdlib ``pprint`` (which produced
+@@ -2654,14 +2764,11 @@ def test_isort_does_not_drop_aliased_import_when_plain_name_has_a_comment() -> N
+     run once the group was re-sorted.
+     """
+     to_sort = "from x import aaa\nfrom x import m  # c\nfrom x import m as z\n"
+-    assert isort.code(to_sort) == to_sort
++    assert isort.code(to_sort) == "from x import aaa, m  # c\nfrom x import m as z\n"
+ 
+     # The same holds for a relative (local-folder) import.
+     relative = "from . import bar, one\nfrom . import one as zzz  # NOQA\n"
+-    relative_sorted = isort.code(relative)
+-    expected = "from . import bar\nfrom . import one  # NOQA\nfrom . import one as zzz\n"
+-    assert relative_sorted == expected
+-    assert isort.code(relative_sorted) == relative_sorted
++    assert relative == isort.code(relative)
+ 
+ 
+ def test_add_import_keeps_a_prefixed_module_docstring_first_issue_1893() -> None:
+diff --git a/tests/unit/test_ticketed_features.py b/tests/unit/test_ticketed_features.py
+index 0cc8c6e5e..76ef9a38b 100644
+--- a/tests/unit/test_ticketed_features.py
++++ b/tests/unit/test_ticketed_features.py
+@@ -1257,10 +1257,9 @@ def test_comment_not_duplicated_across_from_imports_2282() -> None:
+ 
+     See: https://github.com/PyCQA/isort/issues/2282
+     """
+-    # Comment should stay only on the line with a, b - not copied to e
++    # Comment should stay only on the line with a, b - e should be copied to it.
+     code = """\
+-from foo import a, b  # comment
++from foo import a, b, e  # comment
+ from foo import c as d
+-from foo import e
+ """
+     assert isort.code(code) == code

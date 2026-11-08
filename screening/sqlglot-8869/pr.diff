@@ -1,0 +1,34 @@
+diff --git a/sqlglot/jsonpath.py b/sqlglot/jsonpath.py
+index 2ff98c0b07..fd5a1818c5 100644
+--- a/sqlglot/jsonpath.py
++++ b/sqlglot/jsonpath.py
+@@ -113,7 +113,10 @@ def _parse_literal() -> t.Any:
+             number += token.text
+ 
+         if number:
+-            return int(number)
++            try:
++                return int(number)
++            except ValueError:
++                raise ParseError(_error(f"Invalid integer index: {number}"))
+ 
+         return False
+ 
+diff --git a/tests/test_jsonpath.py b/tests/test_jsonpath.py
+index d37f89d123..64e169f467 100644
+--- a/tests/test_jsonpath.py
++++ b/tests/test_jsonpath.py
+@@ -38,6 +38,13 @@ def test_unclosed_filter_raises_parse_error(self):
+                 with self.assertRaises(ParseError):
+                     parse(selector)
+ 
++    def test_non_decimal_index_raises_parse_error(self):
++        # An exponent-form array index must raise ParseError, not ValueError.
++        for selector in ("$[2E]", "$[1e5]", "$[-2E]"):
++            with self.subTest(selector):
++                with self.assertRaises(ParseError):
++                    parse(selector)
++
+     def test_identity(self):
+         for selector, expected in (
+             ("$.select", "$.select"),

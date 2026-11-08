@@ -1,0 +1,7 @@
+{
+ "number": 3636,
+ "title": "IUP optimisation should compare points and deltas as `int`s",
+ "body": "*Spun off from #3635, see PR and originating issue for fuller discussion*\r\n\r\n`iup.py` accepts floats for positions and deltas, and retains their fractional part throughout its calculations:\r\n\r\nhttps://github.com/fonttools/fonttools/blob/11343ed64c10d3905f4fb4c8d2810c9612ee8acd/Lib/fontTools/varLib/iup.py#L460-L465\r\n\r\nThis is potentially unsound, however, as IUP optimisation must determine point and delta equality in identical conditions to render time: as at render time points and deltas will always have been rounded, IUP optimisation can only be performed on rounded points and deltas for its equality assumptions to be correct.\r\n\r\nSo far this has only led to one real-world issue (#3634), and so it is possible that most call sites are already rounding their coordinates and deltas before calling the optimiser. If all of them are, then we can change `iup.py` to accept only integers.\r\n\r\nIf any of them are not, then we should consider which fix would be best:\r\n- Round at remaining call sites, and then change `iup.py` to accept only integers\r\n- Round within `iup.py` for equality tests, but otherwise allow fractional parts for backwards compatibility with existing tolerance calculations",
+ "html_url": "https://github.com/fonttools/fonttools/issues/3636",
+ "labels": []
+}

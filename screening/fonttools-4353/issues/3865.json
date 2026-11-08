@@ -1,0 +1,7 @@
+{
+ "number": 3865,
+ "title": "[subset] cmap format 14 is dropped with no good way of restoring all related records",
+ "body": "#3672 by @garretrieger introduced in v4.55.0 forces cmap format 14 to be dropped, and only allow it to be included only when `--unicodes` specify e0100, e0101, e0102,... etc. \n\nThis function introduced an additional burden for developers when we need *all* available variants encoded in cmap 14 which are required by Japanese fonts that supports IVD (e.g. Adobe-Japan1 fonts), and which have to link the variant glyphs to the base glyph with assigned Unicode. It might be unknown to us which VS are used in the text and thus we are unable to specify which VS to keep in the subset.\n\n[Note: it is useless to include a glyph for uni4E05uE0101 (U+4E05 U+E0101) without uni4E05 (U+4E05) in the subset as uni4E05uE0101 will not be able to render at all if there is no other OpenType features that access uni4E05uE0101. EG rendering engines that want to display U+4E05 will see that the font cmap format 4/12 doesn't support U+4E05 and will fallback to other fonts, before it ever get the chance to use uni4E05uE0101]\n",
+ "html_url": "https://github.com/fonttools/fonttools/issues/3865",
+ "labels": []
+}

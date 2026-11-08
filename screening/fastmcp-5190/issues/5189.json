@@ -1,0 +1,41 @@
+{
+ "number": 5189,
+ "title": "Client timeout does not bound transparent task resolution",
+ "body": "`Client(timeout=...)` does not bound transparent task resolution. If `tools/call` returns a claimed `CreateTaskResult`, each `tasks/get` request uses the client timeout, but the polling loop can continue indefinitely while the task remains `working`.\n\nReproduced with FastMCP and `fastmcp-tasks` 4.0.3, and confirmed against current `main`:\n\n```python\nimport asyncio\n\nfrom fastmcp import FastMCP\nfrom fastmcp.client import Client\nfrom fastmcp_tasks import TasksExtension\n\nmcp = FastMCP(\"repro\")\nmcp.add_extension(TasksExtension())\n\n@mcp.tool(task=True)\nasync def forever() -> str:\n    await asyncio.Event().wait()\n    return \"done\"\n\nasync def main() -> None:\n    async with Client(mcp, timeout=1) as client:\n        await client.call_tool(\"forever\", {})\n\nasyncio.run(main())\n```\n\nExpected: the call times out after roughly one second, as it does for a synchronous tool. Actual: it keeps polling indefinitely.\n\nThe per-call timeout is normalized to `None` in `client/mixins/tools.py` when omitted and forwarded unchanged to `_resolve_claimed_result()`. That method places it in `ClaimContext.read_timeout_seconds`, bypassing the client/session default. In contrast, `ClientSession.send_request()` treats a `None` request timeout as “use the session timeout.” The tasks resolver then correctly interprets the context's `None` as an unbounded drive.\n\nThe fallback seems to belong in FastMCP's claimed-result resolution so all result claims receive the effective timeout, rather than in `fastmcp-tasks` specifically. The task drive should continue treating it as one deadline for the entire drive, not a fresh timeout per poll.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5189",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10681511338,
+   "node_id": "LA_kwDONWxnec8AAAACfKrtqg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/tasks",
+   "name": "tasks",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to background tasks, Docket, SEP-1686.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

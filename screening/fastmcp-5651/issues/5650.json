@@ -1,0 +1,41 @@
+{
+ "number": 5650,
+ "title": "FileUpload and per-session visibility don't work on the 2026-07-28 protocol",
+ "body": "### What happened?\n\n`FileUpload` and `ctx.enable_components()` / `ctx.disable_components()` scope their data by `ctx.session_id`. On a 2026-07-28 connection, which `Client` negotiates by default since 4.0, every request gets a fresh connection, so `session_id` is a new id each call (#5134). Both features report success and then lose their data on the next request:\n\n- `store_files` succeeds, and the next `list_files` call returns an empty list.\n- `disable_components` succeeds, and the next `tools/list` still lists the component.\n\n`mode=\"legacy\"` works, and the tests for both features (`tests/server/test_session_visibility.py`, `tests/apps/test_file_upload.py`) only cover the legacy path.\n\n### Example Code\n\n```python\nimport asyncio\nimport base64\n\nfrom fastmcp import Client, Context, FastMCP\nfrom fastmcp.apps.file_upload import FileUpload\n\nmcp = FastMCP()\nmcp.add_provider(FileUpload())\n\n\n@mcp.tool\nasync def hide_secret(ctx: Context) -> str:\n    await ctx.disable_components(names={\"secret\"})\n    return \"hidden\"\n\n\n@mcp.tool\ndef secret() -> str:\n    return \"s\"\n\n\nasync def main():\n    for mode in (\"auto\", \"legacy\"):\n        async with Client(mcp, mode=mode) as client:\n            tool_names = {t.name for t in await client.list_tools()}\n            store = next(n for n in tool_names if n.endswith(\"store_files\"))\n            list_files = next(n for n in tool_names if n.endswith(\"list_files\"))\n\n            upload = {\n                \"name\": \"a.txt\",\n                \"size\": 5,\n                \"type\": \"text/plain\",\n                \"data\": base64.b64encode(b\"hello\").decode(),\n            }\n            await client.call_tool(store, {\"files\": [upload]})\n            files = (await client.call_tool(list_files, {})).structured_content[\"result\"]\n\n            await client.call_tool(\"hide_secret\", {})\n            visible = \"secret\" in {t.name for t in await client.list_tools()}\n\n            print(f\"{mode}: files={len(files)} secret_visible={visible}\")\n\n\nasyncio.run(main())\n```\n\nOn main (e2fcc412):\n\n```\nauto: files=0 secret_visible=True\nlegacy: files=1 secret_visible=False\n```\n\nStreamable HTTP behaves the same way.\n\n### Version Information\n\n```\nFastMCP version: 4.1.0 (main @ e2fcc412)\nMCP version: 2.3.0\nPython version: 3.12\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5650",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11760309236,
+   "node_id": "LA_kwDONWxnec8AAAACvPgT9A",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/high-priority",
+   "name": "high-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

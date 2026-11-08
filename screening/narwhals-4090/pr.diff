@@ -1,0 +1,82 @@
+diff --git a/src/narwhals/_pandas_like/utils.py b/src/narwhals/_pandas_like/utils.py
+index 34b9016210..a572eb582f 100644
+--- a/src/narwhals/_pandas_like/utils.py
++++ b/src/narwhals/_pandas_like/utils.py
+@@ -283,6 +283,9 @@ def native_categorical_to_narwhals_dtype(
+     native_dtype: pd.CategoricalDtype, version: Version, implementation: Implementation
+ ) -> DType:
+     dtypes = version.dtypes
++    if implementation is Implementation.MODIN:
++        # Modin's lazy categorical dtype reports `ordered=False` until `categories` is materialized.
++        native_dtype.categories  # noqa: B018
+     if version is Version.V1:
+         return dtypes.Categorical()
+     if native_dtype.ordered:
+@@ -379,7 +382,6 @@ def iter_dtype_backends(
+     return (get_dtype_backend(dtype, implementation) for dtype in dtypes)
+ 
+ 
+-@functools.lru_cache(maxsize=16)
+ def is_dtype_pyarrow(dtype: Any) -> TypeIs[pd.ArrowDtype]:
+     return hasattr(pd, "ArrowDtype") and isinstance(dtype, pd.ArrowDtype)
+ 
+diff --git a/tests/dtypes/dtypes_test.py b/tests/dtypes/dtypes_test.py
+index 82d18027f4..6ccef7cb9e 100644
+--- a/tests/dtypes/dtypes_test.py
++++ b/tests/dtypes/dtypes_test.py
+@@ -275,6 +275,22 @@ def test_pandas_fixed_offset_1302() -> None:
+         pass
+ 
+ 
++def test_unhashable_categorical_dtype_4089() -> None:
++    pytest.importorskip("pandas")
++    import pandas as pd
++
++    from narwhals._pandas_like.utils import native_to_narwhals_dtype
++    from narwhals._utils import Implementation, Version
++
++    # Mimics cuDF's `CategoricalDtype`, which defines `__eq__` but not `__hash__`.
++    class UnhashableCategoricalDtype(pd.CategoricalDtype):
++        __hash__ = None  # type: ignore[assignment]
++
++    dtype = UnhashableCategoricalDtype(["a", "b"])
++    result = native_to_narwhals_dtype(dtype, Version.MAIN, Implementation.PANDAS)
++    assert result == nw.Categorical
++
++
+ def from_native_collect_schema(native: IntoFrame) -> nw.Schema:
+     return nw.from_native(native).collect_schema()
+ 
+diff --git a/tests/series_only/is_ordered_categorical_test.py b/tests/series_only/is_ordered_categorical_test.py
+index 91c0e81879..be4c477352 100644
+--- a/tests/series_only/is_ordered_categorical_test.py
++++ b/tests/series_only/is_ordered_categorical_test.py
+@@ -6,6 +6,7 @@
+ from packaging.version import Version as PkgVersion
+ 
+ import narwhals as nw
++import narwhals.stable.v1 as nw_v1
+ from narwhals._utils import Implementation, Version
+ from tests.utils import POLARS_VERSION, PYARROW_VERSION
+ 
+@@ -72,6 +73,20 @@ def test_is_ordered_categorical_pyarrow_string() -> None:
+     assert not nw.is_ordered_categorical(nw.from_native(s, series_only=True))
+ 
+ 
++@pytest.mark.parametrize("namespace", [nw, nw_v1])
++def test_is_ordered_categorical_enum(
++    request: pytest.FixtureRequest, constructor_eager: ConstructorEager, namespace: Any
++) -> None:
++    if "pyarrow_table" in str(constructor_eager):
++        # PyArrow does not support casting to Enum.
++        request.applymarker(pytest.mark.xfail)
++
++    df = nw.from_native(constructor_eager({"a": ["a", "b"]}), eager_only=True)
++    native = df.select(nw.col("a").cast(nw.Enum(["a", "b"]))).to_native()
++    series = namespace.from_native(native, eager_only=True)["a"]
++    assert namespace.is_ordered_categorical(series)
++
++
+ def test_is_definitely_not_ordered_categorical(
+     constructor_eager: ConstructorEager,
+ ) -> None:

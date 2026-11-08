@@ -1,0 +1,30 @@
+{
+ "number": 5660,
+ "title": "Resource template with a literal `?` is listed but can never be read",
+ "body": "### What happened?\n\nA resource template that writes its query as literal text, such as `search://items?q={q}`, registers without error and is returned by `resources/templates/list`, but every read of it answers `Resource not found`.\n\nThe same happens through `mount()` and `create_proxy()`. The proxy case is the painful one: a backend built with the official SDK's `MCPServer` serves this template fine when read directly, but behind a FastMCP proxy the template is listed and the read never reaches the backend.\n\nExpected: the read returns `q=abc`. The template is plain RFC 6570 simple expansion after literal text.\n\nI have a small fix with tests and would like to send it as a linked PR.\n\n### Example Code\n\n```Python\nimport asyncio\n\nfrom fastmcp import Client, FastMCP\n\nmcp = FastMCP(\"demo\")\n\n\n@mcp.resource(\"search://items?q={q}\")\ndef search(q: str) -> str:\n    return f\"q={q}\"\n\n\nasync def demo():\n    async with Client(mcp) as client:\n        templates = await client.list_resource_templates()\n        print([t.uriTemplate for t in templates])  # ['search://items?q={q}']\n        # MCPError: Resource not found: 'search://items?q=abc'\n        print(await client.read_resource(\"search://items?q=abc\"))\n\n\nif __name__ == \"__main__\":\n    asyncio.run(demo())\n```\n\n### Version Information\n\n```Text\nFastMCP version:                                        4.1.1.dev2+e2fcc412\nMCP version:                                                          2.0.0\nPython version:                                                      3.12.3\nPlatform:                                        macOS-27.0-arm64-arm-64bit\nFastMCP root path: ~/Projects/oss-bug-hunt/fastmcp/fastmcp_slim\n```\n\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5660",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

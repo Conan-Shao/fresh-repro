@@ -1,0 +1,30 @@
+{
+ "number": 5739,
+ "title": "from_openapi: a $ref into a component's property resolves to the wrong schema",
+ "body": "### What happened?\n\nWhen an OpenAPI spec references a property inside a component schema, such as `#/components/schemas/Pet/properties/status`, `FastMCP.from_openapi` gives the tool the wrong schema for that field. If a component happens to share the last segment's name (`status` here), the field takes that component's schema; otherwise it becomes a dangling `{\"$ref\": \"#/$defs/status\"}`. This affects both the input and the output schema.\n\nIn the example below, `status` should be the string enum from `Pet`, but the tool advertises `{\"type\": \"integer\"}`.\n\n### Example Code\n\n```python\nimport asyncio\n\nimport httpx2\n\nfrom fastmcp import Client, FastMCP\n\nbody = {\n    \"type\": \"object\",\n    \"properties\": {\"status\": {\"$ref\": \"#/components/schemas/Pet/properties/status\"}},\n    \"required\": [\"status\"],\n}\nspec = {\n    \"openapi\": \"3.1.0\",\n    \"info\": {\"title\": \"API\", \"version\": \"1\"},\n    \"paths\": {\n        \"/pets\": {\n            \"post\": {\n                \"operationId\": \"create_pet\",\n                \"requestBody\": {\n                    \"required\": True,\n                    \"content\": {\"application/json\": {\"schema\": body}},\n                },\n                \"responses\": {\"200\": {\"description\": \"OK\"}},\n            }\n        }\n    },\n    \"components\": {\n        \"schemas\": {\n            \"Pet\": {\n                \"type\": \"object\",\n                \"properties\": {\n                    \"status\": {\"type\": \"string\", \"enum\": [\"available\", \"sold\"]}\n                },\n            },\n            \"status\": {\"type\": \"integer\"},\n        }\n    },\n}\n\n\nasync def demo():\n    async with httpx2.AsyncClient(base_url=\"https://api.example.com\") as http:\n        server = FastMCP.from_openapi(openapi_spec=spec, client=http)\n        async with Client(server) as client:\n            (tool,) = await client.list_tools()\n            print(tool.input_schema[\"properties\"][\"status\"])\n            # {'type': 'integer'}\n            # expected {'type': 'string', 'enum': ['available', 'sold']}\n            # Without the \"status\" component: {'$ref': '#/$defs/status'}\n\n\nif __name__ == \"__main__\":\n    asyncio.run(demo())\n```\n\n### Version Information\n\n```Text\nFastMCP version:                                 4.1.1.dev2+e2fcc412\nMCP version:                                                   2.0.0\nPython version:                                               3.12.5\nPlatform:                               macOS-26.6.2-arm64-arm-64bit\nFastMCP root path: /Users/aarnavnoble/Documents/fastmcp/fastmcp_slim\n```\n\n🤖 Generated with Claude Code. I have a fix with tests ready and will open a PR for it.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5739",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

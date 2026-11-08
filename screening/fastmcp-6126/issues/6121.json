@@ -1,0 +1,19 @@
+{
+ "number": 6121,
+ "title": "json_schema_to_type: const/enum accept true for 1, and an object-valued const in a union raises TypeError",
+ "body": "### What happened?\n\n`json_schema_to_type` mishandles `const` and `enum` in two ways.\n\nJSON `true` is accepted for `{\"const\": 1}` (and `{\"enum\": [1]}`) and comes back as `1`, because `True == 1` in Python. Through the client, a tool whose output schema has `{\"anyOf\": [{\"const\": 1}, {}]}` returns `{\"flag\": True}` as structured content but `result.data.flag == 1`.\n\nAn object- or array-valued `const` in a union, e.g. `{\"anyOf\": [{\"const\": {}}, {\"const\": 1}]}`, raises `TypeError: unhashable type: 'dict'`. Through the client this logs \"Error parsing structured content\" and `result.data` is `None`.\n\nI expected `true` to be rejected for `const: 1` (JSON Schema treats booleans and numbers as different values), and the union to build a working type.\n\nFound with an automated property-based tester. This report was written with AI assistance.\n\n### Example Code\n\n```Python\nimport asyncio\n\nfrom pydantic import TypeAdapter\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.utilities.json_schema_type import json_schema_to_type\n\n# 1. JSON true is accepted for const 1 and comes back as 1\nprint(TypeAdapter(json_schema_to_type({\"const\": 1})).validate_python(True))\n\n# 2. an object-valued const next to another const raises\ntry:\n    json_schema_to_type({\"anyOf\": [{\"const\": {}}, {\"const\": 1}]})\nexcept TypeError as e:\n    print(\"TypeError:\", e)\n\n# 3. through the client\nmcp = FastMCP()\n\n\n@mcp.tool(output_schema={\"type\": \"object\", \"properties\": {\"flag\": {\"anyOf\": [{\"const\": 1}, {}]}}})\ndef check() -> dict:\n    return {\"flag\": True}\n\n\n@mcp.tool(output_schema={\"type\": \"object\", \"properties\": {\"x\": {\"anyOf\": [{\"const\": {}}, {\"const\": 1}]}}})\ndef get_x() -> dict:\n    return {\"x\": 1}\n\n\nasync def main():\n    async with Client(mcp) as client:\n        print((await client.call_tool(\"check\", {})).data)\n        print((await client.call_tool(\"get_x\", {})).data)\n\n\nasyncio.run(main())\n```\n\nOutput:\n\n```\n1\nTypeError: unhashable type: 'dict'\nRoot(flag=1)\nNone\n```\n\n### Version Information\n\n```Text\nFastMCP version:   4.1.4 (also reproduces on main at 92c4c8d7)\nMCP version:       2.3.0\nPython version:    3.12.15\nPlatform:          macOS-26.7-arm64\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6121",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

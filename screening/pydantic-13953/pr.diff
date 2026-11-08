@@ -1,0 +1,182 @@
+diff --git a/pydantic/json_schema.py b/pydantic/json_schema.py
+index d4ec6724d5..e3213e4544 100644
+--- a/pydantic/json_schema.py
++++ b/pydantic/json_schema.py
+@@ -2046,7 +2046,11 @@ def arguments_schema(self, schema: core_schema.ArgumentsSchema) -> JsonSchemaVal
+ 
+         keyword_possible = not p_only_arguments and not var_args_schema
+         if keyword_possible:
+-            return self.kw_arguments_schema(kw_or_p_arguments + kw_only_arguments, var_kwargs_schema)
++            return self.kw_arguments_schema(
++                kw_or_p_arguments + kw_only_arguments,
++                var_kwargs_schema,
++                var_kwargs_mode=schema.get('var_kwargs_mode') or 'uniform',
++            )
+ 
+         if not prefer_positional:
+             positional_possible = not kw_only_arguments and not var_kwargs_schema
+@@ -2058,12 +2062,18 @@ def arguments_schema(self, schema: core_schema.ArgumentsSchema) -> JsonSchemaVal
+         )
+ 
+     def kw_arguments_schema(
+-        self, arguments: list[core_schema.ArgumentsParameter], var_kwargs_schema: CoreSchema | None
++        self,
++        arguments: list[core_schema.ArgumentsParameter],
++        var_kwargs_schema: CoreSchema | None,
++        *,
++        var_kwargs_mode: core_schema.VarKwargsMode = 'uniform',
+     ) -> JsonSchemaValue:
+         """Generates a JSON schema that matches a schema that defines a function's keyword arguments.
+ 
+         Args:
+             arguments: The core schema.
++            var_kwargs_schema: The core schema of the variadic keyword arguments, if any.
++            var_kwargs_mode: How the variadic keyword arguments are validated.
+ 
+         Returns:
+             The generated JSON schema.
+@@ -2087,12 +2097,25 @@ def kw_arguments_schema(
+         if required:
+             json_schema['required'] = required
+ 
+-        if var_kwargs_schema:
++        if var_kwargs_schema is None:
++            json_schema['additionalProperties'] = False
++        elif var_kwargs_mode == 'unpacked-typed-dict':
++            # The validator validates the extra keyword arguments against the typed dictionary,
++            # so its properties are merged with the arguments ones (overlapping names are rejected
++            # at schema generation time). The typed dictionary also controls extra keyword arguments.
++            # Note: in theory, `resolve_ref_schema()` could fail, but in practice this can't happen
++            # as the TypedDict's definition is generated before the arguments schema.
++            typed_dict_json_schema = self.resolve_ref_schema(self.generate_inner(var_kwargs_schema))
++            properties.update(typed_dict_json_schema.get('properties', {}))
++            required.extend(typed_dict_json_schema.get('required', []))
++            if required:
++                json_schema['required'] = required
++            if 'additionalProperties' in typed_dict_json_schema:
++                json_schema['additionalProperties'] = typed_dict_json_schema['additionalProperties']
++        else:
+             additional_properties_schema = self.generate_inner(var_kwargs_schema)
+             if additional_properties_schema:
+                 json_schema['additionalProperties'] = additional_properties_schema
+-        else:
+-            json_schema['additionalProperties'] = False
+         return json_schema
+ 
+     def p_arguments_schema(
+@@ -2181,7 +2204,7 @@ def arguments_v3_schema(self, schema: core_schema.ArgumentsV3Schema) -> JsonSche
+             properties[name] = argument_schema
+ 
+             if (
+-                (mode == 'var_kwargs_unpacked_typed_dict' and 'required' in argument_schema)
++                (mode == 'var_kwargs_unpacked_typed_dict' and 'required' in self.resolve_ref_schema(argument_schema))
+                 or mode not in {'var_args', 'var_kwargs_uniform', 'var_kwargs_unpacked_typed_dict'}
+                 and argument['schema']['type'] != 'default'
+             ):
+diff --git a/tests/test_json_schema.py b/tests/test_json_schema.py
+index 061401e0c2..e3fd150969 100644
+--- a/tests/test_json_schema.py
++++ b/tests/test_json_schema.py
+@@ -31,7 +31,7 @@
+ from dirty_equals import HasRepr
+ from pydantic_core import CoreSchema, SchemaSerializer, SchemaValidator, core_schema, to_jsonable_python
+ from pydantic_core.core_schema import ValidatorFunctionWrapHandler
+-from typing_extensions import TypeAliasType, TypedDict, deprecated
++from typing_extensions import NotRequired, TypeAliasType, TypedDict, Unpack, deprecated
+ 
+ import pydantic
+ from pydantic import (
+@@ -59,6 +59,7 @@
+ from pydantic.config import ConfigDict, ExtraValues
+ from pydantic.dataclasses import dataclass
+ from pydantic.errors import PydanticInvalidForJsonSchema
++from pydantic.experimental.arguments_schema import generate_arguments_schema
+ from pydantic.json_schema import (
+     DEFAULT_REF_TEMPLATE,
+     Examples,
+@@ -7284,7 +7285,8 @@ class Model(BaseModel):
+ 
+ 
+ def test_with_json_schema_doesnt_share_schema() -> None:
+-    # See https://github.com/pydantic/pydantic/issues/11013
++    """https://github.com/pydantic/pydantic/issues/11013"""
++
+     class Model(BaseModel):
+         field1: AnnBool = Field(default=False)
+         field2: AnnBool | None = Field(default=None)
+@@ -7292,6 +7294,51 @@ class Model(BaseModel):
+     assert Model.model_json_schema()['properties']['field2']['anyOf'][0] == dict()
+ 
+ 
++def test_json_schema_arguments_var_kwargs_unpacked_typed_dict() -> None:
++    """https://github.com/pydantic/pydantic/issues/13938"""
++
++    class Options(TypedDict):
++        timeout: int
++        label: NotRequired[str]
++
++    def func(name: str = 'job', **kwargs: Unpack[Options]) -> None: ...
++
++    assert TypeAdapter(func).json_schema() == {
++        'type': 'object',
++        'properties': {
++            'name': {'default': 'job', 'title': 'Name', 'type': 'string'},
++            'timeout': {'title': 'Timeout', 'type': 'integer'},
++            'label': {'title': 'Label', 'type': 'string'},
++        },
++        'required': ['timeout'],
++    }
++
++
++def test_json_schema_arguments_var_kwargs_unpacked_typed_dict_extra_items() -> None:
++    class Closed(TypedDict, closed=True):
++        a: int
++
++    class ExtraItems(TypedDict, extra_items=int):
++        a: int
++
++    def closed(**kwargs: Unpack[Closed]) -> None: ...
++
++    def extra_items(**kwargs: Unpack[ExtraItems]) -> None: ...
++
++    assert TypeAdapter(closed).json_schema() == {
++        'type': 'object',
++        'properties': {'a': {'title': 'A', 'type': 'integer'}},
++        'required': ['a'],
++        'additionalProperties': False,
++    }
++    assert TypeAdapter(extra_items).json_schema() == {
++        'type': 'object',
++        'properties': {'a': {'title': 'A', 'type': 'integer'}},
++        'required': ['a'],
++        'additionalProperties': {'type': 'integer'},
++    }
++
++
+ def test_json_schema_arguments_v3() -> None:
+     schema = core_schema.arguments_v3_schema(
+         [
+@@ -7376,6 +7423,23 @@ def test_json_schema_arguments_v3_var_kwargs_unpacked_typed_dict_not_required()
+     }
+ 
+ 
++@pytest.mark.parametrize(
++    ['total', 'required'],
++    [(True, ['name', 'kwargs']), (False, ['name'])],
++)
++def test_json_schema_arguments_v3_var_kwargs_unpacked_typed_dict_ref(total: bool, required: list[str]) -> None:
++    class Options(TypedDict, total=total):
++        timeout: int
++
++    def func(name: str, **kwargs: Unpack[Options]) -> None: ...
++
++    schema = generate_arguments_schema(func, schema_type='arguments-v3')
++    json_schema = GenerateJsonSchema().generate(schema)
++
++    assert json_schema['properties']['kwargs'] == {'$ref': '#/$defs/Options', 'title': 'Kwargs'}
++    assert json_schema['required'] == required
++
++
+ def test_json_schema_arguments_v3_aliases() -> None:
+     schema = core_schema.arguments_v3_schema(
+         [
