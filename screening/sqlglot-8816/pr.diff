@@ -1,0 +1,118 @@
+diff --git a/sqlglot/dialects/snowflake.py b/sqlglot/dialects/snowflake.py
+index 39deb1993e..4568631f3c 100644
+--- a/sqlglot/dialects/snowflake.py
++++ b/sqlglot/dialects/snowflake.py
+@@ -189,6 +189,8 @@ class Tokenizer(tokens.Tokenizer):
+             "FLOAT": TokenType.DOUBLE,
+         }
+         KEYWORDS.pop("/*+")
++        KEYWORDS.pop("GLOB")
++        KEYWORDS.pop("RETURNING")
+ 
+         SINGLE_TOKENS = {
+             **tokens.Tokenizer.SINGLE_TOKENS,
+diff --git a/sqlglot/parser.py b/sqlglot/parser.py
+index 7be2372414..932b985a33 100644
+--- a/sqlglot/parser.py
++++ b/sqlglot/parser.py
+@@ -2588,7 +2588,7 @@ def _parse_create(self) -> exp.Create | exp.Command:
+ 
+         create_token_type = t.cast(Token, create_token).token_type
+ 
+-        concurrently = self._match_text_seq("CONCURRENTLY")
++        concurrently = create_token_type == TokenType.INDEX and self._match_text_seq("CONCURRENTLY")
+         exists = self._parse_exists(not_=True)
+         this = None
+         expression: exp.Expr | None = None
+diff --git a/sqlglot/parsers/snowflake.py b/sqlglot/parsers/snowflake.py
+index 4ff155ed7d..79ba468ae2 100644
+--- a/sqlglot/parsers/snowflake.py
++++ b/sqlglot/parsers/snowflake.py
+@@ -343,6 +343,7 @@ class SnowflakeParser(parser.Parser):
+         *parser.Parser.ID_VAR_TOKENS,
+         TokenType.EXCEPT,
+         TokenType.INTEGRATION,
++        TokenType.LATERAL,
+         TokenType.MATCH_CONDITION,
+         TokenType.PACKAGE,
+         TokenType.POLICY,
+@@ -350,6 +351,7 @@ class SnowflakeParser(parser.Parser):
+         TokenType.ROLE,
+         TokenType.ROLLBACK,
+         TokenType.RULE,
++        TokenType.USING,
+         TokenType.VOLUME,
+     }
+ 
+@@ -357,12 +359,14 @@ class SnowflakeParser(parser.Parser):
+ 
+     ALIAS_TOKENS = parser.Parser.ALIAS_TOKENS | {
+         TokenType.INTEGRATION,
++        TokenType.LATERAL,
+         TokenType.PACKAGE,
+         TokenType.POLICY,
+         TokenType.POOL,
+         TokenType.ROLE,
+         TokenType.ROLLBACK,
+         TokenType.RULE,
++        TokenType.USING,
+         TokenType.VOLUME,
+     }
+ 
+@@ -767,7 +771,11 @@ class SnowflakeParser(parser.Parser):
+     }
+ 
+     STATEMENT_PARSERS = {
+-        **parser.Parser.STATEMENT_PARSERS,
++        **{
++            k: v
++            for k, v in parser.Parser.STATEMENT_PARSERS.items()
++            if k not in (TokenType.PIVOT, TokenType.UNPIVOT)
++        },
+         TokenType.GET: lambda self: self._parse_get(),
+         TokenType.LIST: lambda self: self._parse_list_stage(),
+         TokenType.PUT: lambda self: self._parse_put(),
+@@ -858,6 +866,8 @@ class SnowflakeParser(parser.Parser):
+ 
+     SHOW_TRIE = new_trie(key.split(" ") for key in SHOW_PARSERS)
+ 
++    SCHEMA_UNNAMED_CONSTRAINTS = parser.Parser.SCHEMA_UNNAMED_CONSTRAINTS - {"EXCLUDE"}
++
+     CONSTRAINT_PARSERS = {
+         **parser.Parser.CONSTRAINT_PARSERS,
+         "WITH": lambda self: self._parse_with_constraint(),
+diff --git a/tests/dialects/test_snowflake.py b/tests/dialects/test_snowflake.py
+index dffd4aec68..84f56d10b6 100644
+--- a/tests/dialects/test_snowflake.py
++++ b/tests/dialects/test_snowflake.py
+@@ -4715,6 +4715,30 @@ def test_user_defined_functions(self):
+             "CREATE OR REPLACE FUNCTION repro_fn() RETURNS INT LANGUAGE PYTHON HANDLER = 'fn' RUNTIME_VERSION='3.11' PACKAGES=() AS '\\ndef fn():\\n    return 1\\n'"
+         )
+ 
++    def test_unreserved_keywords_as_identifiers(self):
++        for name in ("returning", "glob", "using", "lateral", "exclude"):
++            with self.subTest(name=name):
++                expression = self.validate_identity(f"SELECT {name} FROM t")
++                self.assertIsInstance(expression.expressions[0], exp.Column)
++                self.assertEqual(expression.expressions[0].name, name)
++                self.validate_identity(f"SELECT 1 AS {name}")
++                self.validate_identity(f"CREATE TABLE t ({name} INT)")
++
++        for name in ("returning", "glob", "using", "lateral"):
++            with self.subTest(alias=name):
++                self.validate_identity(f"SELECT 1 {name}", f"SELECT 1 AS {name}")
++
++        for name in ("returning", "glob", "exclude", "concurrently"):
++            with self.subTest(table=name):
++                self.validate_identity(f"CREATE TABLE {name} (x INT)")
++                self.validate_identity(f"SELECT x FROM {name}")
++
++        for name in ("pivot", "unpivot"):
++            with self.subTest(describe=name):
++                expression = self.validate_identity(f"DESCRIBE TABLE {name}")
++                self.assertIsInstance(expression.this, exp.Table)
++                self.assertEqual(expression.this.name, name)
++
+     def test_rollback_as_identifier(self):
+         self.validate_identity("SELECT rollback FROM t")
+         self.validate_identity(

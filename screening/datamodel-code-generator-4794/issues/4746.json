@@ -1,0 +1,7 @@
+{
+ "number": 4746,
+ "title": "Builtin formatter leaves some Annotated assignment heads over the line length",
+ "body": "`--formatters builtin`: in `_format_generated_annotation_assignment` the `Annotated[...]` branch compares `len(annotation_prefix) <= line_length`, while black checks the `<prefix> = (` head. Non-union `Annotated[...]` heads of line length + 1 to + 4 characters stay over-long, unlike black's output (same in 0.83.0).\n",
+ "html_url": "https://github.com/datamodel-code-generator/datamodel-code-generator/issues/4746",
+ "labels": []
+}

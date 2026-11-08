@@ -1,0 +1,30 @@
+{
+ "number": 1020,
+ "title": "`parse` parsing strings not matching `date_formats`",
+ "body": "Is this a bug, an undocumented feature, or maybe I didn't ready the docs thoroughly enough ?=/\r\n\r\n```\r\nIn: dp.parse('Time', date_formats=['%d.%m.%Y %H:%M'])\r\nOut: datetime.datetime(2021, 11, 19, 0, 0)\r\n\r\nIn: dp.parse('(m)', date_formats=['%d.%m.%Y %H:%M'])\r\nOut[58]: datetime.datetime(2021, 11, 19, 0, 0)\r\n```\r\n\r\nI'd expect this to return None to be [consistent ](https://dateparser.readthedocs.io/en/latest/dateparser.html?highlight=parse#dateparser.parse)when `date_string` doesn't match any `date_formats`.\r\n\r\n```\r\nIn : dp.parse('something', date_formats=['%d.%m.%Y %H:%M'])\r\nOut: None\r\n\r\n```",
+ "html_url": "https://github.com/scrapinghub/dateparser/issues/1020",
+ "labels": [
+  {
+   "id": 150972439,
+   "node_id": "MDU6TGFiZWwxNTA5NzI0Mzk=",
+   "url": "https://api.github.com/repos/scrapinghub/dateparser/labels/Type:%20Enhancement",
+   "name": "Type: Enhancement",
+   "color": "84b6eb",
+   "default": false,
+   "description": "",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 869772104,
+   "node_id": "MDU6TGFiZWw4Njk3NzIxMDQ=",
+   "url": "https://api.github.com/repos/scrapinghub/dateparser/labels/Type:%20Documentation",
+   "name": "Type: Documentation",
+   "color": "46db5f",
+   "default": false,
+   "description": "",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

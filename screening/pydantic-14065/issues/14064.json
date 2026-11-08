@@ -1,0 +1,19 @@
+{
+ "number": 14064,
+ "title": "`typing.Self` in a parametrized generic dataclass now fails schema generation",
+ "body": "### Initial Checks\n\n- [x] I confirm that I'm using Pydantic V2\n\n### Description\n\nIt looks like in 2.14.x a generic dataclass with a Self-annotated field cannot be used with type arguments. The example below shows a minimal example. This *did* work in 2.13.x, and I walked it back as far as 2.11.7, all of which seem to handle this fine. It's kinda of a weird use case, but I have code where we are building pydantic models that store graph-like information (hence my example) and the bump to 2.14.x broke everything.\n\nI think the root cause originates in #13614. `generate_schema()` now calls `get_origin()` before `_generate_schema_inner()`, which is where `Self` gets replaced by the type being built via `_resolve_self_type`. That causes the origin to now be stale and not match the new `obj` which could be a generic, so its origin of `None` is wrong.\n\nPretty sure it's a one line fix to regenerate the origin after `_resolve_self_type` is called. Seemed to work for me\n\n### Example Code\n\n```Python\nfrom dataclasses import dataclass\nfrom typing import Generic, Self, TypeVar\n\nfrom dataclasses import dataclass\nfrom typing import Generic, Self, TypeVar\n\nimport pydantic\nfrom pydantic import TypeAdapter\n\nT = TypeVar('T')\n\n\n@dataclass\nclass StdNode(Generic[T]):\n    value: T\n    parent: Self | None = None\n\n\n@pydantic.dataclasses.dataclass\nclass PydNode(Generic[T]):\n    value: T\n    parent: Self | None = None\n\n\nprint('pydantic', pydantic.VERSION)\nfor tp in (StdNode, PydNode, StdNode[int], PydNode[int]):\n    try:\n        ta = TypeAdapter(tp)\n        print(f'  OK    {tp!r:28} ->', ta.validate_python({'value': 1, 'parent': {'value': 0}}))\n    except pydantic.errors.PydanticSchemaGenerationError as e:\n        print(f'  FAIL  {tp!r:28} -> PydanticSchemaGenerationError: {str(e).splitlines()[0][:70]}')\n```\n\n### Python, Pydantic & OS Version\n\n```Text\npydantic version: 2.14.1\n        pydantic-core version: 2.50.1\n          pydantic-core build: profile=release pgo=false\n               python version: 3.13.12 (main, Feb  3 2026, 17:53:27) [Clang 17.0.0 (clang-1700.6.3.2)]\n                     platform: macOS-26.7.1-arm64-arm-64bit-Mach-O\n             related packages: typing_extensions-4.16.0\n                       commit: unknown\n```",
+ "html_url": "https://github.com/pydantic/pydantic/issues/14064",
+ "labels": [
+  {
+   "id": 5233082176,
+   "node_id": "LA_kwDOBWBCuM8AAAABN-p_QA",
+   "url": "https://api.github.com/repos/pydantic/pydantic/labels/bug%20V2",
+   "name": "bug V2",
+   "color": "ee0701",
+   "default": false,
+   "description": "Bug related to Pydantic V2",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

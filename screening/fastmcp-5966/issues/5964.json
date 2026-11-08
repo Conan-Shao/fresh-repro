@@ -1,0 +1,30 @@
+{
+ "number": 5964,
+ "title": "Components a mounted server enables with `ctx.enable_components()` are listed through the parent but cannot be called or read",
+ "body": "### What happened?\n\nWhen a tool on a mounted server calls `ctx.enable_components()` to reveal some of that server's own components for the session, the parent lists them (`tools/list`, `resources/list`, `prompts/list`), but calling or reading them through the parent fails as if they did not exist: `Unknown tool`, `Resource not found`, `Unknown prompt`.\n\nThe same server works when it is not mounted, and a tool on the parent that calls `ctx.enable_components()` also works. Only rules set from inside a mounted server are affected. Resource templates and `FastMCPApp` backend tools called by their hashed name behave the same way.\n\nExpected: whatever the session lists is callable/readable.\n\n### Example Code\n\n```python\nimport asyncio\n\nfrom fastmcp import Client, Context, FastMCP\n\nchild = FastMCP(\"child\")\n\n\n@child.tool\nasync def unlock(ctx: Context) -> str:\n    await ctx.enable_components(tags={\"premium\"})\n    return \"unlocked\"\n\n\n@child.tool(tags={\"premium\"})\ndef premium_tool() -> str:\n    return \"tool ok\"\n\n\n@child.resource(\"data://premium\", tags={\"premium\"})\ndef premium_resource() -> str:\n    return \"resource ok\"\n\n\n@child.prompt(tags={\"premium\"})\ndef premium_prompt() -> str:\n    return \"prompt ok\"\n\n\nchild.disable(tags={\"premium\"})\n\nparent = FastMCP(\"parent\")\nparent.mount(child, namespace=\"child\")\n\n\nasync def main() -> None:\n    async with Client(parent) as client:\n        await client.call_tool(\"child_unlock\", {})\n        print(\"listed:\", [t.name for t in await client.list_tools()])\n        print(\"listed:\", [str(r.uri) for r in await client.list_resources()])\n        print(\"listed:\", [p.name for p in await client.list_prompts()])\n\n        for label, call in [\n            (\"tool\", lambda: client.call_tool(\"child_premium_tool\", {})),\n            (\"resource\", lambda: client.read_resource(\"data://child/premium\")),\n            (\"prompt\", lambda: client.get_prompt(\"child_premium_prompt\")),\n        ]:\n            try:\n                await call()\n                print(label, \"ok\")\n            except Exception as e:\n                print(label, \"failed:\", e)\n\n\nasyncio.run(main())\n```\n\nOutput:\n\n```\nlisted: ['child_unlock', 'child_premium_tool']\nlisted: ['data://child/premium']\nlisted: ['child_premium_prompt']\ntool failed: Unknown tool: 'child_premium_tool'\nresource failed: Resource not found: 'data://child/premium'\nprompt failed: Unknown prompt: 'child_premium_prompt'\n```\n\nExpected `tool ok`, `resource ok`, `prompt ok`, as when `child` runs on its own. Same result with `Client(parent, mode=\"legacy\")`.\n\n### Version Information\n\n```\nFastMCP version:      4.1.3\nMCP version:          2.3.0\nPython version:       3.13.15\nPlatform:             Linux-7.0.0-38-generic-x86_64-desconhecido-with-glibc2.43\n```\n\nAlso reproduced on `main` at b918dd98.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5964",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

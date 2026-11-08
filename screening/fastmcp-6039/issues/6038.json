@@ -1,0 +1,41 @@
+{
+ "number": 6038,
+ "title": "MCP Apps: each resources/list reads the bundled Prefab renderer once per app tool (~790 MiB peak at 30 tools)",
+ "body": "### What happened?\n\nWith `PREFAB_BUNDLED_RENDERER=1`, one `resources/list` call reads the bundled Prefab renderer (~6.6M characters) once per app tool, and holds all the copies at once. With 30 app tools the peak traced allocation for a single listing is 788 MiB, against 57 MiB with one app tool. On our server (31 app tools, streamable HTTP) one `resources/list` peaked at 1,178 MB resident.\n\nI expected a listing to cost about the same regardless of the number of app tools, since `resources/list` sends no resource text.\n\nRelated to #5472 (one renderer URI per tool), but this is server-side memory on `resources/list`, not client downloads on `resources/read`.\n\n### Example Code\n\n```python\n\"\"\"fastmcp re-reads the bundled Prefab renderer once per app tool on every resources/list.\"\"\"\n\nimport asyncio\nimport os\nimport sys\nimport tracemalloc\n\nos.environ[\"PREFAB_BUNDLED_RENDERER\"] = \"1\"\n\nimport fastmcp\nimport prefab_ui\nfrom fastmcp import Client, FastMCP\nfrom prefab_ui import renderer\n\nN = int(sys.argv[1]) if len(sys.argv) > 1 else 30\n\nreads = 0\n_original = renderer._get_bundled_html\n\n\ndef counting() -> str:\n    global reads\n    reads += 1\n    return _original()\n\n\nrenderer._get_bundled_html = counting\n\nmcp = FastMCP(\"repro\")\nfor i in range(N):\n\n    def view(i: int = i) -> str:\n        return f\"view {i}\"\n\n    mcp.tool(name=f\"view_{i}\", app=True)(view)\n\n\nasync def main() -> None:\n    async with Client(mcp) as client:\n        tracemalloc.start()\n        resources = await client.list_resources()\n        _, peak = tracemalloc.get_traced_memory()\n        tracemalloc.stop()\n    print(f\"fastmcp {fastmcp.__version__}, prefab-ui {prefab_ui.__version__}, Python {sys.version.split()[0]}\")\n    print(f\"{N} app tools -> {len(resources)} renderer resources\")\n    print(f\"bundled renderer read {reads} times for one resources/list\")\n    print(f\"renderer text: {len(_original())} chars; peak traced allocation during the list: {peak / 2**20:.0f} MiB\")\n\n\nasyncio.run(main())\n```\n\nOutput of `python repro.py 30`:\n\n```\nfastmcp 4.1.3, prefab-ui 0.20.2, Python 3.14.5\n30 app tools -> 30 renderer resources\nbundled renderer read 30 times for one resources/list\nrenderer text: 6604799 chars; peak traced allocation during the list: 788 MiB\n```\n\n### Version Information\n\n```\nfastmcp 4.1.3, prefab-ui 0.20.2, mcp 2.3.0, CPython 3.14.5, Linux\nPREFAB_BUNDLED_RENDERER=1\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6038",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10091908550,
+   "node_id": "LA_kwDONWxnec8AAAACWYZNxg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/mcp%20apps",
+   "name": "mcp apps",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to MCP Apps - user-facing applications with frontend bundles served by MCP servers.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

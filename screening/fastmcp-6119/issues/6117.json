@@ -1,0 +1,30 @@
+{
+ "number": 6117,
+ "title": "[Bug] FastMCPStdioTransport silently drops its args parameter",
+ "body": "**What happened?**\n\n`FastMCPStdioTransport(script, args=[...])` accepts an `args` parameter but never passes it to the child process — the server only receives `run <script>`. The equivalent CLI call `fastmcp run server.py hello` does forward the extra argument, and `PythonStdioTransport` documents the same parameter as \"Additional arguments to pass to the script\".\n\n**Example Code**\n\n```python\nimport asyncio\nimport pathlib\nimport tempfile\nimport textwrap\n\nfrom fastmcp import Client\nfrom fastmcp.client.transports import FastMCPStdioTransport\n\nserver = pathlib.Path(tempfile.mkdtemp()) / \"server.py\"\nserver.write_text(\n    textwrap.dedent(\n        \"\"\"\n        import sys\n        from fastmcp import FastMCP\n\n        mcp = FastMCP(\"argv\")\n\n        @mcp.tool\n        def argv() -> list[str]:\n            return sys.argv\n\n        if __name__ == \"__main__\":\n            mcp.run()\n        \"\"\"\n    )\n)\n\ntransport = FastMCPStdioTransport(str(server), args=[\"hello\"])\nprint(transport.args)  # ['run', '...\\server.py'] - \"hello\" is gone\n\n\nasync def main():\n    async with Client(transport) as client:\n        print((await client.call_tool(\"argv\", {})).data)  # no \"hello\"\n\n\nasyncio.run(main())\n```\n\n**Version Information**\n\n```\nFastMCP version: 4.2.0a2.dev2+92c4c8d\nMCP version: 2.3.0\nPython version: 3.12.2\nPlatform: Windows-11-10.0.26200-SP0\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6117",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

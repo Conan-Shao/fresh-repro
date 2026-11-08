@@ -1,0 +1,30 @@
+{
+ "number": 5551,
+ "title": "Google GenAI sampling handler treats opaque tool-use IDs as function names",
+ "body": "### What happened?\n\n\nWhen the sampling history contains a valid opaque tool-use ID, `GoogleGenaiSamplingHandler` derives the Gemini function name from that ID instead of matching it to the preceding `ToolUseContent.name`.\n\nFor example, a call with `id=\"call_opaque_123\"` and `name=\"lookup_customer\"` becomes a function call named `lookup_customer`, but its paired `ToolResultContent(tool_use_id=\"call_opaque_123\")` becomes a `FunctionResponse` named `call_opaque`. Gemini requires `FunctionResponse.name` to identify the declared function. IDs generated in FastMCP's private `{function_name}_{uuid8}` format pass; valid IDs that do not follow that format expose the mismatch.\n\nThe MCP sampling contract carries the ID and function name separately and matches a result to a call by ID ([SEP-1577](https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1577)). Could the handler resolve each result ID against its paired tool-use block when building the Gemini response? Sampling was deprecated in protocol version `2026-07-28`; this affects users of the existing FastMCP handler.\n\n### Example Code\n\n```Python\n\n```\n\n### Version Information\n\n```Text\n- FastMCP main: `5baeacfe20eca735cb949564b4915f93a622b916`\n- Python: 3.12.15\n- OS: macOS 15.0.1 arm64\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5551",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

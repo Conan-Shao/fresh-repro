@@ -1,0 +1,30 @@
+{
+ "number": 5683,
+ "title": "from_openapi: a $ref under \"not\", \"if\", \"then\", \"else\", \"contains\" or similar keywords is left pointing at #/components/schemas",
+ "body": "When an OpenAPI schema is converted for a tool, local references of the form `#/components/schemas/Name` are rewritten to `#/$defs/Name`, and the referenced schemas are copied into `$defs`. The rewrite only visits `properties`, `items`, `prefixItems`, `anyOf`/`allOf`/`oneOf`, `additionalProperties`, `propertyNames` and `patternProperties`. A reference under any other subschema keyword is left as `#/components/schemas/Name`, while the schema it points at is moved into `$defs`, so the reference dangles. That affects `not` (valid in OpenAPI 3.0 and 3.1) and, in 3.1, `if`, `then`, `else`, `contains`, `unevaluatedItems`, `unevaluatedProperties` and the schemas inside `dependentSchemas`. A client that resolves the output schema fails every call to the tool.\n\nReproduction:\n\n```python\nimport asyncio\nimport json\n\nimport httpx2\n\nfrom fastmcp import Client, FastMCP\n\nusername = {\"type\": \"string\", \"not\": {\"$ref\": \"#/components/schemas/Reserved\"}}\nspec = {\n    \"openapi\": \"3.0.3\",\n    \"info\": {\"title\": \"Users\", \"version\": \"1\"},\n    \"paths\": {\n        \"/users\": {\n            \"post\": {\n                \"operationId\": \"create_user\",\n                \"requestBody\": {\n                    \"required\": True,\n                    \"content\": {\n                        \"application/json\": {\n                            \"schema\": {\n                                \"type\": \"object\",\n                                \"properties\": {\"username\": username},\n                                \"required\": [\"username\"],\n                            }\n                        }\n                    },\n                },\n                \"responses\": {\n                    \"200\": {\n                        \"description\": \"OK\",\n                        \"content\": {\n                            \"application/json\": {\n                                \"schema\": {\n                                    \"type\": \"object\",\n                                    \"properties\": {\"username\": username},\n                                }\n                            }\n                        },\n                    }\n                },\n            }\n        }\n    },\n    \"components\": {\n        \"schemas\": {\"Reserved\": {\"type\": \"string\", \"enum\": [\"root\", \"admin\"]}}\n    },\n}\n\nhttp = httpx2.AsyncClient(\n    base_url=\"http://test\",\n    transport=httpx2.MockTransport(lambda request: httpx2.Response(200, json={\"username\": \"alice\"})),\n)\n\n\nasync def main():\n    async with Client(FastMCP.from_openapi(spec, client=http)) as client:\n        (tool,) = await client.list_tools()\n        print(json.dumps(tool.output_schema[\"properties\"][\"username\"]))\n        result = await client.call_tool(\"create_user\", {\"username\": \"alice\"})\n        print(result.structured_content)\n\n\nasyncio.run(main())\n```\n\nActual output:\n\n```\n{\"type\": \"string\", \"not\": {\"$ref\": \"#/components/schemas/Reserved\"}}\njsonschema.exceptions._WrappedReferencingError: PointerToNowhere: '/components/schemas/Reserved' does not exist within {...'$defs': {'Reserved': {...}}}\n```\n\nExpected: the reference is rewritten to `#/$defs/Reserved` (and then resolved like every other reference), the schema is `{\"type\": \"string\", \"not\": {\"enum\": [\"root\", \"admin\"], \"type\": \"string\"}}`, and the call returns `{'username': 'alice'}`.\n\nWhy it matters: an operation whose request or response schema uses `not` with a shared component, which is a common way to express \"any string except these values\", produces a tool with a broken schema. With an output schema the tool cannot be called at all.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5683",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

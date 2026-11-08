@@ -1,0 +1,41 @@
+{
+ "number": 5809,
+ "title": "Tasks client omits Mcp-Name routing header on task-management requests",
+ "body": "### What happened?\n\nFastMCP task polling over modern Streamable HTTP omits `Mcp-Name`, although `params.taskId` is present. Both `await task` and ordinary `await client.call_tool(...)` fail against rmcp 3.5.1 with `missing required Mcp-Name header for tasks/get`. The original tool may still finish, so the client sees an error after the operation has run.\n\nExpected: task-management requests carry `Mcp-Name` equal to `params.taskId`, as required by the [Tasks routing-header contract](https://modelcontextprotocol.github.io/ext-tasks/specification/2026-07-28/tasks.html#streamable-http-routing-headers).\n\n### Example Code\n\nThis self-contained example captures the outgoing poll against a local FastMCP server, without requiring Rust or external services. It prints `Mcp-Name=None` and fails the final assertion.\n\nRun with `uv run --with \"fastmcp[tasks]==4.1.1\" --with uvicorn repro.py`.\n\n```python\nimport asyncio\nimport json\nimport socket\n\nimport httpx2\nimport uvicorn\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.client.transports import StreamableHttpTransport\nfrom fastmcp_tasks import TasksExtension\n\nmcp = FastMCP(\"task-header-repro\")\nmcp.add_extension(TasksExtension(url=\"memory://\"))\nobserved = []\n\n\n@mcp.tool(task=True)\nasync def slow() -> str:\n    await asyncio.sleep(0.05)\n    return \"done\"\n\n\nasync def inspect_request(request):\n    if request.method == \"POST\":\n        body = json.loads(request.content)\n        if body.get(\"method\") == \"tasks/get\":\n            observed.append((request.headers.get(\"Mcp-Name\"), body[\"params\"][\"taskId\"]))\n\n\ndef http_client(**kwargs):\n    return httpx2.AsyncClient(**kwargs, trust_env=False, event_hooks={\"request\": [inspect_request]})\n\n\nasync def main():\n    with socket.socket() as listener:\n        listener.bind((\"127.0.0.1\", 0))\n        port = listener.getsockname()[1]\n    server = uvicorn.Server(uvicorn.Config(mcp.http_app(), host=\"127.0.0.1\", port=port, log_level=\"error\"))\n    serving = asyncio.create_task(server.serve())\n    try:\n        while not server.started:\n            await asyncio.sleep(0.01)\n        transport = StreamableHttpTransport(f\"http://127.0.0.1:{port}/mcp\", httpx_client_factory=http_client)\n        async with Client(transport, mode=\"auto\") as client:\n            assert (await client.call_tool(\"slow\")).data == \"done\"\n        assert observed, \"No task polls observed\"\n        header, task_id = observed[0]\n        print(f\"Mcp-Name={header!r}; params.taskId={task_id!r}\", flush=True)\n        assert header == task_id\n    finally:\n        server.should_exit = True\n        await serving\n\n\nasyncio.run(main())\n```\n\n### Version Information\n\nFastMCP / fastmcp-tasks 4.1.1 (latest release when checked), mcp 2.3.0, Python 3.13.15, macOS arm64; negotiated protocol 2026-07-28. Also checked the request models on current main.\n\nPrepared with OpenAI Codex assistance; the reproducer was executed locally.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5809",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10681511338,
+   "node_id": "LA_kwDONWxnec8AAAACfKrtqg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/tasks",
+   "name": "tasks",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to background tasks, Docket, SEP-1686.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

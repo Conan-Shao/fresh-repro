@@ -1,0 +1,7 @@
+{
+ "number": 8806,
+ "title": "Snowflake -> DuckDB: DATE_TRUNC on a DATE returns a TIMESTAMP",
+ "body": "**Fully reproducible code snippet**\n\n`DATE_TRUNC` on a `DATE` returns a `DATE` in Snowflake but a `TIMESTAMP` in DuckDB, and the Snowflake to DuckDB transpilation passes the call through unchanged. Checked on `main` (feb0e08) with DuckDB 2.0.0:\n\n```python\nimport duckdb, sqlglot\n\nsql = sqlglot.transpile(\"SELECT DATE_TRUNC('MONTH', CAST('2024-05-09' AS DATE))\", read=\"snowflake\", write=\"duckdb\")[0]\nprint(sql)  # SELECT DATE_TRUNC('MONTH', CAST('2024-05-09' AS DATE))\n\ncon = duckdb.connect()\nprint(con.execute(sql).fetchall(), con.description[0][1])\n# [(datetime.datetime(2024, 5, 1, 0, 0),)] TIMESTAMP\n```\n\nOn Snowflake the same query returns `datetime.date(2024, 5, 1)` as a `DATE` (checked on a live account, 10.38). The same applies to `TRUNC(<date>, 'MONTH')`, and to a time part on a date: `DATE_TRUNC('HOUR', <date>)` returns the date unchanged as a `DATE`.\n\nExpected, when the argument is known to be a `DATE`: `SELECT CAST(DATE_TRUNC('MONTH', CAST('2024-05-09' AS DATE)) AS DATE)` or equivalent.\n\n**Official Documentation**\n\n- Snowflake DATE_TRUNC: \"The returned value is the same type as the input value.\" https://docs.snowflake.com/en/sql-reference/functions/date_trunc\n- DuckDB `date_trunc(part, date)` returns `TIMESTAMP`: https://duckdb.org/docs/stable/sql/functions/date\n",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/8806",
+ "labels": []
+}

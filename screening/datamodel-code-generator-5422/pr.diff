@@ -1,0 +1,2825 @@
+diff --git a/docs/architecture.md b/docs/architecture.md
+index 768ce2916d..605f84788b 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -527,7 +527,7 @@ whose hints strip it (`types.py:DataType._hint_null_source`), and import collect
+ (`parser/_passes/render_prep.py:finalize_rendered_nullability`, after the module bodies, whose type-alias updates write the
+ union operators and quotes the members' hints read), through `types.py:DataType._materialize_render_state`, which marks
+ the None it adds; msgspec's top-level None and the `Field()` default plan read the value without it
+-(`legacy-msgspec-top-level-null-as-written`, `legacy-strip-keeps-written-null-only`). Before it, only
++(`legacy-msgspec-top-level-null-as-written`; the `Field()` default plan of a Pydantic field reads the None as written the same way, which no row names). Before it, only
+ `parser/_passes/render_prep.py:_flatten_union_members` (render preparation), which moves member nullability onto the union, and L3's
+ `DataModel._write_pre_render_nullability` (`legacy-l3-import-nullability`, which overrides and constructor ordering
+ read; `DataModel._prepare_dedup_key` writes it for every field whose hint renders its own type before a dedup key
+@@ -1139,13 +1139,89 @@ as the model package imports `types.py`: `_requirements.py` and `_constraint_app
+ | which values of a `const` or an `enum` meet the length, bound and `multipleOf` keywords beside them that the field does not write (the `Literal` of a Pydantic field or root that writes a keyword keeps its values), and which keywords the values decide, so msgspec leaves them out silently; no value left keeps them as written with the unsatisfiable warning | `_constraint_applicability.py`: `literal_check`, `LITERAL_DECIDABLE_KEYWORDS` | `parser/jsonschema.py:JsonSchemaParser`: `_literal_view` (`parse_enum`, `parse_enum_as_literal`), `_check_literal_const` (`_get_const_data_type`), `_combined_values_admitted` (`_extract_const_enum_from_combined`), `_literal_written` (the const of `_get_data_type`, the enum and const of `_parse_root_type_with_context`); warning `_admitted_or_warn`, `parser/_intersection.py:warn_unsatisfiable`; `model/msgspec.py:DataModelField._literal_decided_meta_keywords`; not yet: `pattern` (G01's static pattern scanner) and the literals of `_build_lightweight_type` |
+ | how the constraints of two fields overlay (the overriding values win): the class of the result comes from the first given argument (inherited field copies) or the first `ConstraintsBase` (collapsing root models, `ConstraintsBase.merge_constraints`) | `model/base.py:_overlay_constraints`, rows `first-given` and `first-constraints` | `parser/base.py:_copy_resolved_inherited_field`; `parser/_passes/modules.py:collapse_root_models_in_scope` through `ConstraintsBase.merge_constraints` |
+ | the kind of a const or enum value, and whether a `Literal` or a msgspec tag holds it | `model/_decisions/enum_kind.py`: `literal_value_kind`, `is_literal_kind`, `is_tag_kind` | `parser/jsonschema.py`: `_partition_enum_values`, `_get_const_data_type`, `_extract_const_enum_from_combined`; `parser/_passes/imports.py`: `_msgspec_enum_clashes`, `_msgspec_null_enum_message`; discriminator tags through `model/_decisions/tag_value.py` (`field_tag`, `enum_tag_literal`, `union_tag_values`); the type of a const through `model/_decisions/literal_default.py:const_type` |
+-| discriminator tags: which value tags a union variant (L1 branch literals, L5 tag fields, L6 redeclared tag fields), which field holds the tag property, which schemas a mapping path names, how tags are told apart, and the `tag` and `tag_field` of a msgspec Struct; today's disagreements are named `legacy-*` rows, each deleted by its fix: a `const` or one-member Enum value of any kind as a tag (`legacy-value-of-any-kind`), the L6 redeclared tag field read only as a one-value `Literal` (`legacy-literal-only`), `1 == True` at L5 and L6 but not at L1 (`legacy-python-equality`), the redeclared tag field picked in string-hash order when both its names are tag fields (`legacy-hash-order`), msgspec `tag_field` by Python name without `--use-msgspec-tagged-unions` (`legacy-python-name`), the L1 tag property replacing a declared one (`legacy-literal-property-replaces-declared`), a mapping key compared as written (`legacy-raw-mapping-key`), and the wider mapping-path keys of the msgspec layout prediction (`legacy-any-key`) | `model/_decisions/tag_value.py`: `field_tag`, `variant_tags`, `tag_field_matches`, `tag_field_kept`, `redeclared_tag_field`, `mapped_tags` (`mapping_path_keys`, `schema_path_keys`), `tag_key` (`same_tag`, `same_tags`, `distinct_tags`), `union_tag_values`, `tagged_union_discriminator`, `struct_tag_field`, `struct_tag_conflicts`, `struct_tag_clash`, `struct_tag_options`, `struct_discriminator_tag`, `enum_tag_literal`, `enum_tag_members`, `enum_tag_as_values` | `parser/_passes/_shared.py`: `_get_discriminator_field_value` with `_FieldTagFacts`, `_tag_field_matches`, `_keeps_instance_field`, `_get_mapping_discriminator_values`, `enum_discriminator_literal` (also as `parser/base.py:Parser._get_enum_discriminator_literal`), `enum_discriminator_members` (read with `enum_tag_as_values` by L6 `write_enum_member_tags_as_values` in `parser/_passes/cross_module.py`); `parser/_passes/modules.py`: `_variant_tags` with `_VariantTagFacts` (`_get_discriminator_values`, `_get_union_discriminator_values`); read by L3 `_union_tags` (`parser/_passes/structure.py`), L4 `find_possible_tag_names` (`parser/_passes/plans.py`), L5 `apply_discriminator_type`, `_discriminator_variants_are_valid` and L6 `_tag_discriminator_unions` (`parser/_passes/modules.py`), `_tag_fields_of_tagged_bases` (`parser/_passes/cross_module.py`), `parser/_passes/imports.py:_msgspec_refused_structs`; `parser/jsonschema.py:JsonSchemaParser._get_single_literal_value` with `_SchemaTagFacts`, `_get_union_variant_literal_values`, `_get_tagged_union_field_values`, `_set_tagged_union_discriminator` (L1); `model/msgspec.py:Struct._tag_options`, `Struct.discriminator_tag`; not here: tag defaults and nullability (next row) and tag patterns (`_drop_discriminator_tag_patterns`) |
++| discriminator tags: which value tags a union variant (L1 branch literals, L5 tag fields, L6 redeclared tag fields), which field holds the tag property, which schemas a mapping path names, how tags are told apart, and the `tag` and `tag_field` of a msgspec Struct; today's disagreements are named `legacy-*` rows, each deleted by its fix: the L6 redeclared tag field read only as a one-value `Literal` (`legacy-literal-only`), `1 == True` at L5 and L6 but not at L1 (`legacy-python-equality`), the redeclared tag field picked in string-hash order when both its names are tag fields (`legacy-hash-order`), msgspec `tag_field` by Python name without `--use-msgspec-tagged-unions` (`legacy-python-name`), the L1 tag property replacing a declared one (`legacy-literal-property-replaces-declared`), and the wider mapping-path keys of the msgspec layout prediction (`legacy-any-key`) | `model/_decisions/tag_value.py`: `field_tag`, `variant_tags`, `tag_field_matches`, `tag_field_kept`, `redeclared_tag_field`, `mapped_tags` (`mapping_path_keys`, `schema_path_keys`), `tag_key` (`same_tag`, `same_tags`, `distinct_tags`), `union_tag_values`, `tagged_union_discriminator`, `struct_tag_field`, `struct_tag_conflicts`, `struct_tag_clash`, `struct_tag_options`, `struct_discriminator_tag`, `enum_tag_literal`, `enum_tag_members`, `enum_tag_as_values` | `parser/_passes/_shared.py`: `_get_discriminator_field_value` with `_FieldTagFacts`, `_tag_field_matches`, `_keeps_instance_field`, `_get_mapping_discriminator_values`, `enum_discriminator_literal` (also as `parser/base.py:Parser._get_enum_discriminator_literal`), `enum_discriminator_members` (read with `enum_tag_as_values` by L6 `write_enum_member_tags_as_values` in `parser/_passes/cross_module.py`); `parser/_passes/modules.py`: `_variant_tags` with `_VariantTagFacts` (`_get_discriminator_values`, `_get_union_discriminator_values`); read by L3 `_union_tags` (`parser/_passes/structure.py`), L4 `find_possible_tag_names` (`parser/_passes/plans.py`), L5 `apply_discriminator_type`, `_discriminator_variants_are_valid` and L6 `_tag_discriminator_unions` (`parser/_passes/modules.py`), `_tag_fields_of_tagged_bases` (`parser/_passes/cross_module.py`), `parser/_passes/imports.py:_msgspec_refused_structs`; `parser/jsonschema.py:JsonSchemaParser._get_single_literal_value` with `_SchemaTagFacts`, `_get_union_variant_literal_values`, `_get_tagged_union_field_values`, `_set_tagged_union_discriminator` (L1); `model/msgspec.py:Struct._tag_options`, `Struct.discriminator_tag`; not here: tag defaults and nullability (next row) and tag patterns (`_drop_discriminator_tag_patterns`) |
+ | the type a const takes, and the default, required and nullability of a field fixed to one value: by its `const`, by one `Literal` under `--use-one-literal-as-default`, or as a discriminator tag (an optional tag is its field's default where Pydantic rejects one, a tag whose type L5 writes is required); today's disagreements are named `legacy-*` rows, each deleted by its fix: a required or defaulted const drops the null its schema admits (`legacy-const-drops-null`, #4873), an optional const that no `Literal` holds is not nullable either (`legacy-const-without-literal-not-null`), a msgspec const is never nullable and takes no default (`legacy-msgspec-const-not-null`), and a one-literal default drops the null of a `type` list that a tag keeps (`legacy-one-literal-drops-type-null`) | `model/_decisions/literal_default.py`: `decide_literal_default`, `const_type` | `model/base.py:DataModelFieldBase._process_const_as_literal` (the `process_const` hook of the Pydantic, dataclass and TypedDict fields: L1, and L5 `collapse_root_models` again), `model/msgspec.py:DataModelField.process_const`; `parser/_passes/modules.py` (L5): `set_one_literal_on_default`, and `set_tag_literal_default` for the tags fields hold (also those nested choices give a union) and those `apply_discriminator_type` writes (also the Enum tags of nested choices where `discriminator=` is written; default from `_get_single_discriminator_default`); `parser/jsonschema.py:JsonSchemaParser._get_const_data_type` (L1, which returns the const type before the null a `type` list or `nullable` adds); writes: `model/base.py:_apply_literal_default`; not routed: the tag field `apply_discriminator_type` appends is built required and takes no default under `--force-optional`, where a tag whose type it writes does |
+ | which members a union holds, in which order, whether it writes None itself, and how it writes them: each builder passes its row (`declared` for the jsonschema and OpenAPI builders, `ordered` for msgspec field hints with None and `UNSET` as members), every `DataType` drops a member that admits any value and null beside another member and takes its None (`constructed`), and rendering keeps each written member once and takes over the None of its members; today's disagreements are named `legacy-*` rows, each deleted by its fix: the branches beside `array` of a type array go before it (`legacy-non-array-first`), the member collapse replaces goes last (`legacy-replacement-last`), the GraphQL union template writes `Union[...]` whatever the union operator (`legacy-graphql-template`), rendering compares a member's text before stripping its None (`legacy-dedup-before-strip`), and Pydantic writes `MISSING` after the rendered hint, keeping a union in it nested (`legacy-missing-appended`) | `model/_decisions/union_assembly.py`: `assemble_union` (`MemberFacts`, `UnionPolicy`, `UnionPlan`), `merge_members`, `join_union` | `types.py:build_union` (with the builder's `self.data_type`) for `parser/jsonschema.py` and `parser/openapi.py`, `model/msgspec.py:DataModelField._ordered_union_data_type`; `types.py:DataType.__init__`; `parser/generation.py:GenerationStore.replace_nested_data_type` (L5 collapse); `parser/graphql.py:GraphQLParser.parse_union`; `types.py:render_type_expr` (`_render_union`); `_target_binding.py` (`_ordered_union`, the structural projection); `model/pydantic_v2/base_model.py:DataModelField._type_hint_with_missing_sentinel`; `types.py:union_members` gives the members of a type that is a union at its top level (msgspec's plain-union checks); not yet: `parser/_passes/render_prep.py:_flatten_union_members` and the other nested-union checks of the parser passes |
+ | the type of an object map: one dict with the key type of its patterns or `propertyNames` and the union of the value types of its key classes, the null and the other types of its type array (an L1 builder over raw keywords of the map object, not a pure core); an `additionalProperties` schema that asserts something admits the keys outside the patterns, which makes the keys those of `propertyNames` or `str`, except for msgspec, which keeps its 0.86.0 type until G16 decides msgspec union fallbacks (capability `DataModel._DECODES_VALUE_UNIONS` through `model/output.py:OutputModelContext.decodes_value_unions`) | `parser/jsonschema.py:JsonSchemaParser._parse_object_map` | the map positions of `parser/jsonschema.py`: the object and typed nullable map rows of the field table (`parse_item`), the map branches of `_parse_root_type_with_context`, the dict root of `parse_object` (`_get_additional_properties_root_field`, whose counts read the object's own keywords; where schema validators check the patterns its dict is `dict[<propertyNames key or str>, Any]`); the dict is built by the public hooks `parse_pattern_properties` and `parse_property_names`, `_parse_additional_properties_map` and `_parse_nullable_map`; a dict that is the only member of a type array of object and null, built by `_get_data_type`, is the type itself (`_get_type_array_data_type`) |
+ | what the class body writes after a field's annotation (its call, its default, or nothing) and what that gives the model's constructor (a default value or factory, whether the field takes part), per output row (`model`, `dataclass`, `pydantic-dataclass`, `msgspec`), classified when a pass reads it; row `legacy-stdlib-annotated` (a stdlib dataclass `field(...)` under `--use-annotated` counts as unassigned); the written assignment is read with the nested-model default factories it has then, before L6 records the recursive paths that drop them (`legacy-nested-factory-at-read`) | `model/_decisions/assignment.py`: `classify_assignment`, `participates_in_constructor`, `struct_assigned`, `written_data`; the record `model/_render_plan.py:AssignmentFacts` | `model/base.py:DataModel._field_assignment_facts` (the row of the class, or its own hooks when it replaces them without naming a row) over `_assignment_inputs` and the field hook `DataModelFieldBase._written_assignment` (overridden by the dataclass, Pydantic dataclass and msgspec fields); readers: the L1 construction key, `parser/_passes/render_prep.py`: `fix_constructor_field_ordering` and `fix_tag_opt_out_field_ordering` (after the decision phase), `DataModel.field_binds_class_attribute` (L5 `hides_named_type` of `parser/_passes/modules.py`, `_is_hidden_by_earlier_field`), `warn_required_assignments_after_defaults` (`parser/_passes/render_prep.py`); views: `FIELD_ASSIGNMENT_CHECKER`, `FIELD_DEFAULT_CLASSIFIER`, `FIELD_PARTICIPATES_IN_CONSTRUCTOR`, `FIELD_CONSTRUCTION_ORDER_KEY` of the built-in outputs and `DataModelFieldBase._get_constructor_default_info`; not routed: `model/dataclass.py:_has_constructor_default` (nested mapping defaults, which skips rendering structured values) and the nested-factory metadata (`_set_nested_model_default_factory_metadata`) |
+ | the Pydantic release that generated models need above an explicit target, which a generation states once, as a `UserWarning`, for the output it keeps | `_requirements.py`: `pydantic_floor`, `pydantic_floor_message` over the rows (`label`, `config_key`; `CONFIG_KEY_REQUIREMENTS` is a view of them) | constructs: `_pydantic_constructs` of `model/base.py:DataModel` and `DataModelFieldBase`, `model/type_alias.py`, and `model/pydantic_v2/base_model.py` (`DataModelField`, `BaseModel`) and `dataclass.py:DataClass`, whose config keys come from `_rendered_config_items` (`BaseModel`, `RootModel`, `DataClass`), the items the renderer, the imports and the alias decisions read too; record: `parser/_passes/imports.py:record_pydantic_floor` at the end of L6, into `pydantic_floors_recorded`; statement: `__init__.py:_parse_generation`, for the parse it keeps |
+ 
++**Keeping a decision in its home.** `scripts/decision_homes.toml` records, for each decision above and for the options
++that 0.87.0 added, the home's core and adapters and the code shapes that mean "this code decides it": a read of a schema
++object's `nullable`, a call that computes the components or the order of a graph, the list of subschema keywords, a
++literal `2 ** 63`, a read of an option outside the place that owns it. `scripts/check_decision_homes.py` (run by
++`tests/test_decision_homes.py`) fails with "decision X has its home in file:function" for such a shape anywhere else;
++the sites that exist today are the allowlist at the end of the toml, which only shrinks. A new site goes through the
++home: build the facts in an adapter and call the core, or, for a decision with no home yet, add the home with the change
++instead of a second copy. An allowlist entry needs the owner's agreement and names the audit entry it belongs to
++(`audit`). After a change routes sites to a home, `python scripts/check_decision_homes.py --write-allowlist` lowers the
++list.
++
++**Legacy rows.** A `legacy-*` row names an exception that keeps the output of an earlier release. Every row that `src/`
++names is a table of `legacy_rows` in the toml with its home and what deletes it (`fix`: an issue, a plan group, or
++`keep` for output that stays the default for good), and a row of this table with the same home and fix; the check fails
++for a row on one side only, so the page names no row the code lacks and the code has no unplanned row. A new
++exception to a home is a new named row, never an anonymous `if`.
++
++| Row | Home | Keeps | Fix |
++| --- | --- | --- | --- |
++| `legacy-nullable-as-type-list` | H06 | OpenAPI `nullable` is read as a type list only after the first `_get_data_type` of a schema (a list item is nullable under a root model and not elsewhere) | G12 |
++| `legacy-root-model-type-only` | H06 | a root model ignores `nullable` and reads only its `type` | G12 |
++| `legacy-ref-target-null-type-only` | H06 | a reference reads only a `type` of null (or strict `nullable`) of its target, not a type list | G12 |
++| `legacy-map-copied-nullable` | H06 | a `nullable` copied into a combined branch leaves its map without null (the owner kept it) | keep |
++| `legacy-root-type-nullable-ungated` | H06 | a root field is nullable by `nullable` without `--strict-nullable` | #5054 |
++| `legacy-multiple-types-nullable-not-recorded` | H06 | a type list with an object records only the type list's null; `--read-nullable-beside-type-list` reads `nullable` too | keep |
++| `legacy-array-nullable-ungated` | H06 | an array field is nullable by `nullable` without `--strict-nullable` | #5054 |
++| `legacy-enum-literal-value-only` | H06 | a `Literal` enum admits null by its null value alone | #5054 |
++| `legacy-msgspec-top-level-null-as-written` | H23 | msgspec reads `is_optional` for the top-level None before render preparation writes rendered nullability | RP13 |
++| `legacy-member-null-from-hint-text` | H23 | a union takes the None of a member by rendering the member's hint | RP13 |
++| `legacy-l3-import-nullability` | H23 | L3 deduplication renders write nullability that overrides and constructor ordering read | RP14 |
++| `legacy-consumed-at-object-property` | H07 | a zero-bound class consumes its keyword only at an object property; `--omit-redundant-constraints` omits it everywhere | keep |
++| `legacy-all-of-root-format-kinds` | H07 | an allOf root keeps, silently, the keywords of the kinds its format names | G03b |
++| `legacy-undeclared-keywords-off-literal` | H07 | the `Literal` of a const or enum takes no keyword of an undeclared kind | G03b |
++| `legacy-override-keeps-string-keywords` | H07 | `--type-overrides` keeps the string keywords the replaced type took | G03b |
++| `legacy-anyurl-keeps-string-keywords` | H07 | `AnyUrl` takes every string keyword and Pydantic then drops them all at render | G03b |
++| `legacy-value-base-changing-a-member` | H08 | the 0.86.0 `IntEnum` or `(T, Enum)` base that changes a member value (`2.5` becomes `2`); `--keep-enum-member-values` keeps the values | keep |
++| `legacy-msgspec-decodable-value-base` | H08 | msgspec keeps the 0.86.0 value base so that the class decodes its members | G16 |
++| `legacy-inherited-first-base-class` | H08 | an enum merged from allOf takes the class of the first enum | G01-3 |
++| `legacy-inherited-specialized-without-member-check` | H08 | a merged enum keeps the `IntEnum` or `StrEnum` of the first and, since 0.87.0, leaves out the members it cannot hold | G01-3 |
++| `legacy-const-drops-null` | H09 | a required or defaulted const drops the null its schema admits | #4873 |
++| `legacy-const-without-literal-not-null` | H09 | an optional const that no `Literal` holds is not nullable but defaults to None | #4804 |
++| `legacy-msgspec-const-not-null` | H09 | a msgspec const is never nullable and takes no default | #5054 |
++| `legacy-one-literal-drops-type-null` | H09 | a one-literal default drops the null of a type list that a tag keeps | #5054 |
++| `legacy-non-array-first` | H10 | the branches beside `array` of a type array go before it | keep |
++| `legacy-replacement-last` | H10 | the member that collapse replaces goes last in its union | OPT-6 |
++| `legacy-graphql-template` | H10 | the GraphQL union template writes `Union[...]` whatever the union operator | OPT-8 |
++| `legacy-dedup-before-strip` | H10 | rendering compares a member's text before stripping its None | OPT-5 |
++| `legacy-missing-appended` | H10 | Pydantic writes `MISSING` after the hint and keeps a nested union | RP14 |
++| `legacy-any-key` | H11 | the msgspec layout prediction of L4 matches mapping paths by all four key kinds | G05 |
++| `legacy-hash-order` | H11 | the redeclared tag field is picked in string-hash order when both its names are tag fields | G05 |
++| `legacy-literal-only` | H11 | L6 reads a redeclared tag field only as a one-value `Literal` | G05 |
++| `legacy-literal-property-replaces-declared` | H11 | the L1 tag property replaces a declared one | G05 |
++| `legacy-python-equality` | H11 | `1 == True` share a tag at L5 and L6 but not at L1 | G05 |
++| `legacy-python-name` | H11 | msgspec `tag_field` by Python name without `--use-msgspec-tagged-unions` or `--tag-msgspec-by-payload-name` | keep |
++| `legacy-same-name-dedup` | H12 | same-name deduplication leaves union tags out and renders models under their own class name | G06 |
++| `legacy-collapse-reuse` | H12 | collapse-reuse skips root models, renders each round anew and tells bases apart by reference | G06 |
++| `legacy-tree-scope` | H12 | tree-scope reuse compares models by its own key | G06 |
++| `legacy-reuse-model` | H12 | `--reuse-model` compares models by its own key | G06 |
++| `legacy-stale-dedup-keys` | H12 | users compare a dedup key memoized by an earlier pass | FIX-9 |
++| `legacy-graphql-affix-only` | H16 | GraphQL names get affixes only: no uniqueness, map, strategy or singularization | G09 |
++| `legacy-recursion-follows-path` | H20 | recursion facts follow paths through `_internal` relocation | GR9a |
++| `legacy-stale-self-reference` | H21 | a root field keeps the answer "named the wrapper" from before the rename | FIX-9 |
++| `legacy-shared-node-in-place` | H21 | collapse writes a shared node in place under a shared child list | FIX-3 |
++| `legacy-keyless-reference-by-path` | H21 | a reference that no model was built with names the model at its path | GR11 |
++| `legacy-module-follows-path` | H21 | module entries follow paths | GR11 |
++| `legacy-keep-order-short-name` | H21 | a false dependency on a same-named model of another module | GR11 |
++| `legacy-replaced-root-shares-path` | H21 | a collapsed root and its inner model name each other | GR11 |
++| `legacy-nested-factory-at-read` | H24 | the assignment is read with the nested factories it has then, before L6 records the recursive paths | PH2 |
++| `legacy-nested-factory-order-before-nullability` | H24 | a Pydantic dataclass under `--strip-default-none` keeps the required-fields answer of the first read | PH2 |
++| `legacy.L-NF` | H24 | the import snapshot reads fields as if the nested factory were written | PH2 |
++| `legacy-stdlib-annotated` | H24 | a stdlib dataclass `field(...)` under `--use-annotated` counts as unassigned | DC12 |
++| `legacy.alias-order` | H26 | import names in the order that L5 and L6 repairs asked for them | RP15b |
++| `legacy.enum-member-import-bindings` | H26 | an enum's `Field` import is bound but not written | RP15b |
++| `legacy.pdc-annotated-strip` | H26 | a Pydantic dataclass drops the `Annotated` import whenever it must see the field's metadata, also when the hint writes `Annotated` | RP15b |
++| `legacy-run-alias-generator-import` | H26 | a BaseModel keeps importing the run's `--alias-generator` where it does not render it, so that class naming is unchanged | RP15b |
++
+ **Scope on schema objects, not parse paths.** When an option applies to part of a document, the walk that defines the
+ part marks the schema objects in scope where the document is rewritten (L0), and L1 checks the mark on the object it
+ parses. Parse paths are not document locations: legacy OpenAPI `paths` and `parameters` scopes, `$ref` merged with
+diff --git a/docs/development-contributing.md b/docs/development-contributing.md
+index f289bcb4e2..7d032578e9 100644
+--- a/docs/development-contributing.md
++++ b/docs/development-contributing.md
+@@ -216,6 +216,27 @@ Tests for the checker use source fixtures and expected reports under
+ that a contributor or coding agent can identify the owning layer and the expected
+ remediation without reading the checker implementation.
+ 
++## Decision homes
++
++A decision that several parser passes or output models need has one home in
++`docs/architecture.md` ("One home per decision"): a pure core and its adapters.
++`scripts/decision_homes.toml` names each home and the code shapes that mean "this
++code decides it" (a read of a schema object's `nullable`, a graph-component
++computation, the int64 limit, an option read outside its owner). Run
++
++```bash
++python scripts/check_decision_homes.py
++```
++
++after a change. A shape found outside its home fails with "decision X has its
++home in file:function": build the facts in the adapter and call the core, or, for
++a decision without a home, add the home to the toml in the same change instead of
++writing a second copy. The sites that exist today are the allowlist at the end of
++the toml; it only shrinks, and `--write-allowlist` lowers it after you route a
++site. A new `legacy-*` row needs a `legacy_rows` entry (home and `fix`) and a row
++of the "Legacy rows" table in `docs/architecture.md`. The check runs as
++`tests/test_decision_homes.py`; its fixtures are under `tests/data/decision_homes/`.
++
+ ## Parser generation state
+ 
+ Parser code must keep generated output, naming order, parse order, and
+diff --git a/docs/llms-full.txt b/docs/llms-full.txt
+index 92d3ee7d93..748932365a 100644
+--- a/docs/llms-full.txt
++++ b/docs/llms-full.txt
+@@ -68292,7 +68292,7 @@ whose hints strip it (`types.py:DataType._hint_null_source`), and import collect
+ (`parser/_passes/render_prep.py:finalize_rendered_nullability`, after the module bodies, whose type-alias updates write the
+ union operators and quotes the members' hints read), through `types.py:DataType._materialize_render_state`, which marks
+ the None it adds; msgspec's top-level None and the `Field()` default plan read the value without it
+-(`legacy-msgspec-top-level-null-as-written`, `legacy-strip-keeps-written-null-only`). Before it, only
++(`legacy-msgspec-top-level-null-as-written`; the `Field()` default plan of a Pydantic field reads the None as written the same way, which no row names). Before it, only
+ `parser/_passes/render_prep.py:_flatten_union_members` (render preparation), which moves member nullability onto the union, and L3's
+ `DataModel._write_pre_render_nullability` (`legacy-l3-import-nullability`, which overrides and constructor ordering
+ read; `DataModel._prepare_dedup_key` writes it for every field whose hint renders its own type before a dedup key
+@@ -68904,13 +68904,89 @@ as the model package imports `types.py`: `_requirements.py` and `_constraint_app
+ | which values of a `const` or an `enum` meet the length, bound and `multipleOf` keywords beside them that the field does not write (the `Literal` of a Pydantic field or root that writes a keyword keeps its values), and which keywords the values decide, so msgspec leaves them out silently; no value left keeps them as written with the unsatisfiable warning | `_constraint_applicability.py`: `literal_check`, `LITERAL_DECIDABLE_KEYWORDS` | `parser/jsonschema.py:JsonSchemaParser`: `_literal_view` (`parse_enum`, `parse_enum_as_literal`), `_check_literal_const` (`_get_const_data_type`), `_combined_values_admitted` (`_extract_const_enum_from_combined`), `_literal_written` (the const of `_get_data_type`, the enum and const of `_parse_root_type_with_context`); warning `_admitted_or_warn`, `parser/_intersection.py:warn_unsatisfiable`; `model/msgspec.py:DataModelField._literal_decided_meta_keywords`; not yet: `pattern` (G01's static pattern scanner) and the literals of `_build_lightweight_type` |
+ | how the constraints of two fields overlay (the overriding values win): the class of the result comes from the first given argument (inherited field copies) or the first `ConstraintsBase` (collapsing root models, `ConstraintsBase.merge_constraints`) | `model/base.py:_overlay_constraints`, rows `first-given` and `first-constraints` | `parser/base.py:_copy_resolved_inherited_field`; `parser/_passes/modules.py:collapse_root_models_in_scope` through `ConstraintsBase.merge_constraints` |
+ | the kind of a const or enum value, and whether a `Literal` or a msgspec tag holds it | `model/_decisions/enum_kind.py`: `literal_value_kind`, `is_literal_kind`, `is_tag_kind` | `parser/jsonschema.py`: `_partition_enum_values`, `_get_const_data_type`, `_extract_const_enum_from_combined`; `parser/_passes/imports.py`: `_msgspec_enum_clashes`, `_msgspec_null_enum_message`; discriminator tags through `model/_decisions/tag_value.py` (`field_tag`, `enum_tag_literal`, `union_tag_values`); the type of a const through `model/_decisions/literal_default.py:const_type` |
+-| discriminator tags: which value tags a union variant (L1 branch literals, L5 tag fields, L6 redeclared tag fields), which field holds the tag property, which schemas a mapping path names, how tags are told apart, and the `tag` and `tag_field` of a msgspec Struct; today's disagreements are named `legacy-*` rows, each deleted by its fix: a `const` or one-member Enum value of any kind as a tag (`legacy-value-of-any-kind`), the L6 redeclared tag field read only as a one-value `Literal` (`legacy-literal-only`), `1 == True` at L5 and L6 but not at L1 (`legacy-python-equality`), the redeclared tag field picked in string-hash order when both its names are tag fields (`legacy-hash-order`), msgspec `tag_field` by Python name without `--use-msgspec-tagged-unions` (`legacy-python-name`), the L1 tag property replacing a declared one (`legacy-literal-property-replaces-declared`), a mapping key compared as written (`legacy-raw-mapping-key`), and the wider mapping-path keys of the msgspec layout prediction (`legacy-any-key`) | `model/_decisions/tag_value.py`: `field_tag`, `variant_tags`, `tag_field_matches`, `tag_field_kept`, `redeclared_tag_field`, `mapped_tags` (`mapping_path_keys`, `schema_path_keys`), `tag_key` (`same_tag`, `same_tags`, `distinct_tags`), `union_tag_values`, `tagged_union_discriminator`, `struct_tag_field`, `struct_tag_conflicts`, `struct_tag_clash`, `struct_tag_options`, `struct_discriminator_tag`, `enum_tag_literal`, `enum_tag_members`, `enum_tag_as_values` | `parser/_passes/_shared.py`: `_get_discriminator_field_value` with `_FieldTagFacts`, `_tag_field_matches`, `_keeps_instance_field`, `_get_mapping_discriminator_values`, `enum_discriminator_literal` (also as `parser/base.py:Parser._get_enum_discriminator_literal`), `enum_discriminator_members` (read with `enum_tag_as_values` by L6 `write_enum_member_tags_as_values` in `parser/_passes/cross_module.py`); `parser/_passes/modules.py`: `_variant_tags` with `_VariantTagFacts` (`_get_discriminator_values`, `_get_union_discriminator_values`); read by L3 `_union_tags` (`parser/_passes/structure.py`), L4 `find_possible_tag_names` (`parser/_passes/plans.py`), L5 `apply_discriminator_type`, `_discriminator_variants_are_valid` and L6 `_tag_discriminator_unions` (`parser/_passes/modules.py`), `_tag_fields_of_tagged_bases` (`parser/_passes/cross_module.py`), `parser/_passes/imports.py:_msgspec_refused_structs`; `parser/jsonschema.py:JsonSchemaParser._get_single_literal_value` with `_SchemaTagFacts`, `_get_union_variant_literal_values`, `_get_tagged_union_field_values`, `_set_tagged_union_discriminator` (L1); `model/msgspec.py:Struct._tag_options`, `Struct.discriminator_tag`; not here: tag defaults and nullability (next row) and tag patterns (`_drop_discriminator_tag_patterns`) |
++| discriminator tags: which value tags a union variant (L1 branch literals, L5 tag fields, L6 redeclared tag fields), which field holds the tag property, which schemas a mapping path names, how tags are told apart, and the `tag` and `tag_field` of a msgspec Struct; today's disagreements are named `legacy-*` rows, each deleted by its fix: the L6 redeclared tag field read only as a one-value `Literal` (`legacy-literal-only`), `1 == True` at L5 and L6 but not at L1 (`legacy-python-equality`), the redeclared tag field picked in string-hash order when both its names are tag fields (`legacy-hash-order`), msgspec `tag_field` by Python name without `--use-msgspec-tagged-unions` (`legacy-python-name`), the L1 tag property replacing a declared one (`legacy-literal-property-replaces-declared`), and the wider mapping-path keys of the msgspec layout prediction (`legacy-any-key`) | `model/_decisions/tag_value.py`: `field_tag`, `variant_tags`, `tag_field_matches`, `tag_field_kept`, `redeclared_tag_field`, `mapped_tags` (`mapping_path_keys`, `schema_path_keys`), `tag_key` (`same_tag`, `same_tags`, `distinct_tags`), `union_tag_values`, `tagged_union_discriminator`, `struct_tag_field`, `struct_tag_conflicts`, `struct_tag_clash`, `struct_tag_options`, `struct_discriminator_tag`, `enum_tag_literal`, `enum_tag_members`, `enum_tag_as_values` | `parser/_passes/_shared.py`: `_get_discriminator_field_value` with `_FieldTagFacts`, `_tag_field_matches`, `_keeps_instance_field`, `_get_mapping_discriminator_values`, `enum_discriminator_literal` (also as `parser/base.py:Parser._get_enum_discriminator_literal`), `enum_discriminator_members` (read with `enum_tag_as_values` by L6 `write_enum_member_tags_as_values` in `parser/_passes/cross_module.py`); `parser/_passes/modules.py`: `_variant_tags` with `_VariantTagFacts` (`_get_discriminator_values`, `_get_union_discriminator_values`); read by L3 `_union_tags` (`parser/_passes/structure.py`), L4 `find_possible_tag_names` (`parser/_passes/plans.py`), L5 `apply_discriminator_type`, `_discriminator_variants_are_valid` and L6 `_tag_discriminator_unions` (`parser/_passes/modules.py`), `_tag_fields_of_tagged_bases` (`parser/_passes/cross_module.py`), `parser/_passes/imports.py:_msgspec_refused_structs`; `parser/jsonschema.py:JsonSchemaParser._get_single_literal_value` with `_SchemaTagFacts`, `_get_union_variant_literal_values`, `_get_tagged_union_field_values`, `_set_tagged_union_discriminator` (L1); `model/msgspec.py:Struct._tag_options`, `Struct.discriminator_tag`; not here: tag defaults and nullability (next row) and tag patterns (`_drop_discriminator_tag_patterns`) |
+ | the type a const takes, and the default, required and nullability of a field fixed to one value: by its `const`, by one `Literal` under `--use-one-literal-as-default`, or as a discriminator tag (an optional tag is its field's default where Pydantic rejects one, a tag whose type L5 writes is required); today's disagreements are named `legacy-*` rows, each deleted by its fix: a required or defaulted const drops the null its schema admits (`legacy-const-drops-null`, #4873), an optional const that no `Literal` holds is not nullable either (`legacy-const-without-literal-not-null`), a msgspec const is never nullable and takes no default (`legacy-msgspec-const-not-null`), and a one-literal default drops the null of a `type` list that a tag keeps (`legacy-one-literal-drops-type-null`) | `model/_decisions/literal_default.py`: `decide_literal_default`, `const_type` | `model/base.py:DataModelFieldBase._process_const_as_literal` (the `process_const` hook of the Pydantic, dataclass and TypedDict fields: L1, and L5 `collapse_root_models` again), `model/msgspec.py:DataModelField.process_const`; `parser/_passes/modules.py` (L5): `set_one_literal_on_default`, and `set_tag_literal_default` for the tags fields hold (also those nested choices give a union) and those `apply_discriminator_type` writes (also the Enum tags of nested choices where `discriminator=` is written; default from `_get_single_discriminator_default`); `parser/jsonschema.py:JsonSchemaParser._get_const_data_type` (L1, which returns the const type before the null a `type` list or `nullable` adds); writes: `model/base.py:_apply_literal_default`; not routed: the tag field `apply_discriminator_type` appends is built required and takes no default under `--force-optional`, where a tag whose type it writes does |
+ | which members a union holds, in which order, whether it writes None itself, and how it writes them: each builder passes its row (`declared` for the jsonschema and OpenAPI builders, `ordered` for msgspec field hints with None and `UNSET` as members), every `DataType` drops a member that admits any value and null beside another member and takes its None (`constructed`), and rendering keeps each written member once and takes over the None of its members; today's disagreements are named `legacy-*` rows, each deleted by its fix: the branches beside `array` of a type array go before it (`legacy-non-array-first`), the member collapse replaces goes last (`legacy-replacement-last`), the GraphQL union template writes `Union[...]` whatever the union operator (`legacy-graphql-template`), rendering compares a member's text before stripping its None (`legacy-dedup-before-strip`), and Pydantic writes `MISSING` after the rendered hint, keeping a union in it nested (`legacy-missing-appended`) | `model/_decisions/union_assembly.py`: `assemble_union` (`MemberFacts`, `UnionPolicy`, `UnionPlan`), `merge_members`, `join_union` | `types.py:build_union` (with the builder's `self.data_type`) for `parser/jsonschema.py` and `parser/openapi.py`, `model/msgspec.py:DataModelField._ordered_union_data_type`; `types.py:DataType.__init__`; `parser/generation.py:GenerationStore.replace_nested_data_type` (L5 collapse); `parser/graphql.py:GraphQLParser.parse_union`; `types.py:render_type_expr` (`_render_union`); `_target_binding.py` (`_ordered_union`, the structural projection); `model/pydantic_v2/base_model.py:DataModelField._type_hint_with_missing_sentinel`; `types.py:union_members` gives the members of a type that is a union at its top level (msgspec's plain-union checks); not yet: `parser/_passes/render_prep.py:_flatten_union_members` and the other nested-union checks of the parser passes |
+ | the type of an object map: one dict with the key type of its patterns or `propertyNames` and the union of the value types of its key classes, the null and the other types of its type array (an L1 builder over raw keywords of the map object, not a pure core); an `additionalProperties` schema that asserts something admits the keys outside the patterns, which makes the keys those of `propertyNames` or `str`, except for msgspec, which keeps its 0.86.0 type until G16 decides msgspec union fallbacks (capability `DataModel._DECODES_VALUE_UNIONS` through `model/output.py:OutputModelContext.decodes_value_unions`) | `parser/jsonschema.py:JsonSchemaParser._parse_object_map` | the map positions of `parser/jsonschema.py`: the object and typed nullable map rows of the field table (`parse_item`), the map branches of `_parse_root_type_with_context`, the dict root of `parse_object` (`_get_additional_properties_root_field`, whose counts read the object's own keywords; where schema validators check the patterns its dict is `dict[<propertyNames key or str>, Any]`); the dict is built by the public hooks `parse_pattern_properties` and `parse_property_names`, `_parse_additional_properties_map` and `_parse_nullable_map`; a dict that is the only member of a type array of object and null, built by `_get_data_type`, is the type itself (`_get_type_array_data_type`) |
+ | what the class body writes after a field's annotation (its call, its default, or nothing) and what that gives the model's constructor (a default value or factory, whether the field takes part), per output row (`model`, `dataclass`, `pydantic-dataclass`, `msgspec`), classified when a pass reads it; row `legacy-stdlib-annotated` (a stdlib dataclass `field(...)` under `--use-annotated` counts as unassigned); the written assignment is read with the nested-model default factories it has then, before L6 records the recursive paths that drop them (`legacy-nested-factory-at-read`) | `model/_decisions/assignment.py`: `classify_assignment`, `participates_in_constructor`, `struct_assigned`, `written_data`; the record `model/_render_plan.py:AssignmentFacts` | `model/base.py:DataModel._field_assignment_facts` (the row of the class, or its own hooks when it replaces them without naming a row) over `_assignment_inputs` and the field hook `DataModelFieldBase._written_assignment` (overridden by the dataclass, Pydantic dataclass and msgspec fields); readers: the L1 construction key, `parser/_passes/render_prep.py`: `fix_constructor_field_ordering` and `fix_tag_opt_out_field_ordering` (after the decision phase), `DataModel.field_binds_class_attribute` (L5 `hides_named_type` of `parser/_passes/modules.py`, `_is_hidden_by_earlier_field`), `warn_required_assignments_after_defaults` (`parser/_passes/render_prep.py`); views: `FIELD_ASSIGNMENT_CHECKER`, `FIELD_DEFAULT_CLASSIFIER`, `FIELD_PARTICIPATES_IN_CONSTRUCTOR`, `FIELD_CONSTRUCTION_ORDER_KEY` of the built-in outputs and `DataModelFieldBase._get_constructor_default_info`; not routed: `model/dataclass.py:_has_constructor_default` (nested mapping defaults, which skips rendering structured values) and the nested-factory metadata (`_set_nested_model_default_factory_metadata`) |
+ | the Pydantic release that generated models need above an explicit target, which a generation states once, as a `UserWarning`, for the output it keeps | `_requirements.py`: `pydantic_floor`, `pydantic_floor_message` over the rows (`label`, `config_key`; `CONFIG_KEY_REQUIREMENTS` is a view of them) | constructs: `_pydantic_constructs` of `model/base.py:DataModel` and `DataModelFieldBase`, `model/type_alias.py`, and `model/pydantic_v2/base_model.py` (`DataModelField`, `BaseModel`) and `dataclass.py:DataClass`, whose config keys come from `_rendered_config_items` (`BaseModel`, `RootModel`, `DataClass`), the items the renderer, the imports and the alias decisions read too; record: `parser/_passes/imports.py:record_pydantic_floor` at the end of L6, into `pydantic_floors_recorded`; statement: `__init__.py:_parse_generation`, for the parse it keeps |
+ 
++**Keeping a decision in its home.** `scripts/decision_homes.toml` records, for each decision above and for the options
++that 0.87.0 added, the home's core and adapters and the code shapes that mean "this code decides it": a read of a schema
++object's `nullable`, a call that computes the components or the order of a graph, the list of subschema keywords, a
++literal `2 ** 63`, a read of an option outside the place that owns it. `scripts/check_decision_homes.py` (run by
++`tests/test_decision_homes.py`) fails with "decision X has its home in file:function" for such a shape anywhere else;
++the sites that exist today are the allowlist at the end of the toml, which only shrinks. A new site goes through the
++home: build the facts in an adapter and call the core, or, for a decision with no home yet, add the home with the change
++instead of a second copy. An allowlist entry needs the owner's agreement and names the audit entry it belongs to
++(`audit`). After a change routes sites to a home, `python scripts/check_decision_homes.py --write-allowlist` lowers the
++list.
++
++**Legacy rows.** A `legacy-*` row names an exception that keeps the output of an earlier release. Every row that `src/`
++names is a table of `legacy_rows` in the toml with its home and what deletes it (`fix`: an issue, a plan group, or
++`keep` for output that stays the default for good), and a row of this table with the same home and fix; the check fails
++for a row on one side only, so the page names no row the code lacks and the code has no unplanned row. A new
++exception to a home is a new named row, never an anonymous `if`.
++
++| Row | Home | Keeps | Fix |
++| --- | --- | --- | --- |
++| `legacy-nullable-as-type-list` | H06 | OpenAPI `nullable` is read as a type list only after the first `_get_data_type` of a schema (a list item is nullable under a root model and not elsewhere) | G12 |
++| `legacy-root-model-type-only` | H06 | a root model ignores `nullable` and reads only its `type` | G12 |
++| `legacy-ref-target-null-type-only` | H06 | a reference reads only a `type` of null (or strict `nullable`) of its target, not a type list | G12 |
++| `legacy-map-copied-nullable` | H06 | a `nullable` copied into a combined branch leaves its map without null (the owner kept it) | keep |
++| `legacy-root-type-nullable-ungated` | H06 | a root field is nullable by `nullable` without `--strict-nullable` | #5054 |
++| `legacy-multiple-types-nullable-not-recorded` | H06 | a type list with an object records only the type list's null; `--read-nullable-beside-type-list` reads `nullable` too | keep |
++| `legacy-array-nullable-ungated` | H06 | an array field is nullable by `nullable` without `--strict-nullable` | #5054 |
++| `legacy-enum-literal-value-only` | H06 | a `Literal` enum admits null by its null value alone | #5054 |
++| `legacy-msgspec-top-level-null-as-written` | H23 | msgspec reads `is_optional` for the top-level None before render preparation writes rendered nullability | RP13 |
++| `legacy-member-null-from-hint-text` | H23 | a union takes the None of a member by rendering the member's hint | RP13 |
++| `legacy-l3-import-nullability` | H23 | L3 deduplication renders write nullability that overrides and constructor ordering read | RP14 |
++| `legacy-consumed-at-object-property` | H07 | a zero-bound class consumes its keyword only at an object property; `--omit-redundant-constraints` omits it everywhere | keep |
++| `legacy-all-of-root-format-kinds` | H07 | an allOf root keeps, silently, the keywords of the kinds its format names | G03b |
++| `legacy-undeclared-keywords-off-literal` | H07 | the `Literal` of a const or enum takes no keyword of an undeclared kind | G03b |
++| `legacy-override-keeps-string-keywords` | H07 | `--type-overrides` keeps the string keywords the replaced type took | G03b |
++| `legacy-anyurl-keeps-string-keywords` | H07 | `AnyUrl` takes every string keyword and Pydantic then drops them all at render | G03b |
++| `legacy-value-base-changing-a-member` | H08 | the 0.86.0 `IntEnum` or `(T, Enum)` base that changes a member value (`2.5` becomes `2`); `--keep-enum-member-values` keeps the values | keep |
++| `legacy-msgspec-decodable-value-base` | H08 | msgspec keeps the 0.86.0 value base so that the class decodes its members | G16 |
++| `legacy-inherited-first-base-class` | H08 | an enum merged from allOf takes the class of the first enum | G01-3 |
++| `legacy-inherited-specialized-without-member-check` | H08 | a merged enum keeps the `IntEnum` or `StrEnum` of the first and, since 0.87.0, leaves out the members it cannot hold | G01-3 |
++| `legacy-const-drops-null` | H09 | a required or defaulted const drops the null its schema admits | #4873 |
++| `legacy-const-without-literal-not-null` | H09 | an optional const that no `Literal` holds is not nullable but defaults to None | #4804 |
++| `legacy-msgspec-const-not-null` | H09 | a msgspec const is never nullable and takes no default | #5054 |
++| `legacy-one-literal-drops-type-null` | H09 | a one-literal default drops the null of a type list that a tag keeps | #5054 |
++| `legacy-non-array-first` | H10 | the branches beside `array` of a type array go before it | keep |
++| `legacy-replacement-last` | H10 | the member that collapse replaces goes last in its union | OPT-6 |
++| `legacy-graphql-template` | H10 | the GraphQL union template writes `Union[...]` whatever the union operator | OPT-8 |
++| `legacy-dedup-before-strip` | H10 | rendering compares a member's text before stripping its None | OPT-5 |
++| `legacy-missing-appended` | H10 | Pydantic writes `MISSING` after the hint and keeps a nested union | RP14 |
++| `legacy-any-key` | H11 | the msgspec layout prediction of L4 matches mapping paths by all four key kinds | G05 |
++| `legacy-hash-order` | H11 | the redeclared tag field is picked in string-hash order when both its names are tag fields | G05 |
++| `legacy-literal-only` | H11 | L6 reads a redeclared tag field only as a one-value `Literal` | G05 |
++| `legacy-literal-property-replaces-declared` | H11 | the L1 tag property replaces a declared one | G05 |
++| `legacy-python-equality` | H11 | `1 == True` share a tag at L5 and L6 but not at L1 | G05 |
++| `legacy-python-name` | H11 | msgspec `tag_field` by Python name without `--use-msgspec-tagged-unions` or `--tag-msgspec-by-payload-name` | keep |
++| `legacy-same-name-dedup` | H12 | same-name deduplication leaves union tags out and renders models under their own class name | G06 |
++| `legacy-collapse-reuse` | H12 | collapse-reuse skips root models, renders each round anew and tells bases apart by reference | G06 |
++| `legacy-tree-scope` | H12 | tree-scope reuse compares models by its own key | G06 |
++| `legacy-reuse-model` | H12 | `--reuse-model` compares models by its own key | G06 |
++| `legacy-stale-dedup-keys` | H12 | users compare a dedup key memoized by an earlier pass | FIX-9 |
++| `legacy-graphql-affix-only` | H16 | GraphQL names get affixes only: no uniqueness, map, strategy or singularization | G09 |
++| `legacy-recursion-follows-path` | H20 | recursion facts follow paths through `_internal` relocation | GR9a |
++| `legacy-stale-self-reference` | H21 | a root field keeps the answer "named the wrapper" from before the rename | FIX-9 |
++| `legacy-shared-node-in-place` | H21 | collapse writes a shared node in place under a shared child list | FIX-3 |
++| `legacy-keyless-reference-by-path` | H21 | a reference that no model was built with names the model at its path | GR11 |
++| `legacy-module-follows-path` | H21 | module entries follow paths | GR11 |
++| `legacy-keep-order-short-name` | H21 | a false dependency on a same-named model of another module | GR11 |
++| `legacy-replaced-root-shares-path` | H21 | a collapsed root and its inner model name each other | GR11 |
++| `legacy-nested-factory-at-read` | H24 | the assignment is read with the nested factories it has then, before L6 records the recursive paths | PH2 |
++| `legacy-nested-factory-order-before-nullability` | H24 | a Pydantic dataclass under `--strip-default-none` keeps the required-fields answer of the first read | PH2 |
++| `legacy.L-NF` | H24 | the import snapshot reads fields as if the nested factory were written | PH2 |
++| `legacy-stdlib-annotated` | H24 | a stdlib dataclass `field(...)` under `--use-annotated` counts as unassigned | DC12 |
++| `legacy.alias-order` | H26 | import names in the order that L5 and L6 repairs asked for them | RP15b |
++| `legacy.enum-member-import-bindings` | H26 | an enum's `Field` import is bound but not written | RP15b |
++| `legacy.pdc-annotated-strip` | H26 | a Pydantic dataclass drops the `Annotated` import whenever it must see the field's metadata, also when the hint writes `Annotated` | RP15b |
++| `legacy-run-alias-generator-import` | H26 | a BaseModel keeps importing the run's `--alias-generator` where it does not render it, so that class naming is unchanged | RP15b |
++
+ **Scope on schema objects, not parse paths.** When an option applies to part of a document, the walk that defines the
+ part marks the schema objects in scope where the document is rewritten (L0), and L1 checks the mark on the object it
+ parses. Parse paths are not document locations: legacy OpenAPI `paths` and `parameters` scopes, `$ref` merged with
+@@ -69468,6 +69544,27 @@ Tests for the checker use source fixtures and expected reports under
+ that a contributor or coding agent can identify the owning layer and the expected
+ remediation without reading the checker implementation.
+ 
++## Decision homes
++
++A decision that several parser passes or output models need has one home in
++`docs/architecture.md` ("One home per decision"): a pure core and its adapters.
++`scripts/decision_homes.toml` names each home and the code shapes that mean "this
++code decides it" (a read of a schema object's `nullable`, a graph-component
++computation, the int64 limit, an option read outside its owner). Run
++
++```bash
++python scripts/check_decision_homes.py
++```
++
++after a change. A shape found outside its home fails with "decision X has its
++home in file:function": build the facts in the adapter and call the core, or, for
++a decision without a home, add the home to the toml in the same change instead of
++writing a second copy. The sites that exist today are the allowlist at the end of
++the toml; it only shrinks, and `--write-allowlist` lowers it after you route a
++site. A new `legacy-*` row needs a `legacy_rows` entry (home and `fix`) and a row
++of the "Legacy rows" table in `docs/architecture.md`. The check runs as
++`tests/test_decision_homes.py`; its fixtures are under `tests/data/decision_homes/`.
++
+ ## Parser generation state
+ 
+ Parser code must keep generated output, naming order, parse order, and
+diff --git a/scripts/check_decision_homes.py b/scripts/check_decision_homes.py
+new file mode 100644
+index 0000000000..c27ed16fd9
+--- /dev/null
++++ b/scripts/check_decision_homes.py
+@@ -0,0 +1,689 @@
++"""Keep every decision in its home, and every ``legacy-*`` row named and planned.
++
++``scripts/decision_homes.toml`` lists, for each decision that has one home (``docs/architecture.md``, "One home per
++decision"), the home's core and adapters and the AST *signatures* that mean "this code decides it". The checker scans
++``src/datamodel_code_generator`` with ``ast``, so it never imports the package, and reports a signature found outside
++its home as
++
++    decision <X> has its home in <file:function>
++
++Signature kinds (``kind`` in the toml; ``paths`` limits the files a signature scans, ``what`` words the message):
++
++* ``name``: a read, write or any use (``ctx`` = ``load`` (default), ``store`` or ``any``) of an attribute or a name
++  in ``names``; ``receivers`` limits an attribute to values whose last name is listed (``reference.name``).
++* ``call``: a call whose callee ends in one of ``names`` (any callee when omitted), that passes every keyword in
++  ``keywords`` and none of ``without`` (a call that unpacks ``**`` is skipped when ``without`` is set), and whose
++  positional arguments name one of ``mentions`` (when given).
++* ``function``: a ``def`` whose name matches the regular expression ``pattern``.
++* ``compare-in``: ``"x" in y`` or ``"x" not in y`` for a string ``x`` in ``values``.
++* ``number``: an integer in ``literals`` or ``2 ** n`` / ``1 << n`` for an ``n`` in ``powers``.
++* ``keyword-set``: a set, tuple, list or dict literal holding at least ``min`` distinct strings of ``keywords``.
++
++A hit counts as at home when its file and enclosing function are covered by the home's ``core`` or ``adapters``
++(``file`` or ``file:Qualified.function``; a directory ends in ``/``). Every other hit must be in the allowlist, the
++section of the toml after ``ALLOWLIST_MARKER``, keyed by (file, function, signature) with a count, the home and the
++entry of ``docs`` / the audit it belongs to. A new hit fails, and so does an entry whose count is higher than what the
++scan finds (the list only shrinks). ``--write-allowlist`` lowers it after hits were routed to their home and refuses
++to add one; ``--seed`` writes it from the scan once, when the allowlist is empty.
++
++Every ``legacy-*`` / ``legacy.*`` row id in ``src/`` must be a table of ``legacy_rows`` with its ``home`` and its
++``fix`` (``"#nnnn"`` the issue that deletes the row, a plan group such as ``"G12"``, or ``"keep"``) and a row of the
++"Legacy rows" table of ``docs/architecture.md`` with the same home and fix; the page names no row the code does not
++define. The list only shrinks unless the owner agrees to a new row.
++"""
++
++from __future__ import annotations
++
++import argparse
++import ast
++import json
++import re
++import sys
++from collections import Counter
++from dataclasses import dataclass, field
++from functools import cache
++from pathlib import Path
++from typing import TYPE_CHECKING, Any
++
++if sys.version_info >= (3, 11):
++    import tomllib
++else:
++    import tomli as tomllib
++
++try:
++    from scripts import check_generation_store_usage as store
++except ImportError:
++    import check_generation_store_usage as store  # ty: ignore[unresolved-import]
++
++if TYPE_CHECKING:
++    from collections.abc import Iterable, Iterator
++
++ROOT = store.ROOT
++SOURCE_ROOT = store.SOURCE_ROOT
++DOCS_PATH = Path("docs/architecture.md")
++CONFIG_PATH = Path("scripts/decision_homes.toml")
++COMPILED_TEMPLATE_DIRECTORY = store.COMPILED_TEMPLATE_DIRECTORY
++ALLOWLIST_MARKER = "# ==== allowlist (shrink-only; `--write-allowlist` rewrites everything below this line) ===="
++SIGNATURE_KINDS = frozenset({"name", "call", "function", "compare-in", "number", "keyword-set"})
++CONTEXTS = {"load": ast.Load, "store": ast.Store}
++LEGACY_ROW = re.compile(r"legacy[-.][A-Za-z0-9]+(?:[-.][A-Za-z0-9]+)*(?![-\w])")
++DOC_ROW = re.compile(r"^\| `(legacy[-.][^`]+)` \| (\S+) \| .* \| (#\d+|[A-Za-z0-9-]+) \|$", re.MULTILINE)
++FIX_FORMAT = re.compile(r"#\d+|keep|[A-Z]{1,4}-?\d+[a-z]?(?:-\d+)?")
++ALLOWLIST_START = re.compile(rf"^(?:{re.escape(ALLOWLIST_MARKER)}|\[allow\.)", re.MULTILINE)
++STRING_OPTIONS = frozenset({"names", "keywords", "without", "mentions", "values", "receivers"})
++INTEGER_OPTIONS = frozenset({"powers", "literals"})
++REQUIRED_STRINGS = {"name": "names", "compare-in": "values", "keyword-set": "keywords"}
++ITEM_KEYS = frozenset({"home", "count", "audit"})
++Key = tuple[str, str, str]
++
++
++class ConfigError(ValueError):
++    """The decision-home table is malformed."""
++
++
++@dataclass(frozen=True)
++class Place:
++    """A file, a directory (ending in ``/``) or one function (and its nested ones) of a file."""
++
++    file: str
++    function: str | None = None
++
++    @classmethod
++    def parse(cls, text: str) -> Place:
++        """Parse ``file`` or ``file:Qualified.function``."""
++        file, _, function = text.partition(":")
++        return cls(file, function or None)
++
++    def in_file(self, file: str) -> bool:
++        """Return whether ``file`` holds this place."""
++        return file.startswith(self.file) if self.file.endswith("/") else file == self.file
++
++    def covers(self, file: str, function: str) -> bool:
++        """Return whether a hit of ``function`` in ``file`` is inside this place."""
++        if not self.in_file(file):
++            return False
++        return (
++            self.file.endswith("/")
++            or self.function is None
++            or function == self.function
++            or function.startswith(f"{self.function}.")
++        )
++
++    def __str__(self) -> str:
++        """Return the place as the table writes it."""
++        return self.file if self.function is None else f"{self.file}:{self.function}"
++
++
++@dataclass(frozen=True)
++class Home:
++    """One decision with its core and adapters."""
++
++    id: str
++    decision: str
++    core: tuple[Place, ...]
++    adapters: tuple[Place, ...]
++
++    def covers(self, file: str, function: str) -> bool:
++        """Return whether the hit is in the core or an adapter."""
++        return any(place.covers(file, function) for place in (*self.core, *self.adapters))
++
++    @property
++    def where(self) -> str:
++        """The core places, as messages name them."""
++        return ", ".join(str(place) for place in self.core)
++
++
++@dataclass(frozen=True)
++class Signature:
++    """An AST shape that means "this code decides it"."""
++
++    id: str
++    home: str
++    kind: str
++    what: str
++    options: dict[str, Any]
++    paths: tuple[Place, ...]
++    audit: Any
++
++    def audit_for(self, file: str, function: str) -> str:
++        """Return the audit entry id of a hit; a table maps files (or ``file:function``) to ids."""
++        if isinstance(self.audit, str):
++            return self.audit
++        best = ("", self.audit["default"])
++        for key, value in self.audit.items():
++            if key != "default" and Place.parse(key).covers(file, function) and len(key) > len(best[0]):
++                best = (key, value)
++        return best[1]
++
++
++@dataclass(frozen=True)
++class LegacyRow:
++    """A named exception that keeps the output of an earlier release."""
++
++    id: str
++    home: str
++    fix: str
++
++
++@dataclass(frozen=True)
++class Entry:
++    """An allowlisted hit count with the home and audit entry it belongs to."""
++
++    home: str
++    count: int
++    audit: str
++
++
++@dataclass(frozen=True)
++class Config:
++    """The parsed decision-home table."""
++
++    homes: dict[str, Home]
++    signatures: dict[str, Signature]
++    legacy_rows: dict[str, LegacyRow]
++    allowlist: dict[Key, Entry]
++    text: str = ""
++
++
++@dataclass(frozen=True)
++class Hit:
++    """One occurrence of a signature."""
++
++    file: str
++    function: str
++    signature: str
++    line: int
++    column: int
++
++    @property
++    def key(self) -> Key:
++        """The line-independent allowlist key."""
++        return (self.file, self.function, self.signature)
++
++
++@dataclass(frozen=True)
++class Problem:
++    """A finding; ``file`` is empty for findings about the tables."""
++
++    message: str
++    file: str = ""
++    line: int = 0
++    column: int = 0
++    function: str = ""
++
++    def format(self) -> str:
++        """Format the finding for the command line."""
++        if not self.file:
++            return self.message
++        suffix = f" (in {self.function})" if self.function else ""
++        return f"{self.file}:{self.line}:{self.column}: {self.message}{suffix}"
++
++
++@dataclass
++class Scan:
++    """What a scan found."""
++
++    hits: list[Hit] = field(default_factory=list)
++    scanned: set[str] = field(default_factory=set)
++
++    @property
++    def counts(self) -> Counter[Key]:
++        """The number of hits per allowlist key."""
++        return Counter(hit.key for hit in self.hits)
++
++
++def _strings(table: dict[str, Any], key: str, owner: str, *, required: bool = False) -> tuple[str, ...]:
++    value = table.get(key, [])
++    if not isinstance(value, list) or not all(isinstance(item, str) for item in value) or (required and not value):
++        msg = f"{owner}: {key} must be a {'non-empty ' if required else ''}list of strings"
++        raise ConfigError(msg)
++    return tuple(value)
++
++
++def _signature(home: str, name: str, table: dict[str, Any]) -> Signature:
++    owner = f"signature {home}.{name}"
++    kind = table.get("kind")
++    if kind not in SIGNATURE_KINDS:
++        msg = f"{owner}: kind must be one of {', '.join(sorted(SIGNATURE_KINDS))}"
++        raise ConfigError(msg)
++    audit = table.get("audit")
++    if not (isinstance(audit, str) or (isinstance(audit, dict) and isinstance(audit.get("default"), str))):
++        msg = f'{owner}: audit must be an entry id or a table with a "default" id'
++        raise ConfigError(msg)
++    options = {key: value for key, value in table.items() if key not in {"kind", "what", "paths", "audit"}}
++    for key in STRING_OPTIONS & options.keys():
++        _strings(options, key, owner)
++    for key in INTEGER_OPTIONS & options.keys():
++        if not isinstance(options[key], list) or not all(type(item) is int for item in options[key]):
++            msg = f"{owner}: {key} must be a list of integers"
++            raise ConfigError(msg)
++    if kind == "function":
++        options["pattern"] = re.compile(table.get("pattern", ""))
++    elif kind in REQUIRED_STRINGS:
++        options.setdefault("ctx", "load")
++        if kind == "name" and options["ctx"] not in {*CONTEXTS, "any"}:
++            msg = f"{owner}: ctx must be load, store or any"
++            raise ConfigError(msg)
++        _strings(options, REQUIRED_STRINGS[kind], owner, required=True)
++    return Signature(
++        id=f"{home}.{name}",
++        home=home,
++        kind=kind,
++        what=str(table.get("what", "")),
++        options=options,
++        paths=tuple(Place.parse(path) for path in _strings(table, "paths", owner)),
++        audit=audit,
++    )
++
++
++def parse_config(text: str) -> Config:
++    """Parse the toml text of the decision-home table."""
++    data = tomllib.loads(text)
++    homes: dict[str, Home] = {}
++    signatures: dict[str, Signature] = {}
++    for home_id, table in data.get("homes", {}).items():
++        homes[home_id] = Home(
++            id=home_id,
++            decision=str(table.get("decision", "")),
++            core=tuple(Place.parse(item) for item in _strings(table, "core", f"home {home_id}", required=True)),
++            adapters=tuple(Place.parse(item) for item in _strings(table, "adapters", f"home {home_id}")),
++        )
++        for name, signature in table.get("signatures", {}).items():
++            signatures[f"{home_id}.{name}"] = _signature(home_id, name, signature)
++    legacy_rows = {
++        row_id: LegacyRow(row_id, str(table.get("home", "")), str(table.get("fix", "")))
++        for row_id, table in data.get("legacy_rows", {}).items()
++    }
++    allowlist: dict[Key, Entry] = {}
++    for file, functions in data.get("allow", {}).items():
++        for function, items in functions.items():
++            for signature, item in items.items():
++                if not isinstance(item, dict) or set(item) != ITEM_KEYS or not isinstance(item["count"], int):
++                    msg = f"allowlist entry {file} {function} {signature}: write {{ home, count, audit }}"
++                    raise ConfigError(msg)
++                allowlist[file, function, signature] = Entry(str(item["home"]), item["count"], str(item["audit"]))
++    return Config(homes, signatures, legacy_rows, allowlist, text)
++
++
++def load_config(path: Path | None = None) -> Config:
++    """Read the decision-home table."""
++    return parse_config((path or ROOT / CONFIG_PATH).read_text(encoding="utf-8"))
++
++
++def _last_name(node: ast.AST) -> str | None:
++    match node:
++        case ast.Name(id=name):
++            return name
++        case ast.Attribute(attr=name):
++            return name
++    return None
++
++
++def _names_in(nodes: Iterable[ast.AST]) -> Iterator[str]:
++    for root in nodes:
++        for node in ast.walk(root):
++            if name := _last_name(node):
++                yield name
++
++
++def _string_elements(node: ast.AST) -> Iterator[str]:
++    items = node.keys if isinstance(node, ast.Dict) else getattr(node, "elts", ())
++    for item in items:
++        if isinstance(item, ast.Constant) and isinstance(item.value, str):
++            yield item.value
++
++
++def _matches(signature: Signature, node: ast.AST) -> bool:  # ruff: ignore[too-many-return-statements]
++    options = signature.options
++    match signature.kind:
++        case "name":
++            if signature.options["ctx"] != "any" and not isinstance(
++                getattr(node, "ctx", None), CONTEXTS[options["ctx"]]
++            ):
++                return False
++            if isinstance(node, ast.Attribute):
++                receivers = options.get("receivers")
++                return node.attr in options["names"] and (receivers is None or _last_name(node.value) in receivers)
++            return isinstance(node, ast.Name) and "receivers" not in options and node.id in options["names"]
++        case "call":
++            if not isinstance(node, ast.Call):
++                return False
++            keywords = {keyword.arg for keyword in node.keywords}
++            if "names" in options and _last_name(node.func) not in options["names"]:
++                return False
++            if not set(options.get("keywords", ())) <= keywords:
++                return False
++            if "mentions" in options and not (set(options["mentions"]) & set(_names_in(node.args))):
++                return False
++            without = set(options.get("without", ()))
++            return not (without and (None in keywords or without & keywords))
++        case "function":
++            return isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and bool(
++                options["pattern"].match(node.name)
++            )
++        case "compare-in":
++            return (
++                isinstance(node, ast.Compare)
++                and isinstance(node.ops[0], ast.In | ast.NotIn)  # codespell:ignore
++                and isinstance(node.left, ast.Constant)
++                and node.left.value in options["values"]
++            )
++        case "number":
++            match node:
++                case ast.Constant(value=int() as value) if not isinstance(value, bool):
++                    return value in options.get("literals", ())
++                case ast.BinOp(
++                    left=ast.Constant(value=base), op=ast.Pow() | ast.LShift() as op, right=ast.Constant(value=power)
++                ):
++                    return power in options.get("powers", ()) and base == (2 if isinstance(op, ast.Pow) else 1)
++            return False
++    return isinstance(node, ast.Set | ast.Tuple | ast.List | ast.Dict) and len(
++        set(_string_elements(node)) & set(options["keywords"])
++    ) >= options.get("min", 3)
++
++
++NODE_TYPES = {
++    "name": (ast.Attribute, ast.Name),
++    "call": (ast.Call,),
++    "function": (ast.FunctionDef, ast.AsyncFunctionDef),
++    "compare-in": (ast.Compare,),
++    "number": (ast.Constant, ast.BinOp),
++    "keyword-set": (ast.Set, ast.Tuple, ast.List, ast.Dict),
++}
++
++
++def source_files(source_root: Path) -> list[Path]:
++    """Return the Python files of the package that are scanned."""
++    return [path for path in sorted(source_root.rglob("*.py")) if COMPILED_TEMPLATE_DIRECTORY not in path.parts]
++
++
++def scan_tree(config: Config, source_root: Path | None = None) -> Scan:
++    """Scan the package (or ``source_root``) for the signatures of the table."""
++    root = source_root or ROOT / SOURCE_ROOT
++    scan = Scan()
++    by_type: dict[type[ast.AST], list[Signature]] = {}
++    for signature in config.signatures.values():
++        for node_type in NODE_TYPES[signature.kind]:
++            by_type.setdefault(node_type, []).append(signature)
++    for path in source_files(root):
++        file = path.relative_to(root).as_posix()
++        scan.scanned.add(file)
++        signatures = {
++            node_type: [item for item in items if not item.paths or any(place.in_file(file) for place in item.paths)]
++            for node_type, items in by_type.items()
++        }
++        if not any(signatures.values()):
++            continue
++        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
++            for signature in signatures.get(type(node), ()):
++                if _matches(signature, node):
++                    function = store.function_at(path, node.lineno)
++                    if signature.paths and not any(place.covers(file, function) for place in signature.paths):
++                        continue
++                    if not config.homes[signature.home].covers(file, function):
++                        scan.hits.append(Hit(file, function, signature.id, node.lineno, node.col_offset))
++    return scan
++
++
++def _repo_path(file: str, source_root: Path | None) -> str:
++    return (SOURCE_ROOT / file).as_posix() if source_root is None else file
++
++
++def apply_allowlist(config: Config, scan: Scan, source_root: Path | None = None) -> list[Problem]:
++    """Return the hits beyond their allowlisted count and the entries that no longer match."""
++    allowed = config.allowlist
++    emitted: Counter[Key] = Counter()
++    problems: list[Problem] = []
++    for hit in sorted(scan.hits, key=lambda item: (item.file, item.line, item.column, item.signature)):
++        key = (_repo_path(hit.file, source_root), hit.function, hit.signature)
++        emitted[key] += 1
++        if emitted[key] > (allowed[key].count if key in allowed else 0):
++            signature = config.signatures[hit.signature]
++            home = config.homes[signature.home]
++            problems.append(
++                Problem(
++                    f"decision {home.id} ({home.decision}) has its home in {home.where}; {signature.what}. "
++                    f"Route this site through the home, or add it to {CONFIG_PATH.as_posix()} with the owner's OK",
++                    _repo_path(hit.file, source_root),
++                    hit.line,
++                    hit.column,
++                    hit.function,
++                )
++            )
++    scanned = {_repo_path(file, source_root) for file in scan.scanned}
++    problems.extend(
++        Problem(
++            f"stale allowlist entry {signature}: expected {entry.count}, found {emitted[file, function, signature]}; "
++            f"remove or lower it in {CONFIG_PATH.as_posix()}",
++            file,
++            0,
++            0,
++            function,
++        )
++        for (file, function, signature), entry in sorted(allowed.items())
++        if (file not in scanned or emitted[file, function, signature] < entry.count)
++    )
++    return problems
++
++
++@cache
++def _function_names(path: Path) -> frozenset[str]:
++    """Return the qualified name of every function in ``path``, named as ``store.function_at`` names them."""
++    names: set[str] = set()
++    pending: list[tuple[ast.AST, tuple[str, ...]]] = [(ast.parse(path.read_text(encoding="utf-8")), ())]
++    while pending:
++        node, scope = pending.pop()
++        for child in ast.iter_child_nodes(node):
++            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
++                inner = (*scope, child.name)
++                if not isinstance(child, ast.ClassDef):
++                    names.add(".".join(inner))
++                pending.append((child, inner))
++            else:
++                pending.append((child, scope))
++    return frozenset(names)
++
++
++def _place_exists(place: Place, source_root: Path) -> bool:
++    path = source_root / place.file
++    if place.file.endswith("/"):
++        return path.is_dir()
++    return path.is_file() and (place.function is None or place.function in _function_names(path))
++
++
++def table_problems(config: Config, source_root: Path | None = None) -> list[Problem]:
++    """Return what is wrong with the table itself: missing places, unknown homes, and entries of another home."""
++    root = source_root or ROOT / SOURCE_ROOT
++    problems: list[Problem] = []
++    for home in config.homes.values():
++        problems.extend(
++            Problem(f"home {home.id}: {place} does not exist")
++            for place in (*home.core, *home.adapters)
++            if not _place_exists(place, root)
++        )
++    problems.extend(
++        Problem(f"signature {signature.id}: {place} does not exist")
++        for signature in config.signatures.values()
++        for place in signature.paths
++        if not _place_exists(place, root)
++    )
++    problems.extend(
++        Problem(
++            f"allowlist entry {file} {function} {signature}: the signature is unknown, belongs to another home than "
++            f"{entry.home}, or the count is below 1"
++        )
++        for (file, function, signature), entry in sorted(config.allowlist.items())
++        if config.signatures.get(signature) is None
++        or config.signatures[signature].home != entry.home
++        or entry.count < 1
++    )
++    return problems
++
++
++def source_legacy_rows(source_root: Path | None = None) -> set[str]:
++    """Return the ``legacy-*`` row ids that ``src/`` names."""
++    return {
++        row
++        for path in source_files(source_root or ROOT / SOURCE_ROOT)
++        for row in LEGACY_ROW.findall(path.read_text(encoding="utf-8"))
++    }
++
++
++def documented_rows(docs_text: str) -> dict[str, tuple[str, str]]:
++    """Return the rows of the "Legacy rows" table of ``docs/architecture.md`` with their home and fix."""
++    return {row: (home, fix) for row, home, fix in DOC_ROW.findall(docs_text)}
++
++
++def legacy_row_problems(config: Config, docs_text: str, source_root: Path | None = None) -> list[Problem]:
++    """Return the ``legacy-*`` rows of ``src/``, the table and the docs that disagree."""
++    in_source = source_legacy_rows(source_root)
++    documented = documented_rows(docs_text)
++    table = CONFIG_PATH.as_posix()
++    problems = [
++        Problem(f"row {row} is in src/ but not in {table}: add it as a legacy_rows table with its home and fix")
++        for row in sorted(in_source - config.legacy_rows.keys())
++    ]
++    problems.extend(
++        Problem(f"stale legacy row {row}: src/ no longer names it; remove it from {table}")
++        for row in sorted(config.legacy_rows.keys() - in_source)
++    )
++    for row_id, row in sorted(config.legacy_rows.items()):
++        if row.home not in config.homes:
++            problems.append(Problem(f"row {row_id}: home {row.home!r} is not in homes"))
++        if not FIX_FORMAT.fullmatch(row.fix):
++            problems.append(Problem(f'row {row_id}: fix must be "#nnnn", a plan group such as "G12", or "keep"'))
++        if row_id in in_source and documented.get(row_id) != (row.home, row.fix):
++            problems.append(
++                Problem(
++                    f"row {row_id}: the Legacy rows table of {DOCS_PATH.as_posix()} must list it with home "
++                    f"{row.home} and fix {row.fix}, found {documented.get(row_id)}"
++                )
++            )
++    problems.extend(
++        Problem(f"{DOCS_PATH.as_posix()} names row {row}, which src/ does not define")
++        for row in sorted(set(LEGACY_ROW.findall(docs_text)) - in_source)
++    )
++    return problems
++
++
++def check_all(
++    config: Config | None = None,
++    *,
++    source_root: Path | None = None,
++    docs_text: str | None = None,
++) -> tuple[list[Problem], Scan]:
++    """Run every check and return the findings with the scan."""
++    config = config or load_config()
++    docs_text = (ROOT / DOCS_PATH).read_text(encoding="utf-8") if docs_text is None else docs_text
++    scan = scan_tree(config, source_root)
++    problems = [
++        *table_problems(config, source_root),
++        *apply_allowlist(config, scan, source_root),
++        *legacy_row_problems(config, docs_text, source_root),
++    ]
++    return problems, scan
++
++
++def format_report(problems: Iterable[Problem]) -> str:
++    """Return the findings, one per line."""
++    return "".join(f"{problem.format()}\n" for problem in problems)
++
++
++def _toml_key(text: str) -> str:
++    return json.dumps(text)
++
++
++def format_allowlist(entries: dict[Key, Entry]) -> str:
++    """Return the allowlist section for ``entries``."""
++    lines: list[str] = []
++    section: tuple[str, str] | None = None
++    for (file, function, signature), entry in sorted(entries.items()):
++        if section != (file, function):
++            section = (file, function)
++            lines.extend(("", f"[allow.{_toml_key(file)}.{_toml_key(function)}]"))
++        lines.append(
++            f"{_toml_key(signature)} = {{ home = {_toml_key(entry.home)}, count = {entry.count}, "
++            f"audit = {_toml_key(entry.audit)} }}"
++        )
++    return "\n".join(lines) + "\n"
++
++
++def write_allowlist(
++    config: Config,
++    scan: Scan,
++    *,
++    seed: bool,
++    path: Path | None = None,
++    source_root: Path | None = None,
++) -> list[Key]:
++    """Write the allowlist from the scan; return the keys that would have to grow (nothing is written then)."""
++    config_path = path or ROOT / CONFIG_PATH
++    counts = scan.counts
++    entries: dict[Key, Entry] = {}
++    grown: list[Key] = []
++    for key, found in sorted(counts.items()):
++        repo_key = (_repo_path(key[0], source_root), key[1], key[2])
++        signature = config.signatures[key[2]]
++        current = config.allowlist.get(repo_key)
++        if seed:
++            entries[repo_key] = Entry(signature.home, found, signature.audit_for(key[0], key[1]))
++        elif current is None or found > current.count:
++            grown.append(repo_key)
++        else:
++            entries[repo_key] = Entry(current.home, found, current.audit)
++    if grown:
++        return grown
++    head = ALLOWLIST_START.split(config.text, maxsplit=1)[0].rstrip("\n")
++    config_path.write_text(f"{head}\n\n{ALLOWLIST_MARKER}\n{format_allowlist(entries)}", encoding="utf-8")
++    return []
++
++
++def allowlist_sizes(config: Config) -> dict[str, tuple[int, int]]:
++    """Return (entries, hits) per home."""
++    sizes: dict[str, list[int]] = {}
++    for entry in config.allowlist.values():
++        size = sizes.setdefault(entry.home, [0, 0])
++        size[0] += 1
++        size[1] += entry.count
++    return {home: (entries, hits) for home, (entries, hits) in sorted(sizes.items())}
++
++
++def main(argv: list[str] | None = None) -> int:
++    """CLI entry point."""
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--write-allowlist", action="store_true", help="lower the allowlist; never adds an entry")
++    parser.add_argument("--seed", action="store_true", help="write the allowlist from the scan; needs an empty one")
++    parser.add_argument("--sizes", action="store_true", help="print the allowlist size per home")
++    parser.add_argument("--config", type=Path, help="the decision-home table (default: scripts/decision_homes.toml)")
++    parser.add_argument("--source-root", type=Path, help="the package to scan (default: src/datamodel_code_generator)")
++    parser.add_argument("--docs", type=Path, help="the architecture page (default: docs/architecture.md)")
++    args = parser.parse_args(argv)
++
++    config_path = args.config or ROOT / CONFIG_PATH
++    config = load_config(config_path)
++    if args.sizes:
++        for home, (entries, hits) in allowlist_sizes(config).items():
++            print(f"{home}: {entries} entries, {hits} hits")
++        return 0
++    if args.seed and config.allowlist:
++        print("--seed needs an empty allowlist", file=sys.stderr)
++        return 1
++    if args.seed or args.write_allowlist:
++        scan = scan_tree(config, args.source_root)
++        if grown := write_allowlist(config, scan, seed=args.seed, path=config_path, source_root=args.source_root):
++            print("Refusing to add allowlist entries; route these sites through their home:", file=sys.stderr)
++            for file, function, signature in grown:
++                print(f"{file}: {function}: {signature}", file=sys.stderr)
++            return 1
++        config = load_config(config_path)
++    docs_text = (args.docs or ROOT / DOCS_PATH).read_text(encoding="utf-8")
++    problems, _ = check_all(config, source_root=args.source_root, docs_text=docs_text)
++    if problems:
++        print("Decision home violations found:", file=sys.stderr)
++        print(format_report(problems), end="", file=sys.stderr)
++        return 1
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/scripts/decision_homes.toml b/scripts/decision_homes.toml
+new file mode 100644
+index 0000000000..060d872927
+--- /dev/null
++++ b/scripts/decision_homes.toml
+@@ -0,0 +1,1112 @@
++# Where each decision has its one home, which code shape means "this code decides it", and which sites outside the home
++# exist today. Read by scripts/check_decision_homes.py; the design is docs/architecture.md, "One home per decision".
++#
++# [homes.<id>]: `decision` in words, `core` (the pure function or module that decides) and `adapters` (code that reads
++# live objects and calls the core, or is declared to decide for a position). A place is `file`, `dir/` or
++# `file:Qualified.function` below src/datamodel_code_generator/.
++# [homes.<id>.signatures.<name>]: an AST shape that means "this code decides it" (kinds: see the script's docstring).
++# The `audit` entry is the id the site was filed under in the DRY audit of 0.87.0 (D-L1-nn, D-PP-nn, D-X-nn).
++# [legacy_rows."<row id>"]: every `legacy-*` / `legacy.*` row id that src/ names, with its home and `fix` ("#nnnn" the
++# issue that deletes it, a plan group such as "G12", or "keep"); docs/architecture.md, "Legacy rows", lists the same.
++# [allow."<path>"."<function>"]: the sites outside a home that exist today. A new site fails the check, and so does an
++# entry above what the scan finds: the list only shrinks. Route a site through its home, then run
++# `python scripts/check_decision_homes.py --write-allowlist`. Never add an entry without the owner's OK.
++
++[homes.H03]
++decision = "the intersection of the parts of an allOf or a $ref with siblings, keyword by keyword"
++core = ["parser/_intersection.py"]
++adapters = [
++    "parser/jsonschema.py:JsonSchemaParser._intersect_ref_siblings",
++    "parser/jsonschema.py:JsonSchemaParser._merge_properties_with_parent_constraints",
++    "parser/jsonschema.py:_intersect_all_of_enum",
++    "parser/jsonschema.py:_align_all_of_enum_metadata",
++    "parser/jsonschema.py:JsonSchemaParser._intersect_constraint",
++]
++
++[homes.H03.signatures.merge-function]
++kind = "function"
++pattern = "^_merge"
++paths = ["parser/jsonschema.py", "parser/openapi.py"]
++what = "a function that merges schema keywords itself; call parser/_intersection.py:intersect_keywords"
++audit = "D-L1-18"
++
++[homes.H03.signatures.bound-tightening]
++kind = "call"
++names = ["min", "max"]
++mentions = [
++    "exclusiveMaximum",
++    "exclusiveMinimum",
++    "maxItems",
++    "maxLength",
++    "maxProperties",
++    "maximum",
++    "minItems",
++    "minLength",
++    "minProperties",
++    "minimum",
++    "multipleOf",
++]
++paths = ["parser/jsonschema.py", "parser/openapi.py"]
++what = "a bound is tightened here; use parser/_intersection.py:intersect_constraint"
++audit = "D-L1-16"
++
++[homes.H06]
++decision = "where a schema object's null comes from (type, type list, anyOf member, nullable, null enum value)"
++core = ["parser/_null_facts.py"]
++adapters = [
++    "parser/jsonschema.py:JsonSchemaParser._null_mode",
++    "parser/jsonschema.py:JsonSchemaParser._null_facts",
++    "parser/jsonschema.py:JsonSchemaParser._type_has_null",
++    "parser/jsonschema.py:_null_sources",
++    "parser/jsonschema.py:_type_null_sources",
++    "parser/openapi.py:OpenAPIParser._null_mode",
++]
++
++[homes.H06.signatures.schema-nullable-read]
++kind = "name"
++names = ["nullable"]
++receivers = ["obj", "schema", "self"]
++paths = ["parser/", "_target_binding.py"]
++what = "reads the `nullable` of a schema object; build NullSources and call resolve_null_facts"
++audit = { default = "D-L1-09", "parser/jsonschema.py:JsonSchemaParser._reads_enum_as_const" = "D-L1-10", "_target_binding.py" = "D-PP-17" }
++
++[homes.H06.signatures.type-has-null]
++kind = "name"
++names = ["type_has_null"]
++receivers = ["obj", "schema", "self"]
++paths = ["parser/", "_target_binding.py"]
++what = "asks whether a schema's type list holds null; call resolve_null_facts"
++audit = "D-L1-08"
++
++[homes.H06.signatures.null-membership]
++kind = "compare-in"
++values = ["null"]
++paths = ["parser/", "_target_binding.py"]
++what = "tests a type list for \"null\"; call resolve_null_facts"
++audit = { default = "D-L1-04", "parser/_intersection.py" = "D-L1-16", "parser/jsonschema.py:JsonSchemaParser._extract_const_enum_from_combined" = "D-L1-10" }
++
++[homes.H10]
++decision = "which members a union holds, in which order, and whether it writes None itself"
++core = ["model/_decisions/union_assembly.py"]
++adapters = [
++    "types.py:build_union",
++    "types.py:DataType.__init__",
++    "types.py:_render_union",
++    "model/msgspec.py:DataModelField._ordered_union_data_type",
++    "parser/graphql.py:GraphQLParser.parse_union",
++    "_target_binding.py:_ordered_union",
++]
++
++[homes.H10.signatures.union-construction]
++kind = "call"
++keywords = ["data_types"]
++without = ["is_list", "is_dict", "is_tuple", "is_set"]
++what = "builds a union DataType of its own; go through types.py:build_union"
++audit = "D-L1-31"
++
++[homes.H16]
++decision = "the class name of a model, and every rename of it"
++core = [
++    "parser/generation.py:GraphBuilder.rename_model",
++    "parser/generation.py:GenerationStore.rename_model",
++    "parser/generation.py:GenerationStore._update_model_reference",
++]
++adapters = [
++    "model/base.py:DataModel.class_name",
++    "model/msgspec.py:Struct.create_base_class_model",
++    "model/pydantic_v2/base_model.py:BaseModel.create_base_class_model",
++]
++
++[homes.H16.signatures.class-name-write]
++kind = "name"
++names = ["name"]
++ctx = "store"
++receivers = ["reference", "ref"]
++paths = ["reference.py", "model/", "parser/"]
++what = "writes the name of a model's reference; call GenerationStore.rename_model"
++audit = "D-PP-01"
++
++[homes.H16.signatures.class-name-assign]
++kind = "name"
++names = ["class_name"]
++ctx = "store"
++receivers = ["model", "data_model", "base_model"]
++paths = ["reference.py", "model/", "parser/"]
++what = "assigns a model's class name; call GenerationStore.rename_model"
++audit = "D-PP-01"
++
++[homes.H20]
++decision = "recursion facts: strongly connected components, cycles and dependency order of the reference graph"
++core = ["_reference_graph.py", "_scc.py", "_graph.py"]
++adapters = ["dynamic.py"]
++
++[homes.H20.signatures.graph-algorithm]
++kind = "call"
++names = ["find_circular_sccs", "strongly_connected_components", "stable_toposort"]
++what = "computes components or an order of a graph itself; ask the reference graph (graph_answer)"
++audit = "D-PP-07"
++
++[homes.Hx-schema-positions]
++decision = "which keywords of a schema hold subschemas, and of which shape"
++core = ["_json_schema.py"]
++adapters = []
++
++[homes.Hx-schema-positions.signatures.keyword-table]
++kind = "keyword-set"
++keywords = [
++    "additionalItems",
++    "additionalProperties",
++    "allOf",
++    "anyOf",
++    "contains",
++    "dependentSchemas",
++    "else",
++    "if",
++    "items",
++    "not",
++    "oneOf",
++    "patternProperties",
++    "prefixItems",
++    "properties",
++    "propertyNames",
++    "then",
++    "unevaluatedItems",
++    "unevaluatedProperties",
++]
++min = 4
++paths = ["parser/", "model/", "_target_binding.py", "input_model.py", "_recommend/_signals.py"]
++what = "lists the subschema keywords itself; read the table of _json_schema.py"
++audit = "D-X-01"
++
++[homes.H07]
++decision = "which constraint keywords and which number values an output type can write"
++core = ["_constraint_applicability.py"]
++adapters = [
++    "parser/jsonschema.py:JsonSchemaParser._literal_view",
++    "parser/jsonschema.py:JsonSchemaParser._check_literal_const",
++    "parser/jsonschema.py:JsonSchemaParser._combined_values_admitted",
++    "parser/jsonschema.py:JsonSchemaParser._literal_written",
++    "parser/jsonschema.py:JsonSchemaParser._admitted_or_warn",
++]
++
++[homes.H07.signatures.int64-range]
++kind = "number"
++powers = [63, 64]
++what = "writes the int64 range itself; add a representability row to _constraint_applicability.py"
++audit = "D-L1-21"
++
++[homes.H08]
++decision = "which class an enum is written as, whether it is a Literal, and the kind of a literal value"
++core = ["model/_decisions/enum_kind.py"]
++adapters = [
++    "parser/jsonschema.py:JsonSchemaParser._get_enum_model_class",
++    "parser/graphql.py:GraphQLParser.parse_enum_as_enum_class",
++    "parser/_passes/modules.py:extract_inherited_enum",
++]
++
++[homes.H09]
++decision = "the type a const takes and the default, required state and nullability of a field fixed to one value"
++core = ["model/_decisions/literal_default.py"]
++adapters = [
++    "model/base.py:DataModelFieldBase._process_const_as_literal",
++    "model/msgspec.py:DataModelField.process_const",
++    "parser/_passes/modules.py:set_one_literal_on_default",
++    "parser/_passes/modules.py:set_tag_literal_default",
++]
++
++[homes.H11]
++decision = "discriminator tag values and the tag and tag_field of a msgspec Struct"
++core = ["model/_decisions/tag_value.py"]
++adapters = [
++    "parser/_passes/modules.py:apply_discriminator_type",
++    "parser/_passes/cross_module.py:_tag_fields_of_tagged_bases",
++]
++
++[homes.H12]
++decision = "the keys deduplication and reuse compare models by"
++core = ["parser/_model_shapes.py"]
++adapters = ["parser/_passes/structure.py:delete_duplicate_models"]
++
++[homes.H21]
++decision = "model identity, holders and shared nodes of the generation graph"
++core = ["parser/_graph_ids.py", "parser/_holders.py", "parser/generation.py"]
++adapters = []
++
++[homes.H23]
++decision = "whether a type's rendered hint, or the annotation a field writes around it, includes None"
++core = ["model/_decisions/nullability.py"]
++adapters = [
++    "types.py:DataType.admits_none",
++    "model/base.py:DataModelFieldBase._field_null_source",
++    "types.py:DataType._materialize_render_state",
++]
++
++[homes.H24]
++decision = "what the class body writes after a field's annotation and what that gives the constructor"
++core = ["model/_decisions/assignment.py"]
++adapters = ["model/base.py:DataModel._field_assignment_facts"]
++
++[homes.H26]
++decision = "module imports, bindings and final names"
++core = ["parser/_imports_plan.py"]
++adapters = []
++
++# Option forks of 0.87.0 (audit 2.F): an option is read where the decision it forks is made. `core` is that place (for a
++# fork spread over several functions, the one place the audit plans to fold it into); every other read of the option is
++# a site in the allowlist. `Parser.__init__` only copies the option from the config onto the parser.
++
++[homes.F-read-nullable-beside-type-list]
++decision = "where --read-nullable-beside-type-list is read"
++core = ["parser/_null_facts.py"]
++adapters = [
++    "parser/base.py:Parser.__init__",
++    "parser/jsonschema.py:JsonSchemaParser._null_mode",
++]
++
++[homes.F-read-nullable-beside-type-list.signatures.option-read]
++kind = "name"
++names = ["read_nullable_beside_type_list"]
++what = "reads --read-nullable-beside-type-list"
++audit = "D-L1-08"
++
++[homes.F-keep-enum-member-values]
++decision = "where --keep-enum-member-values is read"
++core = ["model/_decisions/enum_kind.py"]
++adapters = [
++    "parser/base.py:Parser.__init__",
++    "parser/jsonschema.py:JsonSchemaParser._get_enum_model_class",
++    "parser/graphql.py:GraphQLParser.parse_enum_as_enum_class",
++]
++
++[homes.F-keep-enum-member-values.signatures.option-read]
++kind = "name"
++names = ["keep_enum_member_values"]
++what = "reads --keep-enum-member-values"
++audit = "D-L1-26"
++
++[homes.F-use-typed-map-values-beside-other-types]
++decision = "where --use-typed-map-values-beside-other-types is read"
++core = ["parser/jsonschema.py:JsonSchemaParser._parse_object_map"]
++adapters = [
++    "parser/base.py:Parser.__init__",
++    "parser/jsonschema.py:JsonSchemaParser._typed_nullable_map_value_schema",
++]
++
++[homes.F-use-typed-map-values-beside-other-types.signatures.option-read]
++kind = "name"
++names = ["use_typed_map_values_beside_other_types"]
++what = "reads --use-typed-map-values-beside-other-types"
++audit = "D-L1-34"
++
++[homes.F-omit-redundant-reference-null]
++decision = "where --omit-redundant-reference-null is read"
++core = ["parser/_held_null.py"]
++adapters = [
++    "parser/base.py:Parser.__init__",
++    "parser/jsonschema.py:JsonSchemaParser.get_ref_data_type",
++]
++
++[homes.F-omit-redundant-reference-null.signatures.option-read]
++kind = "name"
++names = ["omit_redundant_reference_null"]
++what = "reads --omit-redundant-reference-null"
++audit = "D-L1-01"
++
++[homes.F-tag-msgspec-by-payload-name]
++decision = "where --tag-msgspec-by-payload-name is read"
++core = ["model/_decisions/tag_value.py"]
++adapters = [
++    "parser/base.py:Parser.__init__",
++    "parser/_passes/modules.py:apply_discriminator_type",
++]
++
++[homes.F-tag-msgspec-by-payload-name.signatures.option-read]
++kind = "name"
++names = ["tag_msgspec_by_payload_name"]
++what = "reads --tag-msgspec-by-payload-name"
++audit = "D-PP-14"
++
++[homes.F-pin-aliases-with-alias-generator]
++decision = "where --pin-aliases-with-alias-generator is read"
++core = ["model/output.py"]
++adapters = ["parser/base.py:Parser.__init__"]
++
++[homes.F-pin-aliases-with-alias-generator.signatures.option-read]
++kind = "name"
++names = ["pin_aliases_with_alias_generator"]
++what = "reads --pin-aliases-with-alias-generator"
++audit = "D-PP-03"
++
++[homes.F-openapi-as-definitions]
++decision = "where --openapi-as-definitions is read"
++core = ["parser/openapi.py"]
++adapters = [
++    "parser/base.py:Parser.__init__",
++    "__init__.py:_openapi_shared_options",
++]
++
++[homes.F-openapi-as-definitions.signatures.option-read]
++kind = "name"
++names = ["openapi_as_definitions"]
++what = "reads --openapi-as-definitions"
++audit = "D-X-03"
++
++[homes.F-intersect-allof-keywords]
++decision = "where --intersect-allof-keywords is read"
++core = ["parser/_intersection.py"]
++adapters = ["parser/base.py:Parser.__init__"]
++
++[homes.F-intersect-allof-keywords.signatures.option-read]
++kind = "name"
++names = ["intersect_allof_keywords", "intersects_allof_keywords"]
++what = "reads --intersect-allof-keywords"
++audit = "D-L1-14"
++
++[homes.F-use-site-models-for-constrained-refs]
++decision = "where --use-site-models-for-constrained-refs is read"
++core = ["parser/_intersection.py"]
++adapters = ["parser/base.py:Parser.__init__"]
++
++[homes.F-use-site-models-for-constrained-refs.signatures.option-read]
++kind = "name"
++names = ["use_site_models_for_constrained_refs"]
++what = "reads --use-site-models-for-constrained-refs"
++audit = "D-L1-14"
++
++[homes.F-read-const-beside-enum]
++decision = "where --read-const-beside-enum is read"
++core = ["model/_decisions/enum_kind.py"]
++adapters = ["parser/base.py:Parser.__init__"]
++
++[homes.F-read-const-beside-enum.signatures.option-read]
++kind = "name"
++names = ["read_const_beside_enum"]
++what = "reads --read-const-beside-enum"
++audit = "D-L1-10"
++
++[homes.F-filter-literal-values]
++decision = "where --filter-literal-values is read"
++core = ["_constraint_applicability.py"]
++adapters = ["parser/base.py:Parser.__init__"]
++
++[homes.F-filter-literal-values.signatures.option-read]
++kind = "name"
++names = ["filter_literal_values", "checks_literal_values"]
++what = "reads --filter-literal-values"
++audit = "D-L1-25"
++
++[homes.F-omit-redundant-constraints]
++decision = "where --omit-redundant-constraints is read"
++core = ["_constraint_applicability.py"]
++adapters = ["parser/base.py:Parser.__init__"]
++
++[homes.F-omit-redundant-constraints.signatures.option-read]
++kind = "name"
++names = ["omit_redundant_constraints"]
++what = "reads --omit-redundant-constraints"
++audit = "D-L1-23"
++
++[homes.F-use-decimal-in-field-forms]
++decision = "where --use-decimal-in-field-forms is read"
++core = ["_constraint_applicability.py"]
++adapters = ["parser/base.py:Parser.__init__"]
++
++[homes.F-use-decimal-in-field-forms.signatures.option-read]
++kind = "name"
++names = ["use_decimal_in_field_forms"]
++what = "reads --use-decimal-in-field-forms"
++audit = "D-L1-23"
++
++[homes.F-keep-field-defaults-off-branch-roots]
++decision = "where --keep-field-defaults-off-branch-roots is read"
++core = ["model/_decisions/literal_default.py"]
++adapters = ["parser/base.py:Parser.__init__"]
++
++[homes.F-keep-field-defaults-off-branch-roots.signatures.option-read]
++kind = "name"
++names = ["keep_field_defaults_off_branch_roots"]
++what = "reads --keep-field-defaults-off-branch-roots"
++audit = "D-L1-30"
++
++[homes.F-use-single-dict-for-object-maps]
++decision = "where --use-single-dict-for-object-maps is read"
++core = ["parser/jsonschema.py:JsonSchemaParser._parse_object_map"]
++adapters = ["parser/base.py:Parser.__init__"]
++
++[homes.F-use-single-dict-for-object-maps.signatures.option-read]
++kind = "name"
++names = ["use_single_dict_for_object_maps"]
++what = "reads --use-single-dict-for-object-maps"
++audit = "D-L1-32"
++
++[homes.F-check-pattern-maps-strictly]
++decision = "where --check-pattern-maps-strictly is read"
++core = ["parser/jsonschema.py:JsonSchemaParser._parse_object_map"]
++adapters = ["parser/base.py:Parser.__init__"]
++
++[homes.F-check-pattern-maps-strictly.signatures.option-read]
++kind = "name"
++names = ["check_pattern_maps_strictly"]
++what = "reads --check-pattern-maps-strictly"
++audit = "D-L1-32"
++
++[homes.F-dedupe-request-response-variants]
++decision = "where --dedupe-request-response-variants is read"
++core = ["parser/jsonschema.py:JsonSchemaParser._create_request_response_models"]
++adapters = ["parser/base.py:Parser.__init__"]
++
++[homes.F-dedupe-request-response-variants.signatures.option-read]
++kind = "name"
++names = ["dedupe_request_response_variants"]
++what = "reads --dedupe-request-response-variants"
++audit = "D-PP-06"
++
++[homes.F-order-constructor-fields-by]
++decision = "where --order-constructor-fields-by is read"
++core = ["parser/_passes/_tables.py"]
++adapters = [
++    "parser/base.py:Parser.__init__",
++    "model/base.py:_keeps_stripped_place",
++    "model/base.py:_keeps_order_before_nullability",
++    "model/base.py:_defers_nested_factory",
++]
++
++[homes.F-order-constructor-fields-by.signatures.option-read]
++kind = "name"
++names = ["order_constructor_fields_by_final_names", "order_constructor_fields_by_written_defaults"]
++what = "reads --order-constructor-fields-by"
++audit = "D-PP-18"
++
++[homes.F-use-tuple-for-closed-arrays]
++decision = "where --use-tuple-for-closed-arrays is read"
++core = ["parser/jsonschema.py:JsonSchemaParser._get_fixed_positional_items"]
++adapters = ["parser/base.py:Parser.__init__"]
++
++[homes.F-use-tuple-for-closed-arrays.signatures.option-read]
++kind = "name"
++names = ["use_tuple_for_closed_arrays"]
++what = "reads --use-tuple-for-closed-arrays"
++audit = "D-PP-11"
++
++[homes.F-collapse-shared-parent-wrappers]
++decision = "where --collapse-shared-parent-wrappers is read"
++core = ["parser/_passes/modules.py:keeps_root_for_later_holders"]
++adapters = ["parser/base.py:Parser.__init__"]
++
++[homes.F-collapse-shared-parent-wrappers.signatures.option-read]
++kind = "name"
++names = ["collapse_shared_parent_wrappers"]
++what = "reads --collapse-shared-parent-wrappers"
++audit = "D-PP-11"
++
++# Every `legacy-*` / `legacy.*` row id that src/ names: the home whose decision the row exempts, and what deletes it.
++# `fix`: "#nnnn" the issue, a plan group of the DRY audit and the refactor roadmap (G.. group, RP.. render-plan step,
++# DC.. decision core, PH.. phase, GR.. graph step, FIX-.. prerequisite fix, OPT-.. opt-in option), or "keep" for a row
++# whose 0.86.0 output the default keeps for good (a fix is opt-in). The list only shrinks unless the owner agrees to a
++# new row; docs/architecture.md, "Legacy rows", has the same rows with what each keeps.
++
++[legacy_rows."legacy-nullable-as-type-list"]
++home = "H06"
++fix = "G12"
++
++[legacy_rows."legacy-root-model-type-only"]
++home = "H06"
++fix = "G12"
++
++[legacy_rows."legacy-ref-target-null-type-only"]
++home = "H06"
++fix = "G12"
++
++[legacy_rows."legacy-map-copied-nullable"]
++home = "H06"
++fix = "keep"
++
++[legacy_rows."legacy-root-type-nullable-ungated"]
++home = "H06"
++fix = "#5054"
++
++[legacy_rows."legacy-multiple-types-nullable-not-recorded"]
++home = "H06"
++fix = "keep"
++
++[legacy_rows."legacy-array-nullable-ungated"]
++home = "H06"
++fix = "#5054"
++
++[legacy_rows."legacy-enum-literal-value-only"]
++home = "H06"
++fix = "#5054"
++
++[legacy_rows."legacy-msgspec-top-level-null-as-written"]
++home = "H23"
++fix = "RP13"
++
++[legacy_rows."legacy-member-null-from-hint-text"]
++home = "H23"
++fix = "RP13"
++
++[legacy_rows."legacy-l3-import-nullability"]
++home = "H23"
++fix = "RP14"
++
++[legacy_rows."legacy-consumed-at-object-property"]
++home = "H07"
++fix = "keep"
++
++[legacy_rows."legacy-all-of-root-format-kinds"]
++home = "H07"
++fix = "G03b"
++
++[legacy_rows."legacy-undeclared-keywords-off-literal"]
++home = "H07"
++fix = "G03b"
++
++[legacy_rows."legacy-override-keeps-string-keywords"]
++home = "H07"
++fix = "G03b"
++
++[legacy_rows."legacy-anyurl-keeps-string-keywords"]
++home = "H07"
++fix = "G03b"
++
++[legacy_rows."legacy-value-base-changing-a-member"]
++home = "H08"
++fix = "keep"
++
++[legacy_rows."legacy-msgspec-decodable-value-base"]
++home = "H08"
++fix = "G16"
++
++[legacy_rows."legacy-inherited-first-base-class"]
++home = "H08"
++fix = "G01-3"
++
++[legacy_rows."legacy-inherited-specialized-without-member-check"]
++home = "H08"
++fix = "G01-3"
++
++[legacy_rows."legacy-const-drops-null"]
++home = "H09"
++fix = "#4873"
++
++[legacy_rows."legacy-const-without-literal-not-null"]
++home = "H09"
++fix = "#4804"
++
++[legacy_rows."legacy-msgspec-const-not-null"]
++home = "H09"
++fix = "#5054"
++
++[legacy_rows."legacy-one-literal-drops-type-null"]
++home = "H09"
++fix = "#5054"
++
++[legacy_rows."legacy-non-array-first"]
++home = "H10"
++fix = "keep"
++
++[legacy_rows."legacy-replacement-last"]
++home = "H10"
++fix = "OPT-6"
++
++[legacy_rows."legacy-graphql-template"]
++home = "H10"
++fix = "OPT-8"
++
++[legacy_rows."legacy-dedup-before-strip"]
++home = "H10"
++fix = "OPT-5"
++
++[legacy_rows."legacy-missing-appended"]
++home = "H10"
++fix = "RP14"
++
++[legacy_rows."legacy-any-key"]
++home = "H11"
++fix = "G05"
++
++[legacy_rows."legacy-hash-order"]
++home = "H11"
++fix = "G05"
++
++[legacy_rows."legacy-literal-only"]
++home = "H11"
++fix = "G05"
++
++[legacy_rows."legacy-literal-property-replaces-declared"]
++home = "H11"
++fix = "G05"
++
++[legacy_rows."legacy-python-equality"]
++home = "H11"
++fix = "G05"
++
++[legacy_rows."legacy-python-name"]
++home = "H11"
++fix = "keep"
++
++[legacy_rows."legacy-same-name-dedup"]
++home = "H12"
++fix = "G06"
++
++[legacy_rows."legacy-collapse-reuse"]
++home = "H12"
++fix = "G06"
++
++[legacy_rows."legacy-tree-scope"]
++home = "H12"
++fix = "G06"
++
++[legacy_rows."legacy-reuse-model"]
++home = "H12"
++fix = "G06"
++
++[legacy_rows."legacy-stale-dedup-keys"]
++home = "H12"
++fix = "FIX-9"
++
++[legacy_rows."legacy-graphql-affix-only"]
++home = "H16"
++fix = "G09"
++
++[legacy_rows."legacy-recursion-follows-path"]
++home = "H20"
++fix = "GR9a"
++
++[legacy_rows."legacy-stale-self-reference"]
++home = "H21"
++fix = "FIX-9"
++
++[legacy_rows."legacy-shared-node-in-place"]
++home = "H21"
++fix = "FIX-3"
++
++[legacy_rows."legacy-keyless-reference-by-path"]
++home = "H21"
++fix = "GR11"
++
++[legacy_rows."legacy-module-follows-path"]
++home = "H21"
++fix = "GR11"
++
++[legacy_rows."legacy-keep-order-short-name"]
++home = "H21"
++fix = "GR11"
++
++[legacy_rows."legacy-replaced-root-shares-path"]
++home = "H21"
++fix = "GR11"
++
++[legacy_rows."legacy-nested-factory-at-read"]
++home = "H24"
++fix = "PH2"
++
++[legacy_rows."legacy-nested-factory-order-before-nullability"]
++home = "H24"
++fix = "PH2"
++
++[legacy_rows."legacy.L-NF"]
++home = "H24"
++fix = "PH2"
++
++[legacy_rows."legacy-stdlib-annotated"]
++home = "H24"
++fix = "DC12"
++
++[legacy_rows."legacy.alias-order"]
++home = "H26"
++fix = "RP15b"
++
++[legacy_rows."legacy.enum-member-import-bindings"]
++home = "H26"
++fix = "RP15b"
++
++[legacy_rows."legacy.pdc-annotated-strip"]
++home = "H26"
++fix = "RP15b"
++
++[legacy_rows."legacy-run-alias-generator-import"]
++home = "H26"
++fix = "RP15b"
++
++# ==== allowlist (shrink-only; `--write-allowlist` rewrites everything below this line) ====
++
++[allow."src/datamodel_code_generator/_recommend/_signals.py"."<module>"]
++"Hx-schema-positions.keyword-table" = { home = "Hx-schema-positions", count = 1, audit = "D-X-01" }
++
++[allow."src/datamodel_code_generator/_target_binding.py"."TargetApiOpenAPIParser.get_object_field"]
++"H06.schema-nullable-read" = { home = "H06", count = 1, audit = "D-PP-17" }
++
++[allow."src/datamodel_code_generator/_target_binding.py"."_Reader._subschemas"]
++"Hx-schema-positions.keyword-table" = { home = "Hx-schema-positions", count = 1, audit = "D-X-01" }
++
++[allow."src/datamodel_code_generator/input_model.py"."<module>"]
++"Hx-schema-positions.keyword-table" = { home = "Hx-schema-positions", count = 1, audit = "D-X-01" }
++
++[allow."src/datamodel_code_generator/model/_decisions/enum_kind.py"."<module>"]
++"H07.int64-range" = { home = "H07", count = 1, audit = "D-L1-21" }
++
++[allow."src/datamodel_code_generator/model/_decisions/tag_value.py"."<module>"]
++"H07.int64-range" = { home = "H07", count = 2, audit = "D-L1-21" }
++
++[allow."src/datamodel_code_generator/model/msgspec.py"."<module>"]
++"H07.int64-range" = { home = "H07", count = 10, audit = "D-L1-21" }
++
++[allow."src/datamodel_code_generator/model/msgspec.py"."DataModelField._annotated_union_data_type"]
++"H10.union-construction" = { home = "H10", count = 1, audit = "D-PP-15" }
++
++[allow."src/datamodel_code_generator/model/pydantic_v2/types.py"."_PydanticDataTypeManager._field_form_kwargs"]
++"F-omit-redundant-constraints.option-read" = { home = "F-omit-redundant-constraints", count = 1, audit = "D-L1-23" }
++
++[allow."src/datamodel_code_generator/model/pydantic_v2/types.py"."_PydanticDataTypeManager._is_decimal_multiple"]
++"F-use-decimal-in-field-forms.option-read" = { home = "F-use-decimal-in-field-forms", count = 1, audit = "D-L1-23" }
++
++[allow."src/datamodel_code_generator/model/pydantic_v2/types.py"."_PydanticDataTypeManager.get_data_float_type"]
++"F-use-decimal-in-field-forms.option-read" = { home = "F-use-decimal-in-field-forms", count = 1, audit = "D-L1-23" }
++
++[allow."src/datamodel_code_generator/parser/_intersection.py"."<module>"]
++"Hx-schema-positions.keyword-table" = { home = "Hx-schema-positions", count = 1, audit = "D-X-01" }
++
++[allow."src/datamodel_code_generator/parser/_intersection.py"."_Reconciler._type"]
++"H06.null-membership" = { home = "H06", count = 1, audit = "D-L1-16" }
++
++[allow."src/datamodel_code_generator/parser/_intersection.py"."_explicit_null"]
++"H06.null-membership" = { home = "H06", count = 1, audit = "D-L1-16" }
++
++[allow."src/datamodel_code_generator/parser/_passes/_shared.py"."_sort_models_by_class_body_references.old"]
++"H20.graph-algorithm" = { home = "H20", count = 1, audit = "D-PP-07" }
++
++[allow."src/datamodel_code_generator/parser/_passes/imports.py"."<module>"]
++"H07.int64-range" = { home = "H07", count = 2, audit = "D-L1-21" }
++
++[allow."src/datamodel_code_generator/parser/_passes/imports.py"."tuple_unique_items_warning"]
++"F-use-tuple-for-closed-arrays.option-read" = { home = "F-use-tuple-for-closed-arrays", count = 1, audit = "Hx-array-shape" }
++
++[allow."src/datamodel_code_generator/parser/_passes/modules.py"."_build_keep_model_order_component_order"]
++"H20.graph-algorithm" = { home = "H20", count = 1, audit = "D-PP-07" }
++
++[allow."src/datamodel_code_generator/parser/_passes/modules.py"."_build_keep_model_order_components.old"]
++"H20.graph-algorithm" = { home = "H20", count = 1, audit = "D-PP-07" }
++
++[allow."src/datamodel_code_generator/parser/_passes/modules.py"."_build_keep_model_ordered_names.old"]
++"H20.graph-algorithm" = { home = "H20", count = 1, audit = "D-PP-07" }
++
++[allow."src/datamodel_code_generator/parser/_passes/modules.py"."replace_unique_list_to_set"]
++"F-use-tuple-for-closed-arrays.option-read" = { home = "F-use-tuple-for-closed-arrays", count = 1, audit = "Hx-array-shape" }
++
++[allow."src/datamodel_code_generator/parser/_passes/plans.py"."set_circular_root_model_paths.old"]
++"H20.graph-algorithm" = { home = "H20", count = 1, audit = "D-PP-07" }
++
++[allow."src/datamodel_code_generator/parser/_passes/render_prep.py"."_alias_reference_cycles"]
++"H20.graph-algorithm" = { home = "H20", count = 1, audit = "D-PP-07" }
++
++[allow."src/datamodel_code_generator/parser/_passes/render_prep.py"."quote_forward_rule_types.quoted"]
++"H10.union-construction" = { home = "H10", count = 1, audit = "D-PP-10" }
++
++[allow."src/datamodel_code_generator/parser/_passes/settle.py"."sort_parsed_models"]
++"F-dedupe-request-response-variants.option-read" = { home = "F-dedupe-request-response-variants", count = 1, audit = "D-PP-06" }
++
++[allow."src/datamodel_code_generator/parser/_passes/structure.py"."_failing_cycles"]
++"H20.graph-algorithm" = { home = "H20", count = 1, audit = "D-PP-07" }
++
++[allow."src/datamodel_code_generator/parser/_passes/structure.py"."_module_merges"]
++"H20.graph-algorithm" = { home = "H20", count = 1, audit = "D-PP-07" }
++
++[allow."src/datamodel_code_generator/parser/_passes/structure.py"."_module_merges.old"]
++"H20.graph-algorithm" = { home = "H20", count = 1, audit = "D-PP-07" }
++
++[allow."src/datamodel_code_generator/parser/base.py"."Parser._get_duplicate_root_reference"]
++"F-use-site-models-for-constrained-refs.option-read" = { home = "F-use-site-models-for-constrained-refs", count = 1, audit = "D-L1-14" }
++
++[allow."src/datamodel_code_generator/parser/base.py"."Parser._nested_model_default_factory_decision.old"]
++"H20.graph-algorithm" = { home = "H20", count = 1, audit = "D-PP-07" }
++
++[allow."src/datamodel_code_generator/parser/graphql.py"."GraphQLParser.parse_enum_as_enum_class"]
++"F-order-constructor-fields-by.option-read" = { home = "F-order-constructor-fields-by", count = 1, audit = "D-PP-18" }
++
++[allow."src/datamodel_code_generator/parser/graphql.py"."GraphQLParser.parse_field"]
++"F-order-constructor-fields-by.option-read" = { home = "F-order-constructor-fields-by", count = 1, audit = "D-PP-18" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."<module>"]
++"Hx-schema-positions.keyword-table" = { home = "Hx-schema-positions", count = 12, audit = "D-X-01" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaObject.is_ref_with_nullable_only"]
++"H06.schema-nullable-read" = { home = "H06", count = 1, audit = "D-L1-09" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._add_pattern_properties_validator"]
++"F-check-pattern-maps-strictly.option-read" = { home = "F-check-pattern-maps-strictly", count = 1, audit = "D-L1-32" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._all_of_enum_site_schema"]
++"F-use-site-models-for-constrained-refs.option-read" = { home = "F-use-site-models-for-constrained-refs", count = 1, audit = "D-L1-14" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._all_of_reference_value_schema"]
++"F-intersect-allof-keywords.option-read" = { home = "F-intersect-allof-keywords", count = 1, audit = "D-L1-14" }
++"F-use-site-models-for-constrained-refs.option-read" = { home = "F-use-site-models-for-constrained-refs", count = 1, audit = "D-L1-14" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._all_of_root_value_schema"]
++"F-intersect-allof-keywords.option-read" = { home = "F-intersect-allof-keywords", count = 5, audit = "#5406" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._all_of_value_schema"]
++"F-intersect-allof-keywords.option-read" = { home = "F-intersect-allof-keywords", count = 1, audit = "D-L1-14" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._apply_root_model_sequence_interface"]
++"H10.union-construction" = { home = "H10", count = 1, audit = "D-L1-31" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._array_all_of_site_schema"]
++"F-intersect-allof-keywords.option-read" = { home = "F-intersect-allof-keywords", count = 1, audit = "D-L1-14" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._build_neutral_object_field"]
++"F-order-constructor-fields-by.option-read" = { home = "F-order-constructor-fields-by", count = 1, audit = "D-PP-18" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._check_literal_const"]
++"F-filter-literal-values.option-read" = { home = "F-filter-literal-values", count = 1, audit = "D-L1-25" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._check_version_specific_features"]
++"H06.null-membership" = { home = "H06", count = 1, audit = "D-L1-04" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._combined_values_admitted"]
++"F-filter-literal-values.option-read" = { home = "F-filter-literal-values", count = 1, audit = "D-L1-25" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._conjoined_pattern"]
++"F-intersect-allof-keywords.option-read" = { home = "F-intersect-allof-keywords", count = 1, audit = "D-L1-14" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._const_literal_enforces_constraints"]
++"F-omit-redundant-constraints.option-read" = { home = "F-omit-redundant-constraints", count = 1, audit = "D-L1-23" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._dropped_property_counts"]
++"F-use-single-dict-for-object-maps.option-read" = { home = "F-use-single-dict-for-object-maps", count = 1, audit = "D-L1-32" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._enforced_value_keywords"]
++"H06.schema-nullable-read" = { home = "H06", count = 1, audit = "D-L1-10" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._enum_positions_outside_const"]
++"F-read-const-beside-enum.option-read" = { home = "F-read-const-beside-enum", count = 1, audit = "D-L1-10" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._extract_const_enum_from_combined"]
++"F-read-const-beside-enum.option-read" = { home = "F-read-const-beside-enum", count = 1, audit = "D-L1-10" }
++"H06.null-membership" = { home = "H06", count = 1, audit = "D-L1-10" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._get_additional_properties_root_field"]
++"F-check-pattern-maps-strictly.option-read" = { home = "F-check-pattern-maps-strictly", count = 1, audit = "D-L1-32" }
++"F-use-single-dict-for-object-maps.option-read" = { home = "F-use-single-dict-for-object-maps", count = 1, audit = "D-L1-32" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._get_conditional_schema"]
++"Hx-schema-positions.keyword-table" = { home = "Hx-schema-positions", count = 1, audit = "D-X-01" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._get_inherited_schema_types"]
++"H06.schema-nullable-read" = { home = "H06", count = 1, audit = "D-L1-06" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._get_inherited_type_shape"]
++"F-use-tuple-for-closed-arrays.option-read" = { home = "F-use-tuple-for-closed-arrays", count = 1, audit = "Hx-array-shape" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._get_ref_schema_rw_model_field_facts"]
++"F-dedupe-request-response-variants.option-read" = { home = "F-dedupe-request-response-variants", count = 1, audit = "D-PP-06" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._get_ref_schema_rw_model_reference_facts"]
++"F-dedupe-request-response-variants.option-read" = { home = "F-dedupe-request-response-variants", count = 1, audit = "D-PP-06" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._get_rw_model_variant_graph_node"]
++"F-dedupe-request-response-variants.option-read" = { home = "F-dedupe-request-response-variants", count = 1, audit = "D-PP-06" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._get_separate_model_fields"]
++"F-dedupe-request-response-variants.option-read" = { home = "F-dedupe-request-response-variants", count = 1, audit = "D-PP-06" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._get_type_array_data_type"]
++"F-use-single-dict-for-object-maps.option-read" = { home = "F-use-single-dict-for-object-maps", count = 1, audit = "D-L1-32" }
++"H06.null-membership" = { home = "H06", count = 1, audit = "D-L1-04" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._intersect_parts"]
++"F-intersect-allof-keywords.option-read" = { home = "F-intersect-allof-keywords", count = 1, audit = "D-L1-14" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._is_all_of_mapping_item"]
++"F-intersect-allof-keywords.option-read" = { home = "F-intersect-allof-keywords", count = 1, audit = "D-L1-14" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._joins_other_types"]
++"F-check-pattern-maps-strictly.option-read" = { home = "F-check-pattern-maps-strictly", count = 1, audit = "D-L1-32" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._literal_view"]
++"F-filter-literal-values.option-read" = { home = "F-filter-literal-values", count = 1, audit = "D-L1-25" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._literal_written"]
++"F-filter-literal-values.option-read" = { home = "F-filter-literal-values", count = 1, audit = "D-L1-25" }
++"F-omit-redundant-constraints.option-read" = { home = "F-omit-redundant-constraints", count = 1, audit = "D-L1-23" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._mark_partial_inherited_fields"]
++"F-intersect-allof-keywords.option-read" = { home = "F-intersect-allof-keywords", count = 1, audit = "D-L1-14" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_additional_properties_all_of"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-13" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_all_of_object"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-13" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_all_of_root_schema"]
++"F-intersect-allof-keywords.option-read" = { home = "F-intersect-allof-keywords", count = 1, audit = "D-L1-14" }
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-13" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_all_of_root_validation_keywords"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-13" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_all_of_root_value_children"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-13" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_all_of_root_value_nodes"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-13" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_all_of_schema"]
++"F-intersect-allof-keywords.option-read" = { home = "F-intersect-allof-keywords", count = 1, audit = "D-L1-14" }
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-13" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_all_of_value_schema"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-13" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_conditional_properties"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-18" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_definition_ref"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-19" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_inherited_field_overrides"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-18" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_inherited_nested_schemas"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-18" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_inherited_schema_keyword"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-18" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_inherited_type_shape_dict"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-18" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_inherited_type_shape_keyword"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-18" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_inherited_type_shape_value"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-18" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_inherited_union_branch"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-18" }
++"H06.null-membership" = { home = "H06", count = 1, audit = "D-L1-15" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_no_merge_inherited_property"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-18" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_primitive_schemas"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-13" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_primitive_schemas_for_allof"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-13" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_property_schemas"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-18" }
++"H06.null-membership" = { home = "H06", count = 1, audit = "D-L1-06" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_ref_with_schema"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-19" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_schema_constraints"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-13" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merge_value_schemas"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-13" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merged_enum_fails"]
++"F-intersect-allof-keywords.option-read" = { home = "F-intersect-allof-keywords", count = 1, audit = "D-L1-14" }
++"F-keep-enum-member-values.option-read" = { home = "F-keep-enum-member-values", count = 1, audit = "D-L1-26" }
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-17" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merged_ref_model_schemas"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-19" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._merged_ref_sibling_schemas"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-19" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._null_mode"]
++"F-intersect-allof-keywords.option-read" = { home = "F-intersect-allof-keywords", count = 1, audit = "D-L1-14" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._other_keys_schema"]
++"F-use-single-dict-for-object-maps.option-read" = { home = "F-use-single-dict-for-object-maps", count = 1, audit = "D-L1-32" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._parse_all_of_field_item"]
++"F-use-site-models-for-constrained-refs.option-read" = { home = "F-use-site-models-for-constrained-refs", count = 1, audit = "D-L1-14" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._parse_inherited_schema_fields"]
++"F-dedupe-request-response-variants.option-read" = { home = "F-dedupe-request-response-variants", count = 1, audit = "D-PP-06" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._parse_multiple_types_with_properties"]
++"F-order-constructor-fields-by.option-read" = { home = "F-order-constructor-fields-by", count = 1, audit = "D-PP-18" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._parse_object_map"]
++"H06.type-has-null" = { home = "H06", count = 1, audit = "D-L1-08" }
++"H10.union-construction" = { home = "H10", count = 1, audit = "D-L1-32" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._parse_root_type_with_context"]
++"F-order-constructor-fields-by.option-read" = { home = "F-order-constructor-fields-by", count = 1, audit = "D-PP-18" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._reads_enum_as_const"]
++"F-read-const-beside-enum.option-read" = { home = "F-read-const-beside-enum", count = 1, audit = "D-L1-10" }
++"H06.schema-nullable-read" = { home = "H06", count = 1, audit = "D-L1-10" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._ref_member_narrows_literals"]
++"F-intersect-allof-keywords.option-read" = { home = "F-intersect-allof-keywords", count = 1, audit = "D-L1-14" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._reference_site_value"]
++"F-use-site-models-for-constrained-refs.option-read" = { home = "F-use-site-models-for-constrained-refs", count = 1, audit = "D-L1-14" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._register_root_model_as"]
++"F-dedupe-request-response-variants.option-read" = { home = "F-dedupe-request-response-variants", count = 2, audit = "D-PP-06" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._satisfiable_all_of_value_parts"]
++"F-intersect-allof-keywords.option-read" = { home = "F-intersect-allof-keywords", count = 1, audit = "D-L1-14" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._type_enforced_keywords"]
++"F-omit-redundant-constraints.option-read" = { home = "F-omit-redundant-constraints", count = 1, audit = "D-L1-23" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser._type_has_null"]
++"F-intersect-allof-keywords.option-read" = { home = "F-intersect-allof-keywords", count = 1, audit = "D-L1-14" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser.get_object_field"]
++"F-order-constructor-fields-by.option-read" = { home = "F-order-constructor-fields-by", count = 1, audit = "D-PP-18" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser.parse_all_of"]
++"F-intersect-allof-keywords.option-read" = { home = "F-intersect-allof-keywords", count = 1, audit = "D-L1-14" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser.parse_array"]
++"F-order-constructor-fields-by.option-read" = { home = "F-order-constructor-fields-by", count = 1, audit = "D-PP-18" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser.parse_array_fields"]
++"F-order-constructor-fields-by.option-read" = { home = "F-order-constructor-fields-by", count = 1, audit = "D-PP-18" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser.parse_combined_schema"]
++"F-keep-field-defaults-off-branch-roots.option-read" = { home = "F-keep-field-defaults-off-branch-roots", count = 2, audit = "D-L1-30" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser.parse_enum"]
++"F-order-constructor-fields-by.option-read" = { home = "F-order-constructor-fields-by", count = 3, audit = "D-PP-18" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser.parse_object_fields"]
++"F-order-constructor-fields-by.option-read" = { home = "F-order-constructor-fields-by", count = 1, audit = "D-PP-18" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."JsonSchemaParser.parse_pattern_properties"]
++"F-use-single-dict-for-object-maps.option-read" = { home = "F-use-single-dict-for-object-maps", count = 1, audit = "D-L1-32" }
++"H10.union-construction" = { home = "H10", count = 1, audit = "D-L1-32" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."_lists_null"]
++"H06.null-membership" = { home = "H06", count = 1, audit = "D-L1-04" }
++
++[allow."src/datamodel_code_generator/parser/jsonschema.py"."_merges_ref_siblings"]
++"H03.merge-function" = { home = "H03", count = 1, audit = "D-L1-19" }
++
++[allow."src/datamodel_code_generator/parser/openapi.py"."OpenAPIParser._get_data_type"]
++"H06.schema-nullable-read" = { home = "H06", count = 1, audit = "D-L1-08" }
++
++[allow."src/datamodel_code_generator/reference.py"."ModelResolver._evict_yielding_reference"]
++"H16.class-name-write" = { home = "H16", count = 1, audit = "D-PP-01" }
++
++[allow."src/datamodel_code_generator/reference.py"."ModelResolver._rename_external_ref_with_same_name"]
++"H16.class-name-write" = { home = "H16", count = 1, audit = "D-PP-01" }
++
++[allow."src/datamodel_code_generator/reference.py"."ModelResolver.add"]
++"H16.class-name-write" = { home = "H16", count = 1, audit = "D-PP-01" }
++
++[allow."src/datamodel_code_generator/reference.py"."ModelResolver.settle_yielding_names"]
++"H16.class-name-write" = { home = "H16", count = 1, audit = "D-PP-01" }
+diff --git a/tests/data/decision_homes/architecture.md b/tests/data/decision_homes/architecture.md
+new file mode 100644
+index 0000000000..e7a7631537
+--- /dev/null
++++ b/tests/data/decision_homes/architecture.md
+@@ -0,0 +1,9 @@
++# Fixture page
++
++| Row | Home | Keeps | Fix |
++| --- | --- | --- | --- |
++| `legacy-fixture-row` | sample | a thing | #12 |
++| `legacy.fixture-dotted` | other | another thing | G12b |
++| `legacy-unplanned-row` | elsewhere | a third thing | soon |
++
++The page still names `legacy-removed-row`, which the code no longer has.
+diff --git a/tests/data/decision_homes/homes.toml b/tests/data/decision_homes/homes.toml
+new file mode 100644
+index 0000000000..3de03750ce
+--- /dev/null
++++ b/tests/data/decision_homes/homes.toml
+@@ -0,0 +1,73 @@
++[homes.sample]
++decision = "the sample decision"
++core = ["core.py"]
++adapters = ["adapter.py:Adapter.read", "pkg/"]
++
++[homes.sample.signatures.read-flag]
++kind = "name"
++names = ["flag"]
++receivers = ["cfg"]
++what = "reads the flag of a configuration"
++audit = { default = "X-1", "other.py:Other.method" = "X-2" }
++
++[homes.sample.signatures.write-size]
++kind = "name"
++names = ["size"]
++ctx = "store"
++what = "writes the size"
++audit = "X-3"
++
++[homes.sample.signatures.compute-call]
++kind = "call"
++names = ["compute"]
++keywords = ["mode"]
++without = ["fast"]
++mentions = ["x"]
++what = "computes the value itself"
++audit = "X-4"
++
++[homes.sample.signatures.merge-function]
++kind = "function"
++pattern = "^_merge"
++paths = ["other.py", "core.py"]
++what = "defines a merge function"
++audit = "X-5"
++
++[homes.sample.signatures.null-test]
++kind = "compare-in"
++values = ["null"]
++what = "tests a type list for null"
++audit = "X-6"
++
++[homes.sample.signatures.limit]
++kind = "number"
++powers = [63]
++literals = [255]
++what = "writes the limit itself"
++audit = "X-7"
++
++[homes.sample.signatures.keyword-table]
++kind = "keyword-set"
++keywords = ["a", "b", "c", "d"]
++what = "lists the keywords itself"
++audit = "X-8"
++
++[legacy_rows."legacy-fixture-row"]
++home = "sample"
++fix = "#12"
++
++[legacy_rows."legacy.fixture-dotted"]
++home = "sample"
++fix = "G12b"
++
++[legacy_rows."legacy-unplanned-row"]
++home = "elsewhere"
++fix = "soon"
++
++[legacy_rows."legacy-undocumented-row"]
++home = "sample"
++fix = "keep"
++
++[legacy_rows."legacy-stale-row"]
++home = "sample"
++fix = "keep"
+diff --git a/tests/data/decision_homes/src/adapter.py b/tests/data/decision_homes/src/adapter.py
+new file mode 100644
+index 0000000000..1f8cec903e
+--- /dev/null
++++ b/tests/data/decision_homes/src/adapter.py
+@@ -0,0 +1,20 @@
++"""Fixture: one adapter method of the sample home and a function that is not one."""
++
++from __future__ import annotations
++
++
++class Adapter:
++    """Holds the adapter."""
++
++    def read(self, cfg, types):
++        """Adapters may use the shapes."""
++        flag = cfg.flag
++        return compute(cfg.x, mode=flag) if "null" in types else None
++
++    def read_again(self, cfg):
++        """A method beside the adapter is not covered."""
++        return cfg.flag
++
++
++def _merge_adapter_helper(value):
++    return value
+diff --git a/tests/data/decision_homes/src/core.py b/tests/data/decision_homes/src/core.py
+new file mode 100644
+index 0000000000..26100e83cb
+--- /dev/null
++++ b/tests/data/decision_homes/src/core.py
+@@ -0,0 +1,16 @@
++"""Fixture: the core of the sample home may contain every shape."""
++
++from __future__ import annotations
++
++MAX_BITS = 2**63
++LETTERS = ("a", "b", "c")
++
++
++def decide(cfg, types):
++    """Read the flag and test the type list."""
++    cfg.flag = cfg.flag + 1
++    return compute(cfg.x, mode=1) if "null" in types else None
++
++
++def _merge_in_core(value):
++    return value
+diff --git a/tests/data/decision_homes/src/legacy.py b/tests/data/decision_homes/src/legacy.py
+new file mode 100644
+index 0000000000..c179a6987e
+--- /dev/null
++++ b/tests/data/decision_homes/src/legacy.py
+@@ -0,0 +1,9 @@
++"""Fixture: rows of the sample home. See legacy-fixture-row and legacy.fixture-dotted, but not legacy-prefix-..."""
++
++from __future__ import annotations
++
++ROW = "legacy-fixture-row"
++DOTTED = "legacy.fixture-dotted"
++UNPLANNED = "legacy-unplanned-row"
++NEW = "legacy-new-row"
++UNDOCUMENTED = "legacy-undocumented-row"
+diff --git a/tests/data/decision_homes/src/other.py b/tests/data/decision_homes/src/other.py
+new file mode 100644
+index 0000000000..8e8ba86910
+--- /dev/null
++++ b/tests/data/decision_homes/src/other.py
+@@ -0,0 +1,41 @@
++"""Fixture: every signature kind outside the home."""
++
++from __future__ import annotations
++
++LIMIT = 2**63
++SHIFTED = 1 << 63
++BYTE = 255
++SMALL_SHIFT = 1 << 62
++KEYWORDS = {"a", "b", "c", "d", "e"}
++TWO = ("a", "b")
++TABLE = {"a": 1, "b": 2, "c": 3}
++
++
++class Other:
++    """Reads and writes the decision itself."""
++
++    def method(self, cfg, other, types):
++        """Read twice, write, call, test a type list."""
++        first = cfg.flag
++        second = cfg.flag
++        other.flag = first + second
++        size = 3
++        self.size = size
++        compute(cfg.x, mode=1)
++        compute(cfg.y, mode=1)
++        compute(cfg.x, mode=1, fast=True)
++        compute(cfg.x, mode=1, **types)
++        compute(cfg.x)
++        return "null" in types, "x" in types, "null" not in types
++
++
++def _merge_values(value):
++    async def _merge_inner():
++        return value
++
++    return _merge_inner
++
++
++def other_helper(types):
++    """Is not a merge function."""
++    return {"a", "b", "c"} & set(types)
+diff --git a/tests/data/decision_homes/src/pkg/__init__.py b/tests/data/decision_homes/src/pkg/__init__.py
+new file mode 100644
+index 0000000000..e69de29bb2
+diff --git a/tests/data/decision_homes/src/pkg/inside.py b/tests/data/decision_homes/src/pkg/inside.py
+new file mode 100644
+index 0000000000..a91b7018b2
+--- /dev/null
++++ b/tests/data/decision_homes/src/pkg/inside.py
+@@ -0,0 +1,8 @@
++"""Fixture: a directory listed as an adapter covers its files."""
++
++from __future__ import annotations
++
++
++def inside(cfg):
++    """Read the flag at home."""
++    return cfg.flag
+diff --git a/tests/data/expected/decision_homes/decision_home_allowlist_accepts_known_sites_only.beyond.txt b/tests/data/expected/decision_homes/decision_home_allowlist_accepts_known_sites_only.beyond.txt
+new file mode 100644
+index 0000000000..21a7847184
+--- /dev/null
++++ b/tests/data/expected/decision_homes/decision_home_allowlist_accepts_known_sites_only.beyond.txt
+@@ -0,0 +1,2 @@
++other.py:7:7: decision sample (the sample decision) has its home in core.py; writes the limit itself. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in <module>)
++other.py:29:46: decision sample (the sample decision) has its home in core.py; tests a type list for null. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in Other.method)
+diff --git a/tests/data/expected/decision_homes/decision_home_allowlist_is_written_from_the_scan_and_only_lowered.lowered.txt b/tests/data/expected/decision_homes/decision_home_allowlist_is_written_from_the_scan_and_only_lowered.lowered.txt
+new file mode 100644
+index 0000000000..73fc03217e
+--- /dev/null
++++ b/tests/data/expected/decision_homes/decision_home_allowlist_is_written_from_the_scan_and_only_lowered.lowered.txt
+@@ -0,0 +1,19 @@
++
++
++[allow."adapter.py"."Adapter.read_again"]
++"sample.read-flag" = { home = "sample", count = 1, audit = "X-1" }
++
++[allow."other.py"."<module>"]
++"sample.keyword-table" = { home = "sample", count = 2, audit = "X-8" }
++"sample.limit" = { home = "sample", count = 3, audit = "X-7" }
++
++[allow."other.py"."Other.method"]
++"sample.compute-call" = { home = "sample", count = 1, audit = "X-4" }
++"sample.read-flag" = { home = "sample", count = 2, audit = "X-2" }
++"sample.write-size" = { home = "sample", count = 2, audit = "X-3" }
++
++[allow."other.py"."_merge_values"]
++"sample.merge-function" = { home = "sample", count = 1, audit = "X-5" }
++
++[allow."other.py"."_merge_values._merge_inner"]
++"sample.merge-function" = { home = "sample", count = 1, audit = "X-5" }
+diff --git a/tests/data/expected/decision_homes/decision_home_allowlist_is_written_from_the_scan_and_only_lowered.refused.txt b/tests/data/expected/decision_homes/decision_home_allowlist_is_written_from_the_scan_and_only_lowered.refused.txt
+new file mode 100644
+index 0000000000..49b3d6e22c
+--- /dev/null
++++ b/tests/data/expected/decision_homes/decision_home_allowlist_is_written_from_the_scan_and_only_lowered.refused.txt
+@@ -0,0 +1,3 @@
++('other.py', 'Other.method', 'sample.null-test')
++('other.py', 'other_helper', 'sample.keyword-table')
++unchanged: True
+diff --git a/tests/data/expected/decision_homes/decision_home_allowlist_is_written_from_the_scan_and_only_lowered.seeded.txt b/tests/data/expected/decision_homes/decision_home_allowlist_is_written_from_the_scan_and_only_lowered.seeded.txt
+new file mode 100644
+index 0000000000..3cc445f23c
+--- /dev/null
++++ b/tests/data/expected/decision_homes/decision_home_allowlist_is_written_from_the_scan_and_only_lowered.seeded.txt
+@@ -0,0 +1,23 @@
++
++
++[allow."adapter.py"."Adapter.read_again"]
++"sample.read-flag" = { home = "sample", count = 1, audit = "X-1" }
++
++[allow."other.py"."<module>"]
++"sample.keyword-table" = { home = "sample", count = 2, audit = "X-8" }
++"sample.limit" = { home = "sample", count = 3, audit = "X-7" }
++
++[allow."other.py"."Other.method"]
++"sample.compute-call" = { home = "sample", count = 1, audit = "X-4" }
++"sample.null-test" = { home = "sample", count = 2, audit = "X-6" }
++"sample.read-flag" = { home = "sample", count = 2, audit = "X-2" }
++"sample.write-size" = { home = "sample", count = 2, audit = "X-3" }
++
++[allow."other.py"."_merge_values"]
++"sample.merge-function" = { home = "sample", count = 1, audit = "X-5" }
++
++[allow."other.py"."_merge_values._merge_inner"]
++"sample.merge-function" = { home = "sample", count = 1, audit = "X-5" }
++
++[allow."other.py"."other_helper"]
++"sample.keyword-table" = { home = "sample", count = 1, audit = "X-8" }
+diff --git a/tests/data/expected/decision_homes/decision_home_allowlist_is_written_from_the_scan_and_only_lowered.sizes.txt b/tests/data/expected/decision_homes/decision_home_allowlist_is_written_from_the_scan_and_only_lowered.sizes.txt
+new file mode 100644
+index 0000000000..21a6d36d0f
+--- /dev/null
++++ b/tests/data/expected/decision_homes/decision_home_allowlist_is_written_from_the_scan_and_only_lowered.sizes.txt
+@@ -0,0 +1 @@
++sample: 10 entries, 16 hits
+diff --git a/tests/data/expected/decision_homes/decision_home_allowlist_reports_stale_entries.txt b/tests/data/expected/decision_homes/decision_home_allowlist_reports_stale_entries.txt
+new file mode 100644
+index 0000000000..7b7fdf977b
+--- /dev/null
++++ b/tests/data/expected/decision_homes/decision_home_allowlist_reports_stale_entries.txt
+@@ -0,0 +1,5 @@
++allowlist entry other.py Other.method_renamed sample.write-size: the signature is unknown, belongs to another home than other, or the count is below 1
++allowlist entry other.py Other.zero missing.signature: the signature is unknown, belongs to another home than sample, or the count is below 1
++gone.py:0:0: stale allowlist entry sample.read-flag: expected 1, found 0; remove or lower it in scripts/decision_homes.toml (in Gone.method)
++other.py:0:0: stale allowlist entry sample.read-flag: expected 3, found 2; remove or lower it in scripts/decision_homes.toml (in Other.method)
++other.py:0:0: stale allowlist entry sample.write-size: expected 1, found 0; remove or lower it in scripts/decision_homes.toml (in Other.method_renamed)
+diff --git a/tests/data/expected/decision_homes/decision_home_cli_passes_on_the_source_tree.txt b/tests/data/expected/decision_homes/decision_home_cli_passes_on_the_source_tree.txt
+new file mode 100644
+index 0000000000..b7b1ce10e4
+--- /dev/null
++++ b/tests/data/expected/decision_homes/decision_home_cli_passes_on_the_source_tree.txt
+@@ -0,0 +1,4 @@
++clean exit: 0
++clean stdout: ''
++clean stderr: ''
++sizes exit: 0, printed: True
+diff --git a/tests/data/expected/decision_homes/decision_home_cli_reports_and_writes_the_allowlist.txt b/tests/data/expected/decision_homes/decision_home_cli_reports_and_writes_the_allowlist.txt
+new file mode 100644
+index 0000000000..7561f4b3b4
+--- /dev/null
++++ b/tests/data/expected/decision_homes/decision_home_cli_reports_and_writes_the_allowlist.txt
+@@ -0,0 +1,57 @@
++ exit: 1
++Decision home violations found:
++adapter.py:16:15: decision sample (the sample decision) has its home in core.py; reads the flag of a configuration. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in Adapter.read_again)
++other.py:5:8: decision sample (the sample decision) has its home in core.py; writes the limit itself. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in <module>)
++other.py:6:10: decision sample (the sample decision) has its home in core.py; writes the limit itself. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in <module>)
++other.py:7:7: decision sample (the sample decision) has its home in core.py; writes the limit itself. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in <module>)
++other.py:9:11: decision sample (the sample decision) has its home in core.py; lists the keywords itself. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in <module>)
++other.py:11:8: decision sample (the sample decision) has its home in core.py; lists the keywords itself. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in <module>)
++other.py:19:16: decision sample (the sample decision) has its home in core.py; reads the flag of a configuration. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in Other.method)
++other.py:20:17: decision sample (the sample decision) has its home in core.py; reads the flag of a configuration. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in Other.method)
++other.py:22:8: decision sample (the sample decision) has its home in core.py; writes the size. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in Other.method)
++other.py:23:8: decision sample (the sample decision) has its home in core.py; writes the size. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in Other.method)
++other.py:24:8: decision sample (the sample decision) has its home in core.py; computes the value itself. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in Other.method)
++other.py:29:15: decision sample (the sample decision) has its home in core.py; tests a type list for null. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in Other.method)
++other.py:29:46: decision sample (the sample decision) has its home in core.py; tests a type list for null. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in Other.method)
++other.py:32:0: decision sample (the sample decision) has its home in core.py; defines a merge function. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in _merge_values)
++other.py:33:4: decision sample (the sample decision) has its home in core.py; defines a merge function. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in _merge_values._merge_inner)
++other.py:41:11: decision sample (the sample decision) has its home in core.py; lists the keywords itself. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in other_helper)
++row legacy-new-row is in src/ but not in scripts/decision_homes.toml: add it as a legacy_rows table with its home and fix
++stale legacy row legacy-stale-row: src/ no longer names it; remove it from scripts/decision_homes.toml
++row legacy-undocumented-row: the Legacy rows table of docs/architecture.md must list it with home sample and fix keep, found None
++row legacy-unplanned-row: home 'elsewhere' is not in homes
++row legacy-unplanned-row: fix must be "#nnnn", a plan group such as "G12", or "keep"
++row legacy.fixture-dotted: the Legacy rows table of docs/architecture.md must list it with home sample and fix G12b, found ('other', 'G12b')
++docs/architecture.md names row legacy-removed-row, which src/ does not define
++--write-allowlist exit: 1
++Refusing to add allowlist entries; route these sites through their home:
++adapter.py: Adapter.read_again: sample.read-flag
++other.py: <module>: sample.keyword-table
++other.py: <module>: sample.limit
++other.py: Other.method: sample.compute-call
++other.py: Other.method: sample.null-test
++other.py: Other.method: sample.read-flag
++other.py: Other.method: sample.write-size
++other.py: _merge_values: sample.merge-function
++other.py: _merge_values._merge_inner: sample.merge-function
++other.py: other_helper: sample.keyword-table
++--seed exit: 1
++Decision home violations found:
++row legacy-new-row is in src/ but not in scripts/decision_homes.toml: add it as a legacy_rows table with its home and fix
++stale legacy row legacy-stale-row: src/ no longer names it; remove it from scripts/decision_homes.toml
++row legacy-undocumented-row: the Legacy rows table of docs/architecture.md must list it with home sample and fix keep, found None
++row legacy-unplanned-row: home 'elsewhere' is not in homes
++row legacy-unplanned-row: fix must be "#nnnn", a plan group such as "G12", or "keep"
++row legacy.fixture-dotted: the Legacy rows table of docs/architecture.md must list it with home sample and fix G12b, found ('other', 'G12b')
++docs/architecture.md names row legacy-removed-row, which src/ does not define
++--seed exit: 1
++--seed needs an empty allowlist
++--write-allowlist exit: 1
++Decision home violations found:
++row legacy-new-row is in src/ but not in scripts/decision_homes.toml: add it as a legacy_rows table with its home and fix
++stale legacy row legacy-stale-row: src/ no longer names it; remove it from scripts/decision_homes.toml
++row legacy-undocumented-row: the Legacy rows table of docs/architecture.md must list it with home sample and fix keep, found None
++row legacy-unplanned-row: home 'elsewhere' is not in homes
++row legacy-unplanned-row: fix must be "#nnnn", a plan group such as "G12", or "keep"
++row legacy.fixture-dotted: the Legacy rows table of docs/architecture.md must list it with home sample and fix G12b, found ('other', 'G12b')
++docs/architecture.md names row legacy-removed-row, which src/ does not define
+diff --git a/tests/data/expected/decision_homes/decision_home_detector_reports_every_signature_kind.txt b/tests/data/expected/decision_homes/decision_home_detector_reports_every_signature_kind.txt
+new file mode 100644
+index 0000000000..9cfcdf8ca5
+--- /dev/null
++++ b/tests/data/expected/decision_homes/decision_home_detector_reports_every_signature_kind.txt
+@@ -0,0 +1,16 @@
++adapter.py:16:15: decision sample (the sample decision) has its home in core.py; reads the flag of a configuration. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in Adapter.read_again)
++other.py:5:8: decision sample (the sample decision) has its home in core.py; writes the limit itself. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in <module>)
++other.py:6:10: decision sample (the sample decision) has its home in core.py; writes the limit itself. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in <module>)
++other.py:7:7: decision sample (the sample decision) has its home in core.py; writes the limit itself. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in <module>)
++other.py:9:11: decision sample (the sample decision) has its home in core.py; lists the keywords itself. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in <module>)
++other.py:11:8: decision sample (the sample decision) has its home in core.py; lists the keywords itself. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in <module>)
++other.py:19:16: decision sample (the sample decision) has its home in core.py; reads the flag of a configuration. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in Other.method)
++other.py:20:17: decision sample (the sample decision) has its home in core.py; reads the flag of a configuration. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in Other.method)
++other.py:22:8: decision sample (the sample decision) has its home in core.py; writes the size. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in Other.method)
++other.py:23:8: decision sample (the sample decision) has its home in core.py; writes the size. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in Other.method)
++other.py:24:8: decision sample (the sample decision) has its home in core.py; computes the value itself. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in Other.method)
++other.py:29:15: decision sample (the sample decision) has its home in core.py; tests a type list for null. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in Other.method)
++other.py:29:46: decision sample (the sample decision) has its home in core.py; tests a type list for null. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in Other.method)
++other.py:32:0: decision sample (the sample decision) has its home in core.py; defines a merge function. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in _merge_values)
++other.py:33:4: decision sample (the sample decision) has its home in core.py; defines a merge function. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in _merge_values._merge_inner)
++other.py:41:11: decision sample (the sample decision) has its home in core.py; lists the keywords itself. Route this site through the home, or add it to scripts/decision_homes.toml with the owner's OK (in other_helper)
+diff --git a/tests/data/expected/decision_homes/decision_home_legacy_rows_are_named_planned_and_documented.txt b/tests/data/expected/decision_homes/decision_home_legacy_rows_are_named_planned_and_documented.txt
+new file mode 100644
+index 0000000000..5a4b6703e0
+--- /dev/null
++++ b/tests/data/expected/decision_homes/decision_home_legacy_rows_are_named_planned_and_documented.txt
+@@ -0,0 +1,7 @@
++row legacy-new-row is in src/ but not in scripts/decision_homes.toml: add it as a legacy_rows table with its home and fix
++stale legacy row legacy-stale-row: src/ no longer names it; remove it from scripts/decision_homes.toml
++row legacy-undocumented-row: the Legacy rows table of docs/architecture.md must list it with home sample and fix keep, found None
++row legacy-unplanned-row: home 'elsewhere' is not in homes
++row legacy-unplanned-row: fix must be "#nnnn", a plan group such as "G12", or "keep"
++row legacy.fixture-dotted: the Legacy rows table of docs/architecture.md must list it with home sample and fix G12b, found ('other', 'G12b')
++docs/architecture.md names row legacy-removed-row, which src/ does not define
+diff --git a/tests/data/expected/decision_homes/decision_home_table_rejects_malformed_entries[entry-not-a-table].txt b/tests/data/expected/decision_homes/decision_home_table_rejects_malformed_entries[entry-not-a-table].txt
+new file mode 100644
+index 0000000000..5266a9606f
+--- /dev/null
++++ b/tests/data/expected/decision_homes/decision_home_table_rejects_malformed_entries[entry-not-a-table].txt
+@@ -0,0 +1 @@
++allowlist entry a.py f a.s: write { home, count, audit }
+diff --git a/tests/data/expected/decision_homes/decision_home_table_rejects_malformed_entries[no-audit].txt b/tests/data/expected/decision_homes/decision_home_table_rejects_malformed_entries[no-audit].txt
+new file mode 100644
+index 0000000000..44cd4ab6be
+--- /dev/null
++++ b/tests/data/expected/decision_homes/decision_home_table_rejects_malformed_entries[no-audit].txt
+@@ -0,0 +1 @@
++signature a.s: audit must be an entry id or a table with a "default" id
+diff --git a/tests/data/expected/decision_homes/decision_home_table_rejects_malformed_entries[no-core].txt b/tests/data/expected/decision_homes/decision_home_table_rejects_malformed_entries[no-core].txt
+new file mode 100644
+index 0000000000..2fb2202279
+--- /dev/null
++++ b/tests/data/expected/decision_homes/decision_home_table_rejects_malformed_entries[no-core].txt
+@@ -0,0 +1 @@
++home a: core must be a non-empty list of strings
+diff --git a/tests/data/expected/decision_homes/decision_home_table_rejects_malformed_entries[paths-not-a-list].txt b/tests/data/expected/decision_homes/decision_home_table_rejects_malformed_entries[paths-not-a-list].txt
+new file mode 100644
+index 0000000000..d506378171
+--- /dev/null
++++ b/tests/data/expected/decision_homes/decision_home_table_rejects_malformed_entries[paths-not-a-list].txt
+@@ -0,0 +1 @@
++signature a.s: paths must be a list of strings
+diff --git a/tests/data/expected/decision_homes/decision_home_table_rejects_malformed_entries[powers-not-integers].txt b/tests/data/expected/decision_homes/decision_home_table_rejects_malformed_entries[powers-not-integers].txt
+new file mode 100644
+index 0000000000..b560f0c121
+--- /dev/null
++++ b/tests/data/expected/decision_homes/decision_home_table_rejects_malformed_entries[powers-not-integers].txt
+@@ -0,0 +1 @@
++signature a.s: powers must be a list of integers
+diff --git a/tests/data/expected/decision_homes/decision_home_table_rejects_malformed_entries[unknown-context].txt b/tests/data/expected/decision_homes/decision_home_table_rejects_malformed_entries[unknown-context].txt
+new file mode 100644
+index 0000000000..c9e3fa052d
+--- /dev/null
++++ b/tests/data/expected/decision_homes/decision_home_table_rejects_malformed_entries[unknown-context].txt
+@@ -0,0 +1 @@
++signature a.s: ctx must be load, store or any
+diff --git a/tests/data/expected/decision_homes/decision_home_table_rejects_malformed_entries[unknown-kind].txt b/tests/data/expected/decision_homes/decision_home_table_rejects_malformed_entries[unknown-kind].txt
+new file mode 100644
+index 0000000000..64cfa7d560
+--- /dev/null
++++ b/tests/data/expected/decision_homes/decision_home_table_rejects_malformed_entries[unknown-kind].txt
+@@ -0,0 +1 @@
++signature a.s: kind must be one of call, compare-in, function, keyword-set, name, number
+diff --git a/tests/main/openapi/test_main_openapi.py b/tests/main/openapi/test_main_openapi.py
+index 9944523123..acf6825ec8 100644
+--- a/tests/main/openapi/test_main_openapi.py
++++ b/tests/main/openapi/test_main_openapi.py
+@@ -3698,8 +3698,7 @@ def test_main_openapi_strip_default_none_nullable_reference(output_model_type: s
+     """Keep the None default of a field naming a nullable model only where the field writes no ``Field()``.
+ 
+     ``Field()`` decides from the type's None as written before render preparation, which leaves out the None the
+-    nullable model gives (row ``legacy-strip-keeps-written-null-only``): ``n_1`` and ``n2`` write ``Field()`` without
+-    it, while ``n`` keeps ``= None``.
++    nullable model gives: ``n_1`` and ``n2`` write ``Field()`` without it, while ``n`` keeps ``= None``.
+     """
+     run_main_and_assert(
+         input_path=OPEN_API_DATA_PATH / "strip_default_none_nullable_reference.yaml",
+diff --git a/tests/test_decision_homes.py b/tests/test_decision_homes.py
+new file mode 100644
+index 0000000000..d93acf1f8a
+--- /dev/null
++++ b/tests/test_decision_homes.py
+@@ -0,0 +1,217 @@
++"""Tests for the decision-home checker."""
++
++from __future__ import annotations
++
++import subprocess
++import sys
++from pathlib import Path
++
++import pytest
++
++from scripts import check_decision_homes
++from tests.conftest import assert_output
++
++ROOT = Path(__file__).parents[1]
++FIXTURE_ROOT = Path(__file__).parent / "data" / "decision_homes"
++FIXTURE_SOURCE = FIXTURE_ROOT / "src"
++FIXTURE_CONFIG = (FIXTURE_ROOT / "homes.toml").read_text(encoding="utf-8")
++FIXTURE_DOCS = FIXTURE_ROOT / "architecture.md"
++ALLOWED = """
++[allow."other.py"."Other.method"]
++"sample.read-flag" = { home = "sample", count = 2, audit = "X-2" }
++"sample.write-size" = { home = "sample", count = 2, audit = "X-3" }
++"sample.compute-call" = { home = "sample", count = 1, audit = "X-4" }
++"sample.null-test" = { home = "sample", count = 2, audit = "X-6" }
++
++[allow."other.py"."_merge_values"]
++"sample.merge-function" = { home = "sample", count = 1, audit = "X-5" }
++
++[allow."other.py"."_merge_values._merge_inner"]
++"sample.merge-function" = { home = "sample", count = 1, audit = "X-5" }
++
++[allow."other.py"."<module>"]
++"sample.limit" = { home = "sample", count = 3, audit = "X-7" }
++"sample.keyword-table" = { home = "sample", count = 2, audit = "X-8" }
++
++[allow."other.py"."other_helper"]
++"sample.keyword-table" = { home = "sample", count = 1, audit = "X-8" }
++
++[allow."adapter.py"."Adapter.read_again"]
++"sample.read-flag" = { home = "sample", count = 1, audit = "X-1" }
++"""
++FIXTURE_ARGS = ["--source-root", str(FIXTURE_SOURCE), "--docs", str(FIXTURE_DOCS)]
++
++
++def _scan_report(config_text: str) -> str:
++    config = check_decision_homes.parse_config(config_text)
++    scan = check_decision_homes.scan_tree(config, FIXTURE_SOURCE)
++    problems = [
++        *check_decision_homes.table_problems(config, FIXTURE_SOURCE),
++        *check_decision_homes.apply_allowlist(config, scan, FIXTURE_SOURCE),
++    ]
++    return check_decision_homes.format_report(problems)
++
++
++def test_source_tree_keeps_decisions_in_their_homes() -> None:
++    """Every decision is decided in its home, or at a site the allowlist names, and every legacy row is planned."""
++    problems, _ = check_decision_homes.check_all()
++
++    assert_output(check_decision_homes.format_report(problems))
++
++
++def test_decision_home_detector_reports_every_signature_kind() -> None:
++    """Report each kind of signature outside the core and the adapters, and none inside them."""
++    assert_output(_scan_report(FIXTURE_CONFIG))
++
++
++def test_decision_home_allowlist_accepts_known_sites_only() -> None:
++    """Accept the sites an allowlist counts and report the ones beyond it."""
++    lowered = ALLOWED.replace("count = 3", "count = 2").replace(
++        '"sample.null-test" = { home = "sample", count = 2', '"sample.null-test" = { home = "sample", count = 1'
++    )
++
++    assert_output(_scan_report(FIXTURE_CONFIG + ALLOWED), name="complete")
++    assert_output(_scan_report(FIXTURE_CONFIG + lowered), name="beyond")
++
++
++def test_decision_home_function_scoped_paths_check_that_function() -> None:
++    """A signature whose `paths` names a function reports the hits in that function and its nested functions."""
++    scoped = FIXTURE_CONFIG.replace('paths = ["other.py", "core.py"]', 'paths = ["other.py:_merge_values"]')
++    assert_output(_scan_report(scoped))
++
++
++def test_decision_home_allowlist_reports_stale_entries() -> None:
++    """Require an entry to go when its site was routed to the home, lowered or renamed."""
++    stale = (
++        ALLOWED.replace('count = 2, audit = "X-2"', 'count = 3, audit = "X-2"')
++        + """
++[allow."gone.py"."Gone.method"]
++"sample.read-flag" = { home = "sample", count = 1, audit = "X-1" }
++
++[allow."other.py"."Other.method_renamed"]
++"sample.write-size" = { home = "other", count = 1, audit = "X-3" }
++
++[allow."other.py"."Other.zero"]
++"missing.signature" = { home = "sample", count = 0, audit = "X-9" }
++"""
++    )
++
++    assert_output(_scan_report(FIXTURE_CONFIG + stale))
++
++
++def test_decision_home_legacy_rows_are_named_planned_and_documented() -> None:
++    """Fail for a row on one side of src, the toml and the page only, and for an unplanned row."""
++    config = check_decision_homes.parse_config(FIXTURE_CONFIG)
++    problems = check_decision_homes.legacy_row_problems(
++        config, FIXTURE_DOCS.read_text(encoding="utf-8"), FIXTURE_SOURCE
++    )
++
++    assert_output(check_decision_homes.format_report(problems))
++
++
++HOME = '[homes.a]\ndecision = "x"\ncore = ["a.py"]\n[homes.a.signatures.s]\n'
++
++
++@pytest.mark.parametrize(
++    "text",
++    [
++        '[homes.a]\ndecision = "x"\ncore = []\n',
++        HOME + 'kind = "regex"\naudit = "X"\n',
++        HOME + 'kind = "name"\nnames = ["x"]\n',
++        HOME + 'kind = "name"\nnames = ["x"]\naudit = "X"\nctx = "no"\n',
++        HOME + 'kind = "call"\naudit = "X"\npaths = "a"\n',
++        HOME + 'kind = "number"\naudit = "X"\npowers = ["63"]\n',
++        '[allow."a.py"."f"]\n"a.s" = 3\n',
++    ],
++    ids=[
++        "no-core",
++        "unknown-kind",
++        "no-audit",
++        "unknown-context",
++        "paths-not-a-list",
++        "powers-not-integers",
++        "entry-not-a-table",
++    ],
++)
++def test_decision_home_table_rejects_malformed_entries(text: str) -> None:
++    """Name the table and the key that is wrong."""
++    with pytest.raises(check_decision_homes.ConfigError) as error:
++        check_decision_homes.parse_config(text)
++
++    assert_output(f"{error.value}\n")
++
++
++def test_decision_home_allowlist_is_written_from_the_scan_and_only_lowered(tmp_path: Path) -> None:
++    """Seed the allowlist once, lower it after a site was routed, and refuse to add an entry."""
++    config_path = tmp_path / "decision_homes.toml"
++    config_path.write_text(FIXTURE_CONFIG, encoding="utf-8")
++    empty = check_decision_homes.parse_config(FIXTURE_CONFIG)
++    scan = check_decision_homes.scan_tree(empty, FIXTURE_SOURCE)
++    check_decision_homes.write_allowlist(empty, scan, seed=True, path=config_path, source_root=FIXTURE_SOURCE)
++    seeded = config_path.read_text(encoding="utf-8")
++
++    routed = check_decision_homes.Scan(
++        hits=[hit for hit in scan.hits if hit.signature != "sample.null-test"][:-1], scanned=scan.scanned
++    )
++    check_decision_homes.write_allowlist(
++        check_decision_homes.parse_config(seeded), routed, seed=False, path=config_path, source_root=FIXTURE_SOURCE
++    )
++    lowered = config_path.read_text(encoding="utf-8")
++
++    grown = check_decision_homes.write_allowlist(
++        check_decision_homes.parse_config(lowered), scan, seed=False, path=config_path, source_root=FIXTURE_SOURCE
++    )
++    unchanged = config_path.read_text(encoding="utf-8") == lowered
++
++    assert_output(seeded.split(check_decision_homes.ALLOWLIST_MARKER)[1], name="seeded")
++    assert_output(lowered.split(check_decision_homes.ALLOWLIST_MARKER)[1], name="lowered")
++    assert_output("".join(f"{key}\n" for key in grown) + f"unchanged: {unchanged}\n", name="refused")
++    sizes = check_decision_homes.allowlist_sizes(check_decision_homes.parse_config(seeded))
++    assert_output(
++        "".join(f"{home}: {entries} entries, {hits} hits\n" for home, (entries, hits) in sizes.items()), name="sizes"
++    )
++
++
++def test_decision_home_cli_passes_on_the_source_tree(capsys: pytest.CaptureFixture[str]) -> None:
++    """Pass on the source tree and print the allowlist size per home."""
++    clean_code = check_decision_homes.main([])
++    clean_output = capsys.readouterr()
++    sizes_code = check_decision_homes.main(["--sizes"])
++    sizes_output = capsys.readouterr()
++
++    assert_output(
++        f"clean exit: {clean_code}\nclean stdout: {clean_output.out!r}\nclean stderr: {clean_output.err!r}\n"
++        f"sizes exit: {sizes_code}, printed: {bool(sizes_output.out)}\n"
++    )
++
++
++def test_decision_home_cli_reports_and_writes_the_allowlist(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
++    """Report a fixture tree, refuse to grow an allowlist, seed an empty one once and lower it."""
++    config_path = tmp_path / "decision_homes.toml"
++    fixture_args = ["--config", str(config_path), *FIXTURE_ARGS]
++    outputs = []
++    for allowlist, flags in (
++        ("", []),
++        ("", ["--write-allowlist"]),
++        ("", ["--seed"]),
++        (ALLOWED, ["--seed"]),
++        (ALLOWED, ["--write-allowlist"]),
++    ):
++        config_path.write_text(FIXTURE_CONFIG + allowlist, encoding="utf-8")
++        code = check_decision_homes.main([*fixture_args, *flags])
++        outputs.append(f"{' '.join(flags)} exit: {code}\n{capsys.readouterr().err}")
++
++    assert_output("".join(outputs))
++
++
++def test_decision_home_cli_checks_the_full_source_tree() -> None:
++    """Run the checker as a real process, as a pre-commit hook would."""
++    completed = subprocess.run(
++        [sys.executable, str(ROOT / "scripts" / "check_decision_homes.py")],
++        cwd=ROOT,
++        check=False,
++        capture_output=True,
++        text=True,
++    )
++
++    assert_output(f"exit: {completed.returncode}\nstdout: {completed.stdout!r}\nstderr:\n{completed.stderr}")
+diff --git a/tests/test_decision_homes.refs b/tests/test_decision_homes.refs
+new file mode 100644
+index 0000000000..a69de835c0
+--- /dev/null
++++ b/tests/test_decision_homes.refs
+@@ -0,0 +1,34 @@
++# Generated by pytest. Do not edit by hand: run the tests instead (pytest <test>), then git add -A tests.
++# Each line records the expected output a test compares; to accept changed output add --inline-snapshot=fix (see AGENTS.md).
++[test_decision_home_allowlist_accepts_known_sites_only]
++	decision_homes/decision_home_allowlist_accepts_known_sites_only.beyond.txt
++	decision_homes/decision_home_allowlist_accepts_known_sites_only.complete.txt	= main/jsonschema/optional_nested_factory_requirements/no_warnings.txt
++[test_decision_home_allowlist_is_written_from_the_scan_and_only_lowered]
++	decision_homes/decision_home_allowlist_is_written_from_the_scan_and_only_lowered.lowered.txt
++	decision_homes/decision_home_allowlist_is_written_from_the_scan_and_only_lowered.refused.txt
++	decision_homes/decision_home_allowlist_is_written_from_the_scan_and_only_lowered.seeded.txt
++	decision_homes/decision_home_allowlist_is_written_from_the_scan_and_only_lowered.sizes.txt
++[test_decision_home_allowlist_reports_stale_entries]
++	decision_homes/decision_home_allowlist_reports_stale_entries.txt
++[test_decision_home_cli_checks_the_full_source_tree]
++	decision_homes/decision_home_cli_checks_the_full_source_tree.txt	= architecture_boundaries/cli_subprocess.txt
++[test_decision_home_cli_passes_on_the_source_tree]
++	decision_homes/decision_home_cli_passes_on_the_source_tree.txt
++[test_decision_home_cli_reports_and_writes_the_allowlist]
++	decision_homes/decision_home_cli_reports_and_writes_the_allowlist.txt
++[test_decision_home_detector_reports_every_signature_kind]
++	decision_homes/decision_home_detector_reports_every_signature_kind.txt
++[test_decision_home_function_scoped_paths_check_that_function]
++	decision_homes/decision_home_function_scoped_paths_check_that_function.txt	= decision_homes/decision_home_detector_reports_every_signature_kind.txt
++[test_decision_home_legacy_rows_are_named_planned_and_documented]
++	decision_homes/decision_home_legacy_rows_are_named_planned_and_documented.txt
++[test_decision_home_table_rejects_malformed_entries]
++entry-not-a-table	decision_homes/decision_home_table_rejects_malformed_entries[entry-not-a-table].txt
++no-audit	decision_homes/decision_home_table_rejects_malformed_entries[no-audit].txt
++no-core	decision_homes/decision_home_table_rejects_malformed_entries[no-core].txt
++paths-not-a-list	decision_homes/decision_home_table_rejects_malformed_entries[paths-not-a-list].txt
++powers-not-integers	decision_homes/decision_home_table_rejects_malformed_entries[powers-not-integers].txt
++unknown-context	decision_homes/decision_home_table_rejects_malformed_entries[unknown-context].txt
++unknown-kind	decision_homes/decision_home_table_rejects_malformed_entries[unknown-kind].txt
++[test_source_tree_keeps_decisions_in_their_homes]
++	decision_homes/source_tree_keeps_decisions_in_their_homes.txt	= main/jsonschema/optional_nested_factory_requirements/no_warnings.txt

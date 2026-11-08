@@ -1,0 +1,7 @@
+{
+ "number": 1032,
+ "title": "Automatic search return incorrect result",
+ "body": "The following code:\r\n```\r\ndateparser.search.search_dates(\"in the sample papers. The year of mention refers \")\r\n```\r\n\r\nreturns:\r\n```\r\n[('The year of', datetime.datetime(2021, 12, 23, 0, 0))]\r\n```\r\n\r\nwhile clearly there is no date there",
+ "html_url": "https://github.com/scrapinghub/dateparser/issues/1032",
+ "labels": []
+}

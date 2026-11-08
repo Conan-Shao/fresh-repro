@@ -1,0 +1,41 @@
+{
+ "number": 5268,
+ "title": "Mounted server middleware seam creates duplicate `SpanKind.SERVER` spans",
+ "body": "### What happened?\n \nMounting a FastMCP subserver on a parent produces two `SpanKind.SERVER` spans with `mcp.method.name = \"tools/call\"` for a single tool call: one on the parent (prefixed tool name) and one on the mounted subserver (unprefixed tool name). Downstream trace consumers that treat `SpanKind.SERVER` as a request boundary (Azure Monitor / App Insights, etc.) count each call twice.\n \nExpected: one SERVER-kind span per tool call regardless of mount depth.\n \n### Example Code\n \n```python\nimport asyncio\nfrom opentelemetry import trace\nfrom opentelemetry.sdk.trace import TracerProvider\nfrom opentelemetry.sdk.trace.export import SimpleSpanProcessor\nfrom opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter\nfrom opentelemetry.trace import SpanKind\nfrom fastmcp import FastMCP, Client\n \nasync def demo():\n    exporter = InMemorySpanExporter()\n    provider = TracerProvider()\n    provider.add_span_processor(SimpleSpanProcessor(exporter))\n    trace.set_tracer_provider(provider)\n \n    sub = FastMCP(\"sub\")\n    @sub.tool\n    def hello() -> str:\n        return \"world\"\n \n    parent = FastMCP(\"parent\")\n    parent.mount(server=sub, namespace=\"sub\")\n \n    async with Client(parent) as c:\n        await c.call_tool(\"sub_hello\", {})\n \n    for s in exporter.get_finished_spans():\n        if s.kind == SpanKind.SERVER and s.attributes.get(\"mcp.method.name\") == \"tools/call\":\n            print(s.name, s.attributes.get(\"fastmcp.server.name\"))\n \nasyncio.run(demo())\n \n# Prints:\n#   tools/call hello sub\n#   tools/call sub_hello parent\n```\n### Version Information\n ```text\nFastMCP version:  4.0.9\nMCP version:      2.2.0\nPython version:   3.14.0\nPlatform:         Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5268",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10429116873,
+   "node_id": "LA_kwDONWxnec8AAAACbZ-xyQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/too-long",
+   "name": "too-long",
+   "color": "C0C0C0",
+   "default": false,
+   "description": "Excessively verbose or unedited LLM output. Condense before triage.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

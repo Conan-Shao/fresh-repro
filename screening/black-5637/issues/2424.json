@@ -1,0 +1,30 @@
+{
+ "number": 2424,
+ "title": "Have a warning when the user tries to reformat root.",
+ "body": "**Is your feature request related to a problem? Please describe.**\r\nThe `.` and `/` characters are very close together, and this can lead to accidentally reformatting from the wrong directory.\r\n<!-- A clear and concise description of what the problem is.\r\ne.g. I'm always frustrated when [...] -->\r\n\r\n**Describe the solution you'd like**\r\n@ichard26 suggested to have a warning like with `rm -rf /`, and I agree with this suggestion.\r\n<!-- A clear and concise description of what you want to\r\nhappen. -->\r\n\r\n**Describe alternatives you've considered**\r\n\r\n<!-- A clear and concise description of any\r\nalternative solutions or features you've considered. -->\r\n\r\n**Additional context**\r\n\r\n<!-- Add any other context or screenshots about the feature request\r\nhere. -->\r\n",
+ "html_url": "https://github.com/psf/black/issues/2424",
+ "labels": [
+  {
+   "id": 867432796,
+   "node_id": "MDU6TGFiZWw4Njc0MzI3OTY=",
+   "url": "https://api.github.com/repos/psf/black/labels/T:%20enhancement",
+   "name": "T: enhancement",
+   "color": "a2eeef",
+   "default": false,
+   "description": "New feature or request",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 2955697253,
+   "node_id": "MDU6TGFiZWwyOTU1Njk3MjUz",
+   "url": "https://api.github.com/repos/psf/black/labels/S:%20accepted",
+   "name": "S: accepted",
+   "color": "46cf54",
+   "default": false,
+   "description": "The changes in this design / enhancement issue have been accepted and can be implemented",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

@@ -1,0 +1,30 @@
+{
+ "number": 5681,
+ "title": "FileResource ignores an explicit is_binary=False when mime_type is not text/*",
+ "body": "`FileResource` documents that it sets `is_binary` from `mime_type` \"if not explicitly set\", but an explicit `is_binary=False` is overridden to `True` for any MIME type that does not start with `text/`. There is no way to read a file such as JSON, XML or SVG as text while advertising its real MIME type.\n\n```python\nimport asyncio\nimport tempfile\nfrom pathlib import Path\n\nfrom fastmcp.resources import FileResource\n\npath = Path(tempfile.mkdtemp()) / \"config.json\"\npath.write_text('{\"a\": 1}', encoding=\"utf-8\")\n\n\nasync def main():\n    resource = FileResource(\n        uri=\"file:///config\",\n        path=path,\n        mime_type=\"application/json\",\n        is_binary=False,\n    )\n    print(resource.is_binary)\n    result = await resource.read()\n    print(repr(result.contents[0].content))\n\n\nasyncio.run(main())\n```\n\nActual: `True` and `b'{\"a\": 1}'`, so the client receives a base64 blob instead of text.\n\nExpected: `False` and `'{\"a\": 1}'`, since `is_binary=False` was passed explicitly.\n\nThe cause is that `set_binary_from_mime_type` is a field validator on `is_binary`, which only sees the resulting value. `False` passed by the caller and `False` from the default look the same, so the validator always replaces it with the MIME-type guess. The inference should only apply when the caller left `is_binary` out.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5681",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11739863688,
+   "node_id": "LA_kwDONWxnec8AAAACu8AaiA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/low-priority",
+   "name": "low-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

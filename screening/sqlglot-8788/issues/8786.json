@@ -1,0 +1,7 @@
+{
+ "number": 8786,
+ "title": "Parser hangs on psql variable in COPY (COPY t FROM :'f')",
+ "body": "**Read dialect:** postgres (also reproduces with the default dialect)\n\n```python\nimport sqlglot\n\nsqlglot.parse_one(\"COPY t FROM :'f'\", read=\"postgres\")  # never returns, memory keeps growing\nsqlglot.parse_one(\"COPY t FROM -\", read=\"postgres\")     # same\n```\n\nReproduced on main (d3758367d). It also hangs with `error_level=ErrorLevel.RAISE`, so it can't be caught.\n\nThe loop is in `_parse_copy_parameters`: when the current token can't be parsed as an option, nothing advances, and a new `CopyParameter` is appended on every pass.\n\nWe hit it parsing the Postgres regression suite (`src/test/regress/sql/copy.sql` and similar files), where `:'var'` psql variables are common. Postgres docs for COPY: https://www.postgresql.org/docs/current/sql-copy.html\n\nHappy to open a PR with a fix and a test in `tests/dialects/test_postgres.py` if that helps.\n\nI used an LLM-assisted tool to narrow this down; the repro above is confirmed on main.\n",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/8786",
+ "labels": []
+}

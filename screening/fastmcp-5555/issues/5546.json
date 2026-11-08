@@ -1,0 +1,30 @@
+{
+ "number": 5546,
+ "title": "`BulkToolCaller.register_tools()` ignores `prefix` and `separator`",
+ "body": "### What happened?\n\n`BulkToolCaller.register_tools()` accepts `prefix` and `separator`, but does not pass either argument to `MCPMixin.register_tools()`. Registering with `prefix=\"one\"` and `separator=\"-\"` therefore still exposes `call_tool_bulk` and `call_tools_bulk` instead of the prefixed names.\n\nThe inherited `register_all()` path has the same behavior: it passes its tool prefix to `BulkToolCaller.register_tools()`, where the values are dropped. A direct base-mixin control applies the prefix correctly. Registering two `BulkToolCaller` instances with different prefixes can consequently attempt to add the same unprefixed tool names and emit duplicate-component warnings.\n\nCould `BulkToolCaller.register_tools()` forward both naming arguments and keep the self-invocation guard aligned with the effective prefixed tool names? This concerns prefix behavior; the separate proposal in #2262 discusses converting BulkToolCaller to middleware.\n\n### Example Code\n\n```Python\n\n```\n\n### Version Information\n\n```Text\n- FastMCP main: `5baeacfe20eca735cb949564b4915f93a622b916`\n- Python: 3.12.15\n- OS: macOS 15.0.1 arm64\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5546",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8504551703,
+   "node_id": "LA_kwDONWxnec8AAAAB-ukpFw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/contrib",
+   "name": "contrib",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to community contributions in src/contrib/ directory.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

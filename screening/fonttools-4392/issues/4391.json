@@ -1,0 +1,7 @@
+{
+ "number": 4391,
+ "title": "filesystem: Can't save zip compressed (*.ufoz) on Windows",
+ "body": "I use C-Python 3.12 on Windows 11\nWith the latest update 4.68.0 I can't save zip compressed (*.ufoz) on Windows. I get the following traceback:\n\n```\nFile \"C:\\PythonEnv\\3.12dev\\Lib\\site-packages\\defcon\\objects\\font.py\", line 909, in save\n    writer.close()\n  File \"C:\\PythonEnv\\3.12dev\\Lib\\site-packages\\fontTools\\ufoLib\\__init__.py\", line 1817, in close\n    with fs.zipfs.ZipFS(self._path, write=True, encoding=\"utf-8\") as destFS:  # type: ignore[abstract]\n  File \"C:\\PythonEnv\\3.12dev\\Lib\\site-packages\\fontTools\\misc\\filesystem\\_base.py\", line 79, in __exit__\n    self.close()\n  File \"C:\\PythonEnv\\3.12dev\\Lib\\site-packages\\fontTools\\misc\\filesystem\\_zipfs.py\", line 232, in close\n    os.replace(archive, self._file)\nPermissionError: [WinError 5] Zugriff verweigert: 'D:\\\\user\\\\Eigi\\\\Dokumente\\\\Fonts\\\\ColourPrisma\\\\tmptxrdzq0w\\\\archive.zip' -> 'D:\\\\user\\\\Eigi\\\\Dokumente\\\\Fonts\\\\ColourPrisma\\\\test.ufoz'\n```\nThe previous version 4.67.0 doesn't have this problem.",
+ "html_url": "https://github.com/fonttools/fonttools/issues/4391",
+ "labels": []
+}

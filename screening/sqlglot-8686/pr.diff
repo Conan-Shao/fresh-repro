@@ -1,0 +1,85 @@
+diff --git a/sqlglot/parsers/mysql.py b/sqlglot/parsers/mysql.py
+index ef52652672..041558f72a 100644
+--- a/sqlglot/parsers/mysql.py
++++ b/sqlglot/parsers/mysql.py
+@@ -72,7 +72,6 @@ class MySQLParser(parser.Parser):
+     CONJUNCTION = {
+         **parser.Parser.CONJUNCTION,
+         TokenType.DAMP: exp.And,
+-        TokenType.XOR: exp.Xor,
+     }
+ 
+     DISJUNCTION = {
+@@ -318,6 +317,16 @@ class MySQLParser(parser.Parser):
+     VALUES_FOLLOWED_BY_PAREN = False
+     SUPPORTS_PARTITION_SELECTION = True
+ 
++    def _parse_conjunction(self) -> exp.Expr | None:
++        this = super()._parse_conjunction()
++        while self._match(TokenType.XOR):
++            comments = self._prev_comments
++            this = self.expression(
++                exp.Xor(this=this, expression=super()._parse_conjunction()),
++                comments=comments,
++            )
++        return this
++
+     def _parse_column_constraint(self) -> exp.Expr | None:
+         # SIGNED is the default for numeric types, so MySQL ignores it
+         self._match_text_seq("SIGNED")
+diff --git a/tests/dialects/test_mysql.py b/tests/dialects/test_mysql.py
+index a6cabe8964..7e3f07c75d 100644
+--- a/tests/dialects/test_mysql.py
++++ b/tests/dialects/test_mysql.py
+@@ -9,6 +9,32 @@
+ class TestMySQL(Validator):
+     dialect = "mysql"
+ 
++    def test_xor_precedence(self):
++        for sql, root, left, right in (
++            ("TRUE XOR FALSE AND FALSE", exp.Xor, exp.Boolean, exp.And),
++            ("TRUE AND FALSE XOR TRUE", exp.Xor, exp.And, exp.Boolean),
++            ("TRUE OR TRUE XOR TRUE", exp.Or, exp.Boolean, exp.Xor),
++            ("TRUE XOR TRUE OR TRUE", exp.Or, exp.Xor, exp.Boolean),
++            ("TRUE XOR FALSE XOR TRUE", exp.Xor, exp.Xor, exp.Boolean),
++            ("(TRUE XOR FALSE) AND FALSE", exp.And, exp.Paren, exp.Boolean),
++            ("TRUE XOR (TRUE OR FALSE)", exp.Xor, exp.Boolean, exp.Paren),
++            ("TRUE XOR FALSE && FALSE", exp.Xor, exp.Boolean, exp.And),
++            ("TRUE || TRUE XOR TRUE", exp.Or, exp.Boolean, exp.Xor),
++        ):
++            with self.subTest(sql=sql):
++                expression = self.parse_one(f"SELECT {sql}").expressions[0]
++                self.assertIsInstance(expression, root)
++                self.assertIsInstance(expression.this, left)
++                self.assertIsInstance(expression.expression, right)
++
++        self.validate_all(
++            "SELECT TRUE XOR FALSE AND FALSE",
++            write={
++                "mysql": "SELECT TRUE XOR FALSE AND FALSE",
++                "snowflake": "SELECT BOOLXOR(TRUE, FALSE AND FALSE)",
++            },
++        )
++
+     def test_statistical_aggregates(self):
+         self.validate_all(
+             "SELECT STDDEV_POP(x), STDDEV_POP(x), VAR_POP(x) FROM t",
+diff --git a/tests/fixtures/optimizer/simplify.sql b/tests/fixtures/optimizer/simplify.sql
+index bf85a5873f..601ded4b8f 100644
+--- a/tests/fixtures/optimizer/simplify.sql
++++ b/tests/fixtures/optimizer/simplify.sql
+@@ -234,6 +234,14 @@ a AND b;
+ A XOR A;
+ A XOR A;
+ 
++# dialect: mysql
++TRUE XOR FALSE AND FALSE;
++FALSE XOR TRUE;
++
++# dialect: mysql
++TRUE OR TRUE XOR TRUE;
++TRUE;
++
+ # dialect: mysql
+ SELECT DISTINCT GREATEST(EXISTS(SELECT 1 WHERE FALSE), (EXISTS(SELECT 1 WHERE FALSE)) XOR ((0.08) IN ((t1.c0) XOR (t1.c0)))) AS ref0 FROM (SELECT NULL AS c0 UNION ALL SELECT 1 AS c0) AS t1, (SELECT 0.01 AS c1) AS t0;
+ SELECT DISTINCT GREATEST(EXISTS(SELECT 1 WHERE FALSE), 0.08 IN (t1.c0 XOR t1.c0) XOR EXISTS(SELECT 1 WHERE FALSE)) AS ref0 FROM (SELECT NULL AS c0 UNION ALL SELECT 1 AS c0) AS t1, (SELECT 0.01 AS c1) AS t0;

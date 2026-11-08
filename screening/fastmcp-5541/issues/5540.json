@@ -1,0 +1,30 @@
+{
+ "number": 5540,
+ "title": "Concurrent OAuth consent approvals can overwrite the browser-binding cookie",
+ "body": "### What happened?\n\n\n````markdown\nFastMCP stores pending browser-to-transaction consent bindings in one signed `MCP_CONSENT_BINDING` cookie. Each approval reads the map from its request's cookie header, adds its transaction, and writes the full map back under the same cookie name.\n\nIf two approval requests from one browser are processed before either response updates the browser's cookie jar, both can start from the same cookie snapshot. Each response then contains only its own new transaction plus the prior entries. Applying the later same-name `Set-Cookie` replaces the earlier map. When the identity provider returns for the transaction whose binding was lost, the callback rejects the approved flow with HTTP 403, `Authorization session mismatch`.\n\nThis affects overlapping OAuth consent approvals in one browser. Sequential approvals preserve both bindings. It causes an authorization flow to fail; there is no evidence of consent bypass or token exposure.\n\nExpected behavior: each approved transaction retains an independent browser binding so both overlapping flows can complete.\n\n### Example Code\n\n```Python\n\n```\n\n### Version Information\n\n```Text\n- FastMCP main: `5baeacfe20eca735cb949564b4915f93a622b916`\n- Python: 3.12.15\n- OS: macOS 15.0.1 arm64\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5540",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

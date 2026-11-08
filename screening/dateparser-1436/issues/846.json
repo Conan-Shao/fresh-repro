@@ -1,0 +1,30 @@
+{
+ "number": 846,
+ "title": "`search_dates` doesn't support custom date formats",
+ "body": "It would be nice to add support fot his, but I don't know how feasible it is.\r\n\r\nOriginal comment: https://github.com/scrapinghub/dateparser/issues/833#issuecomment-734296359",
+ "html_url": "https://github.com/scrapinghub/dateparser/issues/846",
+ "labels": [
+  {
+   "id": 150972439,
+   "node_id": "MDU6TGFiZWwxNTA5NzI0Mzk=",
+   "url": "https://api.github.com/repos/scrapinghub/dateparser/labels/Type:%20Enhancement",
+   "name": "Type: Enhancement",
+   "color": "84b6eb",
+   "default": false,
+   "description": "",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 2175889246,
+   "node_id": "MDU6TGFiZWwyMTc1ODg5MjQ2",
+   "url": "https://api.github.com/repos/scrapinghub/dateparser/labels/search_dates",
+   "name": "search_dates",
+   "color": "c3e81e",
+   "default": false,
+   "description": "",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

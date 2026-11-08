@@ -1,0 +1,7 @@
+{
+ "number": 675,
+ "title": "`update()` on an out-of-order table raises `IndexError` after a sub-table fragment was popped",
+ "body": "**Versions tested:** tomlkit 0.15.2 from PyPI (the newest release on 2026-10-21) and the `master` branch at\n`eddd27e43a62fe58707c311bfad2f52e72493f53` (its head on 2026-10-21); Python 3.11.10 on Linux.\n\n**Reproduce** (one command):\n\n```\npython3 -c '\nimport tomlkit\ndoc = tomlkit.parse(\"[y.y.b]\\nc = 1\\n[y]\\nd = 1\\n[y.b]\\ne = 2\\n[y.y]\\n\")\ndoc[\"y\"][\"y\"].pop(\"b\")\ndoc[\"y\"].update({\"y\": [{\"z\": 1}], \"b\": {\"e\": -0.5}})\nprint(tomlkit.dumps(doc))\n'\n```\n\nThe document is valid TOML: `tomllib.loads` reads it as `{'y': {'y': {'b': {'c': 1}}, 'd': 1, 'b': {'e': 2}}}`.\n\n**Expected:** the update succeeds and the document can be dumped.\n\n**Observed** (the same on both versions):\n\n```\n  File \".../tomlkit/container.py\", line 1262, in __setitem__\n    old_value = self._tables[map_indices[0]][key]\n                ~~~~~~~~~~~~^^^^^^^^^^^^^^^^\nIndexError: list index out of range\n```\n\nSetting the two keys one at a time (`doc[\"y\"][\"y\"] = [{\"z\": 1}]`, then `doc[\"y\"][\"b\"] = {\"e\": -0.5}`) after the same `pop` does not\nraise. We have not looked for the cause.\n\nFound while testing tomlkit's editing API against the standard library's `tomllib` with generated documents.\n\n\nPossibly related: #196 (out-of-order sections), though that report is about `_insert_after`, not `update()`.\n",
+ "html_url": "https://github.com/python-poetry/tomlkit/issues/675",
+ "labels": []
+}

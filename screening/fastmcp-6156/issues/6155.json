@@ -1,0 +1,30 @@
+{
+ "number": 6155,
+ "title": "[Bug] A kept-alive stdio transport keeps the first client's session and silently ignores a second client's timeout",
+ "body": "**What happened?**\n\nA `keep_alive=True` stdio transport shared by two clients keeps the **first** client's session settings. `StdioTransport.connect()` decides whether to reuse the kept-alive session by comparing `TransportOptions` only (`session_class` / `forward_incoming_headers` / `backend_mode`); the per-client session kwargs — `read_timeout_seconds` from `Client(timeout=...)`, plus sampling/roots/elicitation handlers, the message handler and `client_info` — are not compared. The second client therefore talks to a session built for the first client, so its own timeout is silently ignored.\n\nThe guard's comment says this is exactly what it is meant to prevent (\"handing it to a client that wants different ones would silently give it the first client's behavior\"), but session kwargs are not part of the comparison.\n\nExpected: each client's `timeout=` applies, or the mismatch guard raises like it does for differing `TransportOptions`.\n\n**Example Code**\n\n```python\nimport asyncio\nimport pathlib\nimport tempfile\nimport textwrap\nimport time\n\nfrom fastmcp import Client\nfrom fastmcp.client.transports import PythonStdioTransport\n\nserver = pathlib.Path(tempfile.mkdtemp()) / \"sleep_server.py\"\nserver.write_text(\n    textwrap.dedent(\n        \"\"\"\n        import asyncio\n        from fastmcp import FastMCP\n\n        mcp = FastMCP(\"sleepy\")\n\n        @mcp.tool\n        async def sleep(seconds: float) -> str:\n            await asyncio.sleep(seconds)\n            return \"done\"\n\n        if __name__ == \"__main__\":\n            mcp.run()\n        \"\"\"\n    )\n)\n\n\nasync def run(first_timeout: float, second_timeout: float) -> None:\n    transport = PythonStdioTransport(script_path=str(server))  # keep_alive defaults to True\n    async with Client(transport, timeout=first_timeout) as first:\n        print(\"first client tools:\", [t.name for t in await first.list_tools()])\n    async with Client(transport, timeout=second_timeout) as second:\n        started = time.monotonic()\n        try:\n            result = await second.call_tool(\"sleep\", {\"seconds\": 3})\n            print(\n                f\"second client ({second_timeout}s timeout): {result.data!r} \"\n                f\"after {time.monotonic() - started:.2f}s\"\n            )\n        except Exception as exc:\n            print(\n                f\"second client ({second_timeout}s timeout) FAILED after \"\n                f\"{time.monotonic() - started:.2f}s: {type(exc).__name__}: {exc}\"\n            )\n\n\nasyncio.run(run(1, 5))\nasyncio.run(run(5, 1))\n```\n\n**Output** on `d07877e`:\n\n```\nfirst client tools: ['sleep']\nsecond client (5s timeout) FAILED after 1.00s: MCPError: Request 'tools/call' timed out\n\nfirst client tools: ['sleep']\nsecond client (1s timeout): 'done' after 3.05s\n```\n\nThe second line is the same bug in the other direction: a 1 s timeout is ignored and the call runs for 3 s.\n\n**Version Information**\n\n```\nFastMCP 4.2.0a2.dev10+d07877e (main, 2026-10-29)\nPython 3.12.2\nWindows 11\n```\n\nRelated but distinct: #4471 (a kept-alive transport cannot be reused across concurrently-alive event loops), #5754 / #5760 (config-entry `timeout` field was ignored, closed).\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6155",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

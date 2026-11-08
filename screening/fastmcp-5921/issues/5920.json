@@ -1,0 +1,41 @@
+{
+ "number": 5920,
+ "title": "ClerkProvider builds https://https:// endpoints when domain includes the scheme",
+ "body": "The Clerk dashboard shows the Frontend API URL with its scheme (for example `https://saving-primate-16.clerk.accounts.dev`), and that is what people tend to pass as `domain` to `ClerkProvider` or `ClerkTokenVerifier`. Construction succeeds without any error, but the code builds every endpoint as `f\"https://{domain}/...\"` after only stripping a trailing slash. The sign-in redirect then goes to `https://https://...`, and token verification requests are sent to a host called `https`, so every token is rejected. `WorkOSProvider` and `AzureB2CProvider` already accept the URL form of their domain.\n\n```python\nimport asyncio\n\nimport httpx2\n\nfrom fastmcp.server.auth.providers.clerk import ClerkProvider, ClerkTokenVerifier\n\nprovider = ClerkProvider(\n    domain=\"https://saving-primate-16.clerk.accounts.dev\",\n    client_id=\"cid\",\n    client_secret=\"sec\",\n    base_url=\"https://my-server.example.com\",\n    jwt_signing_key=\"k\" * 32,\n)\nprint(provider._upstream_authorization_endpoint)\nprint(provider._upstream_token_endpoint)\n\nseen = []\n\n\ndef handler(request: httpx2.Request) -> httpx2.Response:\n    seen.append(str(request.url))\n    return httpx2.Response(\n        200, json={\"active\": True, \"sub\": \"u\", \"aud\": \"cid\", \"scope\": \"openid\"}\n    )\n\n\nasync def main() -> None:\n    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:\n        verifier = ClerkTokenVerifier(\n            domain=\"https://saving-primate-16.clerk.accounts.dev\",\n            client_id=\"cid\",\n            client_secret=\"sec\",\n            http_client=client,\n        )\n        await verifier.verify_token(\"tok\")\n    print(seen)\n\n\nasyncio.run(main())\n```\n\nRun it with `uv run python repro.py`.\n\nActual output:\n\n```\nhttps://https://saving-primate-16.clerk.accounts.dev/oauth/authorize\nhttps://https://saving-primate-16.clerk.accounts.dev/oauth/token\n['https://https//saving-primate-16.clerk.accounts.dev/oauth/token_info', 'https://https//saving-primate-16.clerk.accounts.dev/oauth/userinfo']\n```\n\nExpected: a single scheme in every endpoint (`https://saving-primate-16.clerk.accounts.dev/oauth/authorize`, `.../oauth/token`, `.../oauth/token_info`, `.../oauth/userinfo`), the same as when `domain` is passed without the scheme.\n\nThe cause is the unconditional `https://` prefix in `clerk.py`, in both `ClerkTokenVerifier.__init__` and `ClerkProvider.__init__`.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5920",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11739863688,
+   "node_id": "LA_kwDONWxnec8AAAACu8AaiA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/low-priority",
+   "name": "low-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

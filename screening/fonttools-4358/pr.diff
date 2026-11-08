@@ -1,0 +1,139 @@
+diff --git a/Lib/fontTools/pens/svgPathPen.py b/Lib/fontTools/pens/svgPathPen.py
+index 9467ee23fd..ca8519cf85 100644
+--- a/Lib/fontTools/pens/svgPathPen.py
++++ b/Lib/fontTools/pens/svgPathPen.py
+@@ -1,4 +1,5 @@
+-from typing import Callable
++from functools import partial
++from typing import Callable, Optional
+ from fontTools.pens.basePen import BasePen
+ 
+ 
+@@ -6,6 +7,11 @@ def pointToString(pt, ntos=str):
+     return " ".join(ntos(i) for i in pt)
+ 
+ 
++def _numberToString(precision, value):
++    value = round(value, precision)
++    return "0" if value == 0 else str(value).removesuffix(".0")
++
++
+ class SVGPathPen(BasePen):
+     """Pen to draw SVG path d commands.
+ 
+@@ -13,7 +19,11 @@ class SVGPathPen(BasePen):
+         glyphSet: a dictionary of drawable glyph objects keyed by name
+             used to resolve component references in composite glyphs.
+         ntos: a callable that takes a number and returns a string, to
+-            customize how numbers are formatted (default: str).
++            customize how numbers are formatted (default: str). A custom
++            formatter takes precedence over precision.
++        precision: an optional number of decimal places for coordinates.
++            The default, None, leaves numbers unrounded. With precision set,
++            integer values are written without a decimal suffix.
+ 
+     :Example:
+         .. code-block::
+@@ -40,13 +50,21 @@ class SVGPathPen(BasePen):
+             print(tpen.getCommands())
+     """
+ 
+-    def __init__(self, glyphSet, ntos: Callable[[float], str] = str):
++    def __init__(
++        self,
++        glyphSet,
++        ntos: Callable[[float], str] = str,
++        *,
++        precision: Optional[int] = None,
++    ):
+         BasePen.__init__(self, glyphSet)
+         self._commands = []
+         self._lastCommand = None
+         self._lastX = None
+         self._lastY = None
+         self._ntos = ntos
++        if precision is not None and ntos is str:
++            self._ntos = partial(_numberToString, precision)
+ 
+     def _handleAnchor(self):
+         """
+@@ -243,6 +261,13 @@ def main(args=None):
+         "the name of a variation axis, followed by '=' and a number. E.g.: "
+         "wght=700 wdth=80. The default is the location of the base master.",
+     )
++    parser.add_argument(
++        "--precision",
++        metavar="N",
++        type=int,
++        default=2,
++        help="Number of decimal places in path coordinates (default: 2).",
++    )
+ 
+     options = parser.parse_args(args)
+ 
+@@ -278,7 +303,7 @@ def main(args=None):
+     for g in glyphs:
+         glyph = glyphset[g]
+ 
+-        pen = SVGPathPen(glyphset)
++        pen = SVGPathPen(glyphset, precision=options.precision)
+         glyph.draw(pen)
+         commands = pen.getCommands()
+ 
+diff --git a/README.rst b/README.rst
+index 7ec4fde23f..0847a6f45c 100644
+--- a/README.rst
++++ b/README.rst
+@@ -273,7 +273,7 @@ Matt Fontaine, Takaaki Fuji, Rob Hagemans, Yannis Haralambous, Greg Hitchcock,
+ Jeremie Hornus, Khaled Hosny, John Hudson, Denis Moyogo Jacquerye, Jack Jansen,
+ Tom Kacvinsky, Jens Kutilek, Antoine Leca, Werner Lemberg, Tal Leming,
+ Jushuanghui Li, Liang Hai, Peter Lofting, Cosimo Lupo, Olli Meier, Masaya Nakamura,
+-Dave Opstad, Laurence Penney,
++Dave Opstad, oxura, Laurence Penney,
+ Roozbeh Pournader, Garret Rieger, Read Roberts, Colin Rofls, Guido van Rossum,
+ Just van Rossum, SAY-5, Andreas Seidel, Georg Seifert, Chris Simpkins, Miguel Sousa,
+ spicysharkco, Adam Twardoch, Adrien Tétar, Vitaly Volkov, Paul Wise, Xie Huanyi.
+diff --git a/Tests/pens/svgPathPen_test.py b/Tests/pens/svgPathPen_test.py
+index 96df42d162..a0f96241f3 100644
+--- a/Tests/pens/svgPathPen_test.py
++++ b/Tests/pens/svgPathPen_test.py
+@@ -1,8 +1,11 @@
+ from pathlib import Path
++import pytest
+ 
+-from fontTools.pens.svgPathPen import main
++from fontTools.pens.boundsPen import BoundsPen
++from fontTools.pens.svgPathPen import SVGPathPen, main
+ from fontTools.ttLib import TTFont
+ from fontTools.ttLib.beyond64k import upper_tables
++from fontTools.svgLib.path import parse_path
+ 
+ DATA_DIR = Path(__file__).parent.parent / "ttLib" / "data"
+ 
+@@ -20,3 +23,26 @@ def test_main_beyond64k_hhea(tmp_path, capsys):
+     output = capsys.readouterr().out
+     assert "<svg " in output
+     assert "<path " in output
++
++
++@pytest.mark.parametrize(
++    "kwargs, expected_bounds",
++    [
++        ({}, (1.234567, 2.345678, 3.456789, 4.567891)),
++        ({"precision": 2}, (1.23, 2.35, 3.46, 4.57)),
++        ({"precision": 0}, (1, 2, 3, 5)),
++        (
++            {"precision": 2, "ntos": lambda value: f"{value:.4f}"},
++            (1.2346, 2.3457, 3.4568, 4.5679),
++        ),
++    ],
++)
++def test_number_precision_geometry(kwargs, expected_bounds):
++    pen = SVGPathPen(None, **kwargs)
++    pen.moveTo((1.234567, 2.345678))
++    pen.lineTo((3.456789, 4.567891))
++    pen.endPath()
++    bounds = BoundsPen(None)
++    parse_path(pen.getCommands(), bounds)
++
++    assert bounds.bounds == expected_bounds

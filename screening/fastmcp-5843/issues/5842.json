@@ -1,0 +1,19 @@
+{
+ "number": 5842,
+ "title": "[Bug] Component meta is dropped when a resource returns list[ResourceContent]",
+ "body": "## Summary\n\nA function resource that declares component-level `meta=` (for example MCP Apps UI CSP/permissions or team metadata) and returns the documented `list[ResourceContent]` shape loses all component meta on reads: every returned item has `meta=None`. The same meta is present in `list_resources` and is propagated correctly for `str`, `bytes`, and JSON-native returns, so only the list shape is affected. Resource templates have the same gap because they share the conversion helper.\n\n## Reproduction (current `main` adf90b66, offline)\n\n```python\nfrom fastmcp import FastMCP, Client\nfrom fastmcp.resources import ResourceContent\n\nmcp = FastMCP(\"repro\")\n\n@mcp.resource(\"data://multi/{id}\", meta={\"ui\": {\"csp\": \"default-src none\"}, \"team\": \"infra\"})\ndef multi(id): return [ResourceContent(\"a\"), ResourceContent(\"b\", meta={\"own\": 1})]\n```\n\nReading `data://multi/1` through a `Client`:\n\n- actual: `[None, {'own': 1}]`\n- expected: `[{'ui': {'csp': 'default-src none'}, 'team': 'infra'}, {'ui': ..., 'team': 'infra', 'own': 1}]` — item-level meta wins on conflicts\n\n## Root cause\n\n`fastmcp_slim/fastmcp/resources/base.py` (`convert_raw_to_resource_result`, ~lines 269-303) computes `public_result_meta(meta)` and attaches it to the `str`/`bytes` and JSON-native paths, but non-empty `list[ResourceContent]` is explicitly excluded from the JSON branch and falls through to `ResourceResult(raw_value)`, which preserves the items verbatim and drops component meta. `ResourceTemplate.convert_result` (`resources/template.py:484-498`) calls the same helper and inherits the bug.\n\n## Suggested fix\n\nAdd an explicit non-empty `list[ResourceContent]` branch before the fallthrough: validate the list through `ResourceResult(raw_value)` (preserving the existing error for non-`ResourceContent` members), then merge `public_result_meta(meta)` into each item with item-level keys taking precedence, copying items rather than mutating caller-owned objects. `str`/`bytes`/empty-list behavior stays unchanged.\n\n## Tests\n\nA fix with five regression tests is ready (component meta on two bare items, item-level override, `str` control, empty-list control, and the template variant). I'll open the linked PR with red/green evidence.\n\n\n<!-- oss-candidate:9cb223de545b600538256429 -->",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5842",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

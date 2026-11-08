@@ -1,0 +1,30 @@
+{
+ "number": 5939,
+ "title": "Tool body's own TimeoutError is misreported as the tool's configured timeout (and its traceback is discarded)",
+ "body": "## Problem\n\nIn `fastmcp_slim/fastmcp/tools/function_tool.py`, `_run_body` cannot distinguish \"the `fail_after` deadline fired\" from \"the tool body raised `TimeoutError` itself\" (e.g. `socket.timeout`, or an `asyncio` timeout inside the tool). The bare `except TimeoutError` around `_execute` catches both.\n\nSo a tool configured with `timeout=30` whose body raises `TimeoutError(\"upstream socket timed out\")` at t=0 is reported as:\n\n```\nMCPError: Tool 'with_timeout' execution timed out after 30.0s\n```\n\n—the real exception is discarded (`from None`). The same tool without a configured timeout surfaces `ToolError: upstream socket timed out`, so the classification of the body's error depends on unrelated config.\n\n## Minimal repro\n\n```python\nimport anyio\nfrom fastmcp import FastMCP\n\nmcp = FastMCP()\n\n@mcp.tool(timeout=30.0)\nasync def with_timeout() -> str:\n    raise TimeoutError(\"upstream socket timed out\")  # e.g. socket.timeout\n\n# await mcp.call_tool(\"with_timeout\") -> MCPError \"... timed out after 30.0s\" immediately\n```\n\nVerified against current `main` (both behaviors above reproduced). The distinction is recoverable from the `fail_after` scope (`scope.cancelled_caught` / deadline comparison). Happy to be assigned.",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5939",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

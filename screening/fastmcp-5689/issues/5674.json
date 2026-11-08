@@ -1,0 +1,30 @@
+{
+ "number": 5674,
+ "title": "Rate limiters use the wall clock, so a backwards clock step blocks clients for as long as the step",
+ "body": "`TokenBucketRateLimiter` and `SlidingWindowRateLimiter` in `fastmcp.server.middleware.rate_limiting` measure time with `time.time()`. The wall clock can move backwards when it is corrected (NTP step, a VM resumed from a snapshot, a manual change). The token bucket then computes a negative elapsed time and subtracts tokens, and the sliding window keeps timestamps that now lie in the future, so they never fall out of the window. Every client behind the limiter is rejected until the clock catches up to where it was before the step.\n\nReproduction, with the wall clock stepped back one hour:\n\n```python\nimport asyncio\nimport time\nfrom unittest.mock import patch\n\nfrom fastmcp.server.middleware.rate_limiting import (\n    SlidingWindowRateLimiter,\n    TokenBucketRateLimiter,\n)\n\nasync def main():\n    real = time.time\n    offset = 0.0\n    with patch(\"fastmcp.server.middleware.rate_limiting.time.time\", lambda: real() + offset):\n        bucket = TokenBucketRateLimiter(capacity=10, refill_rate=10)\n        print(\"before step:\", await bucket.consume())\n        offset = -3600.0\n        print(\"after step :\", await bucket.consume(), round(bucket.tokens))\n\n        offset = 0.0\n        window = SlidingWindowRateLimiter(max_requests=3, window_seconds=60)\n        for _ in range(3):\n            await window.is_allowed()\n        offset = -3600.0\n        await asyncio.sleep(0.01)\n        print(\"sliding after step:\", await window.is_allowed())\n\nasyncio.run(main())\n```\n\nActual output:\n\n```\nbefore step: True\nafter step : False -35991\nsliding after step: False\n```\n\nExpected output: the bucket keeps its tokens and keeps admitting requests, and the sliding window (60 seconds) admits a request again once its entries are older than 60 seconds on a clock that only moves forward.\n\nBoth limiters only need elapsed time, so `time.monotonic()` is the right clock for them.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5674",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

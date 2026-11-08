@@ -1,0 +1,30 @@
+{
+ "number": 5705,
+ "title": "Client.read_resource cannot read advertised namespaced file resources",
+ "body": "### What happened?\n\nA function-backed `file:///docs/readme.txt` resource is readable directly and when mounted without a namespace. After mounting with `namespace=\"code\"`, `list_resources()` advertises `file://code//docs/readme.txt`, but passing that exact URI to `Client.read_resource()` fails with `Resource not found: 'file://code/docs/readme.txt'`. A raw `client.session.read_resource()` call with the advertised URI succeeds. I expected the high-level client to read the resource it lists.\n\nThis also affects file resource templates in both `mode=\"auto\"` and `mode=\"legacy\"`. No file is opened by the example; the registered function returns a fixed string.\n\nThis prevents a composed gateway from reading its advertised file resources through the high-level FastMCP Client.\n\nExpected: the final call prints `Mounted: documentation`.\nActual: it raises `MCPError: Resource not found`.\n\n\n### Example Code\n\n```Python\nimport asyncio\nfrom fastmcp import Client, FastMCP\n\nchild = FastMCP(\"Child\")\n\n@child.resource(\"file:///docs/readme.txt\")\ndef readme() -> str:\n    return \"documentation\"\n\nparent = FastMCP(\"Parent\")\nparent.mount(child, namespace=\"code\")\n\nasync def main() -> None:\n    async with Client(child) as client:\n        print(\"Direct:\", (await client.read_resource(\"file:///docs/readme.txt\"))[0].text)\n    async with Client(parent) as client:\n        uri = (await client.list_resources())[0].uri\n        print(\"Listed:\", uri)\n        raw = await client.session.read_resource(str(uri))\n        print(\"Raw MCP:\", raw.contents[0].text)\n        print(\"Mounted:\", (await client.read_resource(uri))[0].text)\n\nasyncio.run(main())\n```\n\n### Version Information\n\n```Text\nFastMCP 4.1.0 (editable checkout at `51b618f7d5970d2870dc351081e16600f371291f`), MCP 2.0.0, Pydantic 2.13.4, Python 3.13.2, Windows 11 (`Windows-11-10.0.26200-SP0`). Reproduced with Codex assistance.\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5705",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

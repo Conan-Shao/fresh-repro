@@ -1,0 +1,94 @@
+diff --git a/dateparser/search/search.py b/dateparser/search/search.py
+index 2db342a5c..2ba3d82e9 100644
+--- a/dateparser/search/search.py
++++ b/dateparser/search/search.py
+@@ -24,6 +24,13 @@
+     rf"\bin \d+ (?:{_UNITS})s?\b|\b\d+ (?:{_UNITS})s? ago\b"
+ )
+ 
++# Drop "am" unless it follows a 12-hour time: German "am" ("on the") also
++# translates to "am", and an AM written before the hour, as in Chinese
++# "上午8点", would otherwise be read as the AM of the number before it.
++_NON_MERIDIEM_AM_REG = re.compile(
++    r"(?<!\b(?:0?[1-9]|1[0-2])(?:[:.][0-5]\d)?\s*)\bam\b|\bam(?=\d)"
++)
++
+ 
+ class _SearchResult(TypedDict):
+     Language: str | None
+@@ -264,7 +271,7 @@ def parse_item(
+     ) -> tuple[DateData, bool]:
+         relative_base = None
+         item = item.replace("ngày", "")
+-        item = item.replace("am", "")
++        item = _NON_MERIDIEM_AM_REG.sub("", item)
+         parsed_item = parser.get_date_data(item)
+         is_relative = date_is_relative(translated_item)
+ 
+diff --git a/tests/test_search.py b/tests/test_search.py
+index a77ff1bb0..7185bd5cb 100644
+--- a/tests/test_search.py
++++ b/tests/test_search.py
+@@ -706,7 +706,15 @@ def test_search_dates_joined_by_skipped_words(
+                     ),
+                     (
+                         "June 5 am utc",
+-                        datetime.datetime(2023, 6, 5, 0, 0, tzinfo=pytz.utc),
++                        datetime.datetime(
++                            2023,
++                            6,
++                            # June has no 31st.
++                            min(today.day, 30),
++                            5,
++                            0,
++                            tzinfo=pytz.utc,
++                        ),
+                     ),
+                     (
+                         "June 23th 5 pm EST",
+@@ -721,8 +729,10 @@ def test_search_dates_joined_by_skipped_words(
+                             ),
+                         ),
+                     ),
+-                    ("May 31", datetime.datetime(2023, 5, 31, 0, 0)),
+-                    ("8am UTC", datetime.datetime(2023, 8, 31, 0, 0, tzinfo=pytz.utc)),
++                    (
++                        "May 31, 8am UTC",
++                        datetime.datetime(2023, 5, 31, 8, 0, tzinfo=pytz.utc),
++                    ),
+                 ],
+             ),
+             # Russian
+@@ -1086,6 +1096,20 @@ def test_detection(self, shortname: str, text: str) -> None:
+                     ("21 марта", datetime.datetime(2001, 3, 21, 0, 0)),
+                 ],
+             ),
++            param(
++                text="um 10 Uhr am 5. Mai 2021",
++                languages=["de"],
++                settings=None,
++                expected=[
++                    ("um 10 Uhr am 5. Mai 2021", datetime.datetime(2021, 5, 5, 10, 0))
++                ],
++            ),
++            param(
++                text="Er wurde 1990 am 3. März in Berlin geboren",
++                languages=["de"],
++                settings=None,
++                expected=[("1990 am 3. März in", datetime.datetime(1990, 3, 3, 0, 0))],
++            ),
+             # Dates not found
+             param(text="", languages=None, settings=None, expected=None),
+             # Language not detected
+@@ -2033,6 +2057,11 @@ def test_search_dates_with_french_midi(
+         )
+         self.assertEqual(result, expected)
+ 
++    def test_search_dates_with_chinese_am_before_the_hour(self) -> None:
++        result = search_dates("2021年5月5日 上午8点", languages=["zh"])
++        assert result
++        self.assertEqual(result[0], ("2021年5月5日", datetime.datetime(2021, 5, 5)))
++
+ 
+ class TestNgramSearch(BaseTestCase):
+     def setUp(self) -> None:

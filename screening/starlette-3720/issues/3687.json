@@ -1,0 +1,7 @@
+{
+ "number": 3687,
+ "title": "Config._read_file incorrectly strips inner quotes from quoted values",
+ "body": "## Description\n\nWhen a config value is quoted with one type of quote but contains the other type of quote, the `_read_file` method incorrectly strips inner quotes.\n\n### Reproduction\n\n```python\n# .env file content:\n# KEY='say \"hi\"'\n\nfrom starlette.config import Config\nconfig = Config(env_file=\"test.env\")\nprint(config(\"KEY\"))  # 'say \"hi'  (wrong! missing trailing \")\n```\n\n### Root cause\n\nThe code uses `value.strip().strip(\"\\\"'\")` which strips ALL characters in the set `{'\"', \"'\"}` from both ends of the string. So a value like `'say \"hi\"'` has its leading `'` and trailing `'` stripped, but then the `\"` before `hi` is also in the strip set, so it gets stripped too, along with the trailing `\"`.\n\n### Fix\n\nOnly strip a matching pair of quotes (both `\"` or both `'`), not all quote characters:\n\n```python\nvalue = value.strip()\nif len(value) >= 2 and value[0] == value[-1] and value[0] in (\"\\\"\", \"'\"):\n    value = value[1:-1]\n```\n\n### Found via\n\nManual testing of the `_read_file` method with quoted values containing inner quotes.\n",
+ "html_url": "https://github.com/Kludex/starlette/issues/3687",
+ "labels": []
+}

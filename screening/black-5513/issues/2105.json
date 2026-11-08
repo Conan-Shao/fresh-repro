@@ -1,0 +1,30 @@
+{
+ "number": 2105,
+ "title": "Confusing error - OSError: AF_UNIX path too long - when default temporary directory is too long",
+ "body": "**Describe the bug** A clear and concise description of what the bug is.\r\n\r\nWhen `black --diff` is run with a long temporary directory, a confusing `OSError` is raised.\r\n\r\n**To Reproduce** Steps to reproduce the behavior:\r\n\r\n1. Create a directory with >= 2 Python files\r\n2. Set the default temporary directory for `tempfile.mkstemp()` to something long (e.g. by using `export TMPDIR=$TMPDIR$TMPDIR$TMPDIR; mkdir -p $TMPDIR`).\r\n3. Run _Black_ on it with the `--diff` option\r\n4. See error\r\n\r\n```\r\nProcess SyncManager-1:\r\nTraceback (most recent call last):\r\n  File \"/opt/homebrew/Cellar/python@3.9/3.9.4/Frameworks/Python.framework/Versions/3.9/lib/python3.9/multiprocessing/process.py\", line 315, in _bootstrap\r\n    self.run()\r\n  File \"/opt/homebrew/Cellar/python@3.9/3.9.4/Frameworks/Python.framework/Versions/3.9/lib/python3.9/multiprocessing/process.py\", line 108, in run\r\n    self._target(*self._args, **self._kwargs)\r\n  File \"/opt/homebrew/Cellar/python@3.9/3.9.4/Frameworks/Python.framework/Versions/3.9/lib/python3.9/multiprocessing/managers.py\", line 582, in _run_server\r\n    server = cls._Server(registry, address, authkey, serializer)\r\n  File \"/opt/homebrew/Cellar/python@3.9/3.9.4/Frameworks/Python.framework/Versions/3.9/lib/python3.9/multiprocessing/managers.py\", line 155, in __init__\r\n    self.listener = Listener(address=address, backlog=16)\r\n  File \"/opt/homebrew/Cellar/python@3.9/3.9.4/Frameworks/Python.framework/Versions/3.9/lib/python3.9/multiprocessing/connection.py\", line 453, in __init__\r\n    self._listener = SocketListener(address, family, backlog)\r\n  File \"/opt/homebrew/Cellar/python@3.9/3.9.4/Frameworks/Python.framework/Versions/3.9/lib/python3.9/multiprocessing/connection.py\", line 596, in __init__\r\n    self._socket.bind(address)\r\nOSError: AF_UNIX path too long\r\n\r\nAborted!\r\n```\r\n\r\n**Expected behavior** A clear and concise description of what you expected to happen.\r\n\r\nI expected to see the diff suggested by Black.\r\n\r\nElse, I would prefer to see a clear error.\r\n\r\n**Environment (please complete the following information):**\r\n\r\n- Version: 20.8b1\r\n- OS and Python version: macOS and Linux. Python 3.9.4\r\n\r\n**Does this bug also happen on master?** To answer this, you have two options:\r\n\r\nYes.\r\n\r\n**Additional context** Add any other context about the problem here.\r\n\r\nThe reason for this bug is that `multiprocessing.Manager()` creates a socket.\r\nThe socket default address depends on the default temporary directory.\r\nSockets have a maximum address length.\r\n\r\nIn my use case I am running on CI where I do not control the temporary directory. I therefore have to omit `--diff`.",
+ "html_url": "https://github.com/psf/black/issues/2105",
+ "labels": [
+  {
+   "id": 867432792,
+   "node_id": "MDU6TGFiZWw4Njc0MzI3OTI=",
+   "url": "https://api.github.com/repos/psf/black/labels/T:%20bug",
+   "name": "T: bug",
+   "color": "d73a4a",
+   "default": false,
+   "description": "Something isn't working",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 1348567694,
+   "node_id": "MDU6TGFiZWwxMzQ4NTY3Njk0",
+   "url": "https://api.github.com/repos/psf/black/labels/C:%20configuration",
+   "name": "C: configuration",
+   "color": "16BC84",
+   "default": false,
+   "description": "CLI and configuration",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

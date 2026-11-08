@@ -1,0 +1,7 @@
+{
+ "number": 1034,
+ "title": "dateparser.parse() prefers current year also when 'STRICT_PARSING' is True",
+ "body": "When I use the `dateparser.parse()` functionality I expect it to behave the same way for two different input dates that are off by one year. However, based on the current implementation it seems to prefer the current year and detect that in a string. This can be seen in the following comparison:\r\n\r\n```python\r\n>>> dateparser.parse('03/06/2020a', settings={'STRICT_PARSING':True})\r\ndatetime.datetime(2, 1, 4, 9, 31, 4, 821531)\r\n>>> dateparser.parse('03/06/2022a', settings={'STRICT_PARSING':True})\r\ndatetime.datetime(2022, 6, 3, 0, 0)\r\n```\r\n\r\nThe same input string, with the only difference of the year `2022a` instead of `2020a` or `2021a` will be parsed correctly if it is the current year. However, this is not deterministic and IMO not expected behavior, as the result will change depending on the current year of the localization.\r\n\r\nThis applies to the default settings as well as the `{'STRICT_PARSING':True}` settings.\r\n\r\nCould you please advise with which settings I could achieve a deterministic result here? Or ideally improve the implementation here / guide me towards where I could contribute and fix this issue?",
+ "html_url": "https://github.com/scrapinghub/dateparser/issues/1034",
+ "labels": []
+}

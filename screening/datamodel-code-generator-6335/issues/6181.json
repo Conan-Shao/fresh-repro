@@ -1,0 +1,19 @@
+{
+ "number": 6181,
+ "title": "A bare `\\r` in `--custom-file-header` is written raw into the generated file",
+ "body": "Split out of #4497.\n\nRepro:\n\n```\ndatamodel-codegen --input m.json --input-file-type jsonschema --output h.py --formatters builtin \\\n  --custom-file-header \"$(printf '# a\\r# b')\"\nhead -c 12 h.py | od -c\n```\n\nActual: the file starts with `# a\\r# b\\n\\n`. A bare carriage return is a line break for some editors and tools but not for Python, so `# b` is read as part of the first comment line and the header shows differently depending on the tool.\n\nExpected: a bare `\\r` is normalized to the file's newline, as the other line breaks in a header are.\n\nSeen on main 18037efa3.\n",
+ "html_url": "https://github.com/datamodel-code-generator/datamodel-code-generator/issues/6181",
+ "labels": [
+  {
+   "id": 1381673233,
+   "node_id": "MDU6TGFiZWwxMzgxNjczMjMz",
+   "url": "https://api.github.com/repos/datamodel-code-generator/datamodel-code-generator/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

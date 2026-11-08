@@ -1,0 +1,30 @@
+{
+ "number": 5094,
+ "title": "Windows: Claude Code project MCP servers are not discovered",
+ "body": "## Problem\n\nOn Windows, Claude Code writes `~/.claude.json` `projects` keys with forward slashes (`C:/Users/.../my-project`). FastMCP discovery compared that key to `str(Path.resolve())`, which uses backslashes (`C:\\Users\\...\\my-project`), so project-scoped `mcpServers` were skipped.\n\n## Expected\n\n`fastmcp` discovery should find the project-scoped servers for the current directory.\n\n## Actual\n\nOnly global `mcpServers` are found. Project-scoped entries are ignored even though the path is the same directory.\n\n## Repro\n\n1. On Windows, have Claude Code add an MCP server to a project (or write `~/.claude.json` with a `projects` key from `Path.resolve().as_posix()`).\n2. From that project directory, run FastMCP discovery / `fastmcp` CLI that scans Claude Code config.\n3. The project server is missing.\n\nI reproduced this locally: `stored == str(project.resolve())` is `False` when `stored` is the POSIX form Claude Code writes.\n\nDrafted with LLM assistance after reproducing the mismatch on Windows.",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5094",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

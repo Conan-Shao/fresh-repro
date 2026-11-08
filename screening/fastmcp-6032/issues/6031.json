@@ -1,0 +1,30 @@
+{
+ "number": 6031,
+ "title": "generate-cli commands fail for a tool with a parameter named json",
+ "body": "### What happened?\n\nWhen a tool has a parameter called `json`, its generated command fails before calling the server as soon as a JSON value is passed, whether to `json` itself or to another object or array parameter of the same tool. `json` is a common name for a request body.\n\nWith the server below saved as `server.py`:\n\n```bash\nfastmcp generate-cli server.py cli.py --no-skill\npython cli.py call-tool post --url http://x --json '{\"a\": 1}'\n```\n\n```\n  File \"cli.py\", line 190, in post\n    json_parsed = json.loads(json) if isinstance(json, str) else json\n                  ^^^^^^^^^^\nAttributeError: 'str' object has no attribute 'loads'\n```\n\nExpected: the command calls the tool with `json={\"a\": 1}` and prints the result, as it does when the parameter has any other name.\n\nIt also fails on `main` (6d665f0f), where the failing line is `json = json.loads(json) if isinstance(json, str) else json`.\n\n### Example Code\n\n```python\nfrom fastmcp import FastMCP\n\nmcp = FastMCP(\"Requests\")\n\n\n@mcp.tool\ndef post(url: str, json: dict) -> dict:\n    return {\"url\": url, \"json\": json}\n\n\nif __name__ == \"__main__\":\n    mcp.run()\n```\n\n### Version Information\n\n```\nFastMCP version:                                                           4.1.3\nMCP version:                                                               2.3.0\nPython version:                                                          3.12.12\nPlatform:                                           macOS-26.6.2-arm64-arm-64bit\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6031",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

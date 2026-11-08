@@ -1,0 +1,30 @@
+{
+ "number": 6055,
+ "title": "generate-cli: a tool named `app` breaks every command, including `--help`",
+ "body": "### What happened?\n\nIf a server has a tool named `app`, every command of the generated CLI fails, even `--help`. Tools named `console` or `Client` make every tool call fail, and a tool named `list` can stop the script from loading.\n\nWith the server below saved as `server.py`:\n\n```bash\nfastmcp generate-cli server.py cli.py --no-skill\npython cli.py --help\n```\n\n```\n  File \"cli.py\", line 188, in <module>\n    app()\nTypeError: app() missing 1 required keyword-only argument: 'name'\n```\n\nExpected: the usual help, and `python cli.py call-tool app --name Notes` calls the tool, as it does for a tool with any other name.\n\nIt also fails on `main` (57ff608e).\n\n### Example Code\n\n```python\nfrom fastmcp import FastMCP\n\nmcp = FastMCP(\"Desktop\")\n\n\n@mcp.tool\ndef app(name: str) -> str:\n    \"\"\"Open an app.\"\"\"\n    return f\"opened {name}\"\n\n\nif __name__ == \"__main__\":\n    mcp.run()\n```\n\n### Version Information\n\n```\nFastMCP version:                                                           4.1.4\nMCP version:                                                               2.3.0\nPython version:                                                          3.12.12\nPlatform:                                           macOS-26.6.2-arm64-arm-64bit\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6055",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

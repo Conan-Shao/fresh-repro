@@ -1,0 +1,7 @@
+{
+ "number": 3320,
+ "title": "Move header and body checks to sans-IO `Response`",
+ "body": "Similar to `apply_conditions` and `apply_range`, add a `_prepare_response` method to remove headers and body based on request method or response status code. That's currently handled during `get_wsgi_headers` and `get_app_iter`, which is specific to WSGI. But it doesn't do any IO (it clears the body, but that's not a read or write to the stream), so it could be a method on the sans-IO base `Response`.\n\nIt seems like most WSGI and ASGI servers handle this, but given that it's not part of the spec we can't safely assume that all do, some might assume the app does it. Also, `Response.from_app` and some other utilities can run another WSGI app internally, so it's probably better to produce a \"valid\" response in that case.\n\nThe method would be private, to be called by the response class at the start of `get_wsgi_response` and whatever the ASGI equivalent would be.",
+ "html_url": "https://github.com/pallets/werkzeug/issues/3320",
+ "labels": []
+}

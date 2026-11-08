@@ -1,0 +1,30 @@
+{
+ "number": 4897,
+ "title": "from_openapi: non-string header parameters raise TypeError, array path parameters sent as Python repr",
+ "body": "### What happened?\n\nWith a server built by `FastMCP.from_openapi()`, header and path parameters only work when the value is a string.\n\n- A header parameter declared as `boolean`, `integer` or `array` makes the tool call fail with `TypeError: Header value must be str or bytes`, so any tool with such a header is unusable.\n- An array path parameter is sent as the Python repr of the list: `/items/%5B1%2C%202%2C%203%5D` instead of `/items/1,2,3`. A boolean path parameter is sent as `True` rather than `true`.\n\nQuery parameters with the same types are serialized correctly (`?verbose=true`, `?ids=1&ids=2`), and cookies are stringified before the request is built, so I expected headers and path segments to get the same treatment: OpenAPI `simple` style for arrays (`a,b`) and `true`/`false` for booleans.\n\n### Example Code\n\n```Python\nimport asyncio\n\nimport httpx2\nfrom fastmcp import Client, FastMCP\n\nspec = {\n    \"openapi\": \"3.1.0\",\n    \"info\": {\"title\": \"demo\", \"version\": \"1\"},\n    \"paths\": {\n        \"/items/{ids}\": {\n            \"get\": {\n                \"operationId\": \"get_items\",\n                \"parameters\": [\n                    {\"name\": \"ids\", \"in\": \"path\", \"required\": True,\n                     \"schema\": {\"type\": \"array\", \"items\": {\"type\": \"integer\"}}},\n                    {\"name\": \"X-Dry-Run\", \"in\": \"header\", \"schema\": {\"type\": \"boolean\"}},\n                    {\"name\": \"X-Tags\", \"in\": \"header\",\n                     \"schema\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}},\n                    {\"name\": \"verbose\", \"in\": \"query\", \"schema\": {\"type\": \"boolean\"}},\n                ],\n                \"responses\": {\"200\": {\"description\": \"ok\"}},\n            }\n        }\n    },\n}\n\n\nasync def echo(request: httpx2.Request) -> httpx2.Response:\n    headers = {k: v for k, v in request.headers.items() if k.startswith(\"x-\")}\n    return httpx2.Response(200, json={\"url\": str(request.url), \"headers\": headers})\n\n\nasync def demo():\n    http = httpx2.AsyncClient(transport=httpx2.MockTransport(echo), base_url=\"http://api\")\n    mcp = FastMCP.from_openapi(openapi_spec=spec, client=http)\n    async with Client(mcp) as client:\n        for args in [\n            {\"ids\": [1, 2, 3], \"verbose\": True},\n            {\"ids\": [1], \"X-Dry-Run\": True},\n            {\"ids\": [1], \"X-Tags\": [\"a\", \"b\"]},\n        ]:\n            try:\n                result = await client.call_tool(\"get_items\", args)\n                print(args, \"->\", result.structured_content)\n            except Exception as exc:\n                print(args, \"->\", type(exc).__name__, str(exc).splitlines()[-1])\n\n\nif __name__ == \"__main__\":\n    asyncio.run(demo())\n```\n\nOutput:\n\n```text\n{'ids': [1, 2, 3], 'verbose': True} -> {'url': 'http://api/items/%5B1%2C%202%2C%203%5D?verbose=true', 'headers': {}}\n{'ids': [1], 'X-Dry-Run': True} -> ToolError Error calling tool 'get_items': Error building request for GET /items/{ids}: TypeError: Header value must be str or bytes, not <class 'bool'>\n{'ids': [1], 'X-Tags': ['a', 'b']} -> ToolError Error calling tool 'get_items': Error building request for GET /items/{ids}: TypeError: Header value must be str or bytes, not <class 'list'>\n```\n\nExpected: `http://api/items/1,2,3?verbose=true`, and the two header calls succeeding with `x-dry-run: true` and `x-tags: a,b`.\n\n### Version Information\n\n```Text\nFastMCP version:                                      4.0.0b4.dev11+49ff7f56\nMCP version:                                                           2.0.0\nPython version:                                                      3.12.13\nPlatform:                                       macOS-26.5.1-arm64-arm-64bit\n```\n\nThe relevant code is unchanged in v3.4.7, so the 3.x line should behave the same.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/4897",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

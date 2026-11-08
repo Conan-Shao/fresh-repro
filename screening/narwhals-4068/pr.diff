@@ -1,0 +1,280 @@
+diff --git a/src/narwhals/_native.py b/src/narwhals/_native.py
+index c85ccb7250..ec6a4cd404 100644
+--- a/src/narwhals/_native.py
++++ b/src/narwhals/_native.py
+@@ -104,12 +104,12 @@ class NativeDask(NativeLazyFrame, Protocol):
+ 
+ from __future__ import annotations
+ 
+-import sys
+ from collections.abc import Callable, Collection, Iterable, Sized
+ from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
+ 
+ from narwhals.dependencies import (
+     IMPORT_HOOKS,
++    _get_imported_module,
+     get_cudf,
+     get_modin,
+     get_pandas,
+@@ -415,7 +415,7 @@ def is_native_pandas(obj: Any) -> TypeIs[NativePandas]:
+     return (
+         (pd := get_pandas()) is not None and isinstance(obj, (pd.DataFrame, pd.Series))
+     ) or any(
+-        (mod := sys.modules.get(module_name, None)) is not None
++        (mod := _get_imported_module(module_name)) is not None
+         and isinstance(obj, (mod.pandas.DataFrame, mod.pandas.Series))
+         for module_name in IMPORT_HOOKS
+     )
+diff --git a/src/narwhals/dependencies.py b/src/narwhals/dependencies.py
+index 3b1f9ae760..21106f2225 100644
+--- a/src/narwhals/dependencies.py
++++ b/src/narwhals/dependencies.py
+@@ -1,6 +1,6 @@
+ # pandas / Polars / etc. : if a user passes a dataframe from one of these
+ # libraries, it means they must already have imported the given module.
+-# So, we can just check sys.modules.
++# So, we can just check sys.modules (once the module has finished importing).
+ from __future__ import annotations
+ 
+ import sys
+@@ -9,6 +9,7 @@
+ from narwhals._exceptions import issue_warning
+ 
+ if TYPE_CHECKING:
++    from types import ModuleType
+     from typing import TypeGuard
+ 
+     import cudf
+@@ -46,86 +47,99 @@
+ IMPORT_HOOKS = frozenset(["fireducks"])
+ 
+ 
++def _get_imported_module(name: str, /) -> ModuleType | None:
++    """Get module `name` if it has finished importing, else return None."""
++    module = sys.modules.get(name)
++    # A module enters `sys.modules` before its body runs, so another thread can see it
++    # half-built (#4067). Same check CPython's import system makes, see
++    # `importlib._bootstrap._find_and_load`.
++    if module is not None and getattr(
++        getattr(module, "__spec__", None), "_initializing", False
++    ):
++        return None
++    return module
++
++
+ def get_polars() -> Any:
+     """Get Polars module (if already imported - else return None)."""
+-    return sys.modules.get("polars", None)
++    return _get_imported_module("polars")
+ 
+ 
+ def get_pandas() -> Any:
+     """Get pandas module (if already imported - else return None)."""
+-    return sys.modules.get("pandas", None)
++    return _get_imported_module("pandas")
+ 
+ 
+ def get_modin() -> Any:  # pragma: no cover
+     """Get modin.pandas module (if already imported - else return None)."""
+-    return sys.modules.get("modin.pandas", None)
++    return _get_imported_module("modin.pandas")
+ 
+ 
+ def get_cudf() -> Any:
+     """Get cudf module (if already imported - else return None)."""
+-    return sys.modules.get("cudf", None)
++    return _get_imported_module("cudf")
+ 
+ 
+ def get_cupy() -> Any:
+     """Get cupy module (if already imported - else return None)."""
+-    return sys.modules.get("cupy", None)
++    return _get_imported_module("cupy")
+ 
+ 
+ def get_pyarrow() -> Any:  # pragma: no cover
+     """Get pyarrow module (if already imported - else return None)."""
+-    return sys.modules.get("pyarrow", None)
++    return _get_imported_module("pyarrow")
+ 
+ 
+ def get_numpy() -> Any:
+     """Get numpy module (if already imported - else return None)."""
+-    return sys.modules.get("numpy", None)
++    return _get_imported_module("numpy")
+ 
+ 
+ def get_dask() -> Any:  # pragma: no cover
+     """Get dask (if already imported - else return None)."""
+-    return sys.modules.get("dask", None)
++    return _get_imported_module("dask")
+ 
+ 
+ def get_dask_dataframe() -> Any:
+     """Get dask.dataframe module (if already imported - else return None)."""
+-    return sys.modules.get("dask.dataframe", None)
++    return _get_imported_module("dask.dataframe")
+ 
+ 
+ def get_duckdb() -> Any:
+     """Get duckdb module (if already imported - else return None)."""
+-    return sys.modules.get("duckdb", None)
++    return _get_imported_module("duckdb")
+ 
+ 
+ def get_ibis() -> Any:
+     """Get ibis module (if already imported - else return None)."""
+-    return sys.modules.get("ibis", None)
++    return _get_imported_module("ibis")
+ 
+ 
+ def get_dask_expr() -> Any:  # pragma: no cover
+     """Get dask_expr module (if already imported - else return None)."""
+     if (dd := get_dask_dataframe()) is not None and hasattr(dd, "dask_expr"):
+         return dd.dask_expr
+-    return sys.modules.get("dask_expr", None)
++    return _get_imported_module("dask_expr")
+ 
+ 
+ def get_pyspark() -> Any:  # pragma: no cover
+     """Get pyspark module (if already imported - else return None)."""
+-    return sys.modules.get("pyspark", None)
++    return _get_imported_module("pyspark")
+ 
+ 
+ def get_pyspark_sql() -> Any:
+     """Get pyspark.sql module (if already imported - else return None)."""
+-    return sys.modules.get("pyspark.sql", None)
++    return _get_imported_module("pyspark.sql")
+ 
+ 
+ def get_pyspark_connect() -> Any:
+     """Get pyspark.sql.connect module (if already imported - else return None)."""
+-    return sys.modules.get("pyspark.sql.connect", None)
++    return _get_imported_module("pyspark.sql.connect")
+ 
+ 
+ def get_sqlframe() -> Any:
+     """Get sqlframe module (if already imported - else return None)."""
+-    return sys.modules.get("sqlframe", None)
++    return _get_imported_module("sqlframe")
+ 
+ 
+ def _warn_if_narwhals_df_or_lf(frame: Any, /) -> None:
+@@ -157,7 +171,7 @@ def _warn_if_narwhals_series(ser: Any, /) -> None:
+ def _is_pandas_dataframe(df: Any) -> TypeIs[pd.DataFrame]:
+     """Check whether `df` is a pandas DataFrame without importing pandas."""
+     return ((pd := get_pandas()) is not None and isinstance(df, pd.DataFrame)) or any(
+-        (mod := sys.modules.get(module_name, None)) is not None
++        (mod := _get_imported_module(module_name)) is not None
+         and isinstance(df, mod.pandas.DataFrame)
+         for module_name in IMPORT_HOOKS
+     )
+@@ -176,7 +190,7 @@ def is_pandas_dataframe(df: Any) -> TypeIs[pd.DataFrame]:
+ def _is_pandas_series(ser: Any) -> TypeIs[pd.Series[Any]]:
+     """Check whether `ser` is a pandas Series without importing pandas."""
+     return ((pd := get_pandas()) is not None and isinstance(ser, pd.Series)) or any(
+-        (mod := sys.modules.get(module_name, None)) is not None
++        (mod := _get_imported_module(module_name)) is not None
+         and isinstance(ser, mod.pandas.Series)
+         for module_name in IMPORT_HOOKS
+     )
+@@ -195,7 +209,7 @@ def is_pandas_series(ser: Any) -> TypeIs[pd.Series[Any]]:
+ def is_pandas_index(index: Any) -> TypeIs[pd.Index[Any]]:
+     """Check whether `index` is a pandas Index without importing pandas."""
+     return ((pd := get_pandas()) is not None and isinstance(index, pd.Index)) or any(
+-        (mod := sys.modules.get(module_name, None)) is not None
++        (mod := _get_imported_module(module_name)) is not None
+         and isinstance(index, mod.pandas.Index)
+         for module_name in IMPORT_HOOKS
+     )
+diff --git a/src/narwhals/plugins.py b/src/narwhals/plugins.py
+index deacfff934..3ce210f318 100644
+--- a/src/narwhals/plugins.py
++++ b/src/narwhals/plugins.py
+@@ -13,7 +13,6 @@
+ 
+ from __future__ import annotations
+ 
+-import sys
+ from functools import cache
+ from types import ModuleType
+ from typing import TYPE_CHECKING, Any, Protocol, cast
+@@ -21,6 +20,7 @@
+ from narwhals._compliant import CompliantNamespace, EagerNamespace
+ from narwhals._typing import PluginName
+ from narwhals._typing_compat import TypeVar
++from narwhals.dependencies import _get_imported_module
+ from narwhals.exceptions import PluginError
+ 
+ if TYPE_CHECKING:
+@@ -224,7 +224,7 @@ def _might_be(cls: type, type_: str) -> bool:  # pragma: no cover
+ def _is_native_plugin(native_object: Any, plugin: Plugin) -> bool:
+     pkg = plugin.NATIVE_PACKAGE
+     return (
+-        sys.modules.get(pkg) is not None
++        _get_imported_module(pkg) is not None
+         and _might_be(type(native_object), pkg)  # type: ignore[arg-type]
+         and plugin.is_native(native_object)
+     )
+diff --git a/tests/dependencies/module_being_imported_test.py b/tests/dependencies/module_being_imported_test.py
+new file mode 100644
+index 0000000000..bc093d5793
+--- /dev/null
++++ b/tests/dependencies/module_being_imported_test.py
+@@ -0,0 +1,55 @@
++from __future__ import annotations
++
++import importlib
++import sys
++from importlib.machinery import ModuleSpec
++from types import ModuleType
++from typing import TYPE_CHECKING
++
++import pytest
++
++import narwhals as nw
++from narwhals.dependencies import (
++    _get_imported_module,
++    is_into_dataframe,
++    is_into_series,
++    is_pandas_index,
++)
++
++if TYPE_CHECKING:
++    from pathlib import Path
++
++
++def test_get_imported_module_during_real_import(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    # Fails if CPython stops setting the private `__spec__._initializing` we rely on.
++    name = "narwhals_module_being_imported_probe"
++    (tmp_path / f"{name}.py").write_text(
++        "from narwhals.dependencies import _get_imported_module\n"
++        "SEEN_DURING_IMPORT = _get_imported_module(__name__)\n"
++    )
++    monkeypatch.syspath_prepend(tmp_path)
++    try:
++        module = importlib.import_module(name)
++        assert module.SEEN_DURING_IMPORT is None
++        assert _get_imported_module(name) is module
++    finally:
++        sys.modules.pop(name, None)
++
++
++@pytest.mark.parametrize("name", ["pandas", "fireducks"])
++def test_detection_skips_module_being_imported(
++    monkeypatch: pytest.MonkeyPatch, name: str
++) -> None:
++    # https://github.com/narwhals-dev/narwhals/issues/4067
++    module = ModuleType(name)
++    module.__spec__ = ModuleSpec(name, loader=None)
++    module.__spec__._initializing = True  # type: ignore[attr-defined]
++    monkeypatch.setitem(sys.modules, name, module)
++
++    obj = object()
++    assert not is_into_dataframe(obj)
++    assert not is_into_series(obj)
++    assert not is_pandas_index(obj)
++    assert nw.from_native(obj, pass_through=True) is obj

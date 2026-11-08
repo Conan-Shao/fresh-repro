@@ -1,0 +1,19 @@
+{
+ "number": 5981,
+ "title": "A pattern with an escaped quote followed by Python-like text breaks the generated module",
+ "body": "A `pattern` that has an escaped quote (`\\'`) followed by text that parses as Python breaks the generated module (pydantic v2, `constr`). It only works by chance when the text after the quote is not valid Python.\n\n## Reproduction\n\n```console\n$ python -c 'import json; json.dump({\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\",\"pattern\":\"x\\\\'\"'\"' #\"}}}, open(\"q1.json\",\"w\"))'\n$ datamodel-codegen --input q1.json --input-file-type jsonschema --output-model-type pydantic_v2.BaseModel\n    a: constr(pattern=r'x\\\\' #') | None = None\n```\n\nThe comment swallows `)`, so the module does not parse (`SyntaxError: '(' was never closed`).\n\nWith the pattern `x\\' if 1 else 2 #`, generation fails instead:\n\n```\nValueError: malformed node or string on line 1: IfExp(...)\n```\n\n## Cause\n\n`model/pydantic_v2/types.py:_get_regex_literal` decides whether to write a raw literal by running `ast.literal_eval` on the candidate `r'...'` text. Whether that parses depends on the text after the quote (and, for NUL, on the Python version, #5640), not on whether the raw literal spells the pattern.\n",
+ "html_url": "https://github.com/datamodel-code-generator/datamodel-code-generator/issues/5981",
+ "labels": [
+  {
+   "id": 1381673233,
+   "node_id": "MDU6TGFiZWwxMzgxNjczMjMz",
+   "url": "https://api.github.com/repos/datamodel-code-generator/datamodel-code-generator/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

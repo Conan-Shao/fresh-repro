@@ -1,0 +1,7 @@
+{
+ "number": 8916,
+ "title": "Snowflake: support IGNORE GRANTS in CREATE OR REPLACE",
+ "body": "**Fully reproducible code snippet**\n\n```sql\nCREATE OR REPLACE VIEW v IGNORE GRANTS AS SELECT 1 AS a\n```\n\nfalls back to exp.Command:\n'CREATE OR REPLACE VIEW v IGNORE GRANTS AS SELECT 1 AS a' contains unsupported syntax.\nFalling back to parsing as a 'Command'.\n\n`COPY GRANTS` already works, so this is specifically the new `IGNORE GRANTS` variant.\n\n```python\nfrom sqlglot.dialects import snowflake\n\nsql = \"CREATE OR REPLACE VIEW v IGNORE GRANTS AS SELECT 1 AS a\"\ndialect = snowflake.Snowflake()\nparsed = dialect.parser().parse(dialect.tokenizer().tokenize(sql), sql)\n\nprint([type(p).__name__ for p in parsed])\n# Actual:   ['Command']\n# Expected: ['Create']\n```\n\nMinimal testcase\n\n```python\nimport sqlglot\nfrom sqlglot import exp\n\ndef test_snowflake_ignore_grants():\n    parsed = sqlglot.parse_one(\n        \"CREATE OR REPLACE VIEW v IGNORE GRANTS AS SELECT 1 AS a\",\n        read=\"snowflake\",\n    )\n    assert isinstance(parsed, exp.Create)\n    assert \"IGNORE GRANTS\" in parsed.sql(\"snowflake\")\n    assert \"COPY GRANTS\" not in parsed.sql(\"snowflake\")\n```\n\nSnowflake BCR 2433 (2026_08 bundle) makes CREATE OR REPLACE copy grants from the replaced object by default and adds IGNORE GRANTS as the opt-out:\n- https://docs.snowflake.com/en/release-notes/bcr-bundles/2026_08/bcr-2433\n\nWill work on a fix",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/8916",
+ "labels": []
+}

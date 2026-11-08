@@ -1,0 +1,19 @@
+{
+ "number": 459,
+ "title": "French lundi prochain à midi not parsed",
+ "body": "Tried to parse \"lundi prochain à midi\" and returned None.\r\ndateparser.parse(\"lundi prochain à midi\", languages=['fr'])",
+ "html_url": "https://github.com/scrapinghub/dateparser/issues/459",
+ "labels": [
+  {
+   "id": 1232887098,
+   "node_id": "MDU6TGFiZWwxMjMyODg3MDk4",
+   "url": "https://api.github.com/repos/scrapinghub/dateparser/labels/Type:%20Bug%20-%20Language",
+   "name": "Type: Bug - Language",
+   "color": "68d8bc",
+   "default": false,
+   "description": "Subtype of bug, related to language data",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

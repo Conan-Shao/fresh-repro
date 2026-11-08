@@ -13,6 +13,7 @@ from freshrepro.screening import (
     make_tasks,
     new_test_ids,
     read_decisions,
+    read_rough,
     split_diff,
     write_sheet,
 )
@@ -216,8 +217,9 @@ def test_sheet_shows_what_a_reviewer_needs(tmp_path, pr_diff):
     assert "还没拉到 issue 和 diff" in text  # widget-14 没 fetch
     assert "unverified" in text and "src/calc/_speed.c" in text and "#8、#9" in text
     rows = decisions.read_text().splitlines()
-    assert rows[0] == "id\trepo\tkeep\tbug_type\tnote"
-    assert rows[1:] == ["widget-12\tacme/widget\t\t\t", "widget-14\tacme/widget\t\t\t"]
+    assert rows[0] == "id\trepo\tkeep\tbug_type\tnote\tclaude"
+    assert rows[1:] == ["widget-12\tacme/widget\t\t\t\t", "widget-14\tacme/widget\t\t\t\t"]
+    assert "Claude 粗筛" not in text  # 没有 rough.tsv 就不显示
 
 
 def test_sheet_keeps_decisions_already_made(tmp_path, pr_diff):
@@ -227,7 +229,7 @@ def test_sheet_keeps_decisions_already_made(tmp_path, pr_diff):
     write_sheet([_candidate(), _candidate(id="widget-15", pr=15)], out)
     rows = decisions.read_text().splitlines()
     assert rows[1] == "widget-12\tacme/widget\ty\tlogic\tok"
-    assert rows[2] == "widget-15\tacme/widget\t\t\t"
+    assert rows[2] == "widget-15\tacme/widget\t\t\t\t"
 
 
 def test_read_decisions_checks_values(tmp_path):
@@ -245,6 +247,71 @@ def test_read_decisions_checks_values(tmp_path):
     assert "a-2" in text and "keep" in text and "a-3" in text and "logik" in text
     path.write_text("id\trepo\tkeep\tbug_type\tnote\na-1\tx/a\ty\tlogic\t\na-4\tx/a\tn\t\t\n")
     assert read_decisions(path) == {"a-1": ("y", "logic", ""), "a-4": ("n", "", "")}
+
+
+def _rough(out, *rows):
+    (out / "rough.tsv").write_text(
+        "id\tsuggest\tscore\tbug_type\treason\n" + "".join(f"{r}\n" for r in rows)
+    )
+
+
+def test_sheet_shows_rough_suggestions_and_sorts_by_them(tmp_path, pr_diff):
+    out, _, _ = _fetched(tmp_path, pr_diff)
+    candidates = [
+        _candidate(),
+        _candidate(id="widget-14", pr=14),
+        _candidate(id="widget-15", pr=15),
+        _candidate(id="widget-16", pr=16),
+        _candidate(id="gadget-3", repo="acme/gadget", pr=3),
+    ]
+    _rough(
+        out,
+        "widget-12\tn\t\t\t功能请求，不是 bug",
+        "widget-14\ty\t3\tlogic\tissue 有复现",
+        "widget-15\ty\t5\tboundary\t最小复现，修 1 行",
+        "gadget-3\t?\t2\tother\t期望行为没说清",
+    )
+    sheet, decisions = write_sheet(candidates, out)
+    text = sheet.read_text()
+    # 按仓库分组，组内 y（分高的在前）、?、n、没粗筛的
+    order = [text.index(f"## {cid}\n") for cid in
+             ("gadget-3", "widget-15", "widget-14", "widget-12", "widget-16")]  # fmt: skip
+    assert order == sorted(order)
+    assert "- Claude 粗筛：y（5 分，boundary）：最小复现，修 1 行" in text
+    assert "- Claude 粗筛：n：功能请求，不是 bug" in text
+    assert "- Claude 粗筛：没有" in text
+    assert "| acme/widget | 4 | 2 | 0 | 1 |" in text and "| acme/gadget | 1 | 0 | 1 | 0 |" in text
+    assert "只是参考" in text
+    rows = decisions.read_text().splitlines()
+    assert [r.split("\t")[0] for r in rows[1:]] == [
+        "gadget-3", "widget-15", "widget-14", "widget-12", "widget-16"
+    ]  # fmt: skip
+    # keep 留给人填，bug_type 也不预填；粗筛结果放在最后一列
+    assert rows[2] == "widget-15\tacme/widget\t\t\t\ty 5 boundary"
+    assert rows[4] == "widget-12\tacme/widget\t\t\t\tn"
+    assert read_decisions(decisions)["widget-15"] == ("", "", "")
+
+
+def test_read_rough_checks_values(tmp_path):
+    path = tmp_path / "rough.tsv"
+    path.write_text(
+        "id\tsuggest\tscore\tbug_type\treason\n"
+        "a-1\ty\t4\tlogic\tok\n"
+        "a-2\tmaybe\t\t\t\n"
+        "a-3\ty\t6\tlogic\t\n"
+        "a-4\t?\tx\tlogik\t\n"
+        "a-1\tn\t\t\t\n"
+    )
+    with pytest.raises(ValueError) as info:
+        read_rough(path)
+    text = str(info.value)
+    for bad in ("a-2", "maybe", "a-3", "6", "a-4", "logik", "listed twice"):
+        assert bad in text
+    path.write_text(
+        "id\tsuggest\tscore\tbug_type\treason\na-1\ty\t4\tlogic\tok\na-5\tn\t\t\t不是 bug\n"
+    )
+    rough = read_rough(path)
+    assert rough["a-1"] == ("y", 4, "logic", "ok") and rough["a-5"] == ("n", None, "", "不是 bug")
 
 
 # --- 生成题目 -----------------------------------------------------------------------

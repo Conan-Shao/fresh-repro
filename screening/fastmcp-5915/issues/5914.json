@@ -1,0 +1,30 @@
+{
+ "number": 5914,
+ "title": "ctx.info(), ctx.warning() and ctx.error() print a DEBUG line to the server log at the default log level",
+ "body": "The logging guide says that messages sent to clients with `ctx.log()` and its helpers are also logged to the `fastmcp.server.context.to_client` logger at `DEBUG` level, and that you have to enable debug logging on that logger to see them. In practice only `ctx.debug()` behaves that way. Every call to `ctx.info()`, `ctx.warning()` or `ctx.error()` prints a line labelled DEBUG to the server's log with the default INFO level. On a stdio server that is extra noise on stderr, and the DEBUG label is wrong for anyone reading a log that is set to INFO.\n\nReproduction:\n\n```python\nimport asyncio\n\nfrom fastmcp import Client, Context, FastMCP\n\nmcp = FastMCP(\"demo\")\n\n\n@mcp.tool\nasync def greet(ctx: Context) -> str:\n    await ctx.info(\"hello\")\n    await ctx.warning(\"hello\")\n    await ctx.error(\"hello\")\n    return \"ok\"\n\n\nasync def ignore(message) -> None:\n    pass\n\n\nasync def main() -> None:\n    async with Client(mcp, log_handler=ignore) as client:\n        await client.call_tool(\"greet\", {})\n\n\nasyncio.run(main())\n```\n\nRun it with `python -W ignore repro.py` and default settings.\n\nActual output:\n\n```\n[10/20/26 01:27:09] DEBUG    Sending INFO to client: hello      context.py:1379\n                    DEBUG    Sending WARNING to client: hello   context.py:1379\n                    DEBUG    Sending ERROR to client: hello     context.py:1379\n```\n\nExpected: nothing is printed until DEBUG is enabled on the `fastmcp.server.context.to_client` logger, as the logging guide describes, and then each message appears once, labelled DEBUG.\n\nThe `to_client` logger is clamped so that every record is lowered to DEBUG, but `Logger.log()` has already checked the original level by then, so the lowered record reaches the handlers although the logger is not enabled for DEBUG.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5914",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

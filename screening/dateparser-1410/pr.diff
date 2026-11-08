@@ -1,0 +1,68 @@
+diff --git a/dateparser/freshness_date_parser.py b/dateparser/freshness_date_parser.py
+index 593ad73ca..f7da3eda9 100644
+--- a/dateparser/freshness_date_parser.py
++++ b/dateparser/freshness_date_parser.py
+@@ -22,7 +22,12 @@
+     from .date import DateData
+ 
+ _UNITS = r"century|decade|fortnight|year|month|week|day|hour|minute|second"
+-PATTERN = re.compile(rf"([+-]?\s*\d++[.,]?\d*+)\s*({_UNITS})\b", re.I | re.S | re.U)
++# A number that continues a date or a time, e.g. the year in "03/06/2020 year",
++# is not a quantity, and a string with one is not a relative date.
++PATTERN = re.compile(
++    rf"(?<![\d/.:])([+-]?\s*\d++[.,]?\d*+)\s*({_UNITS})\b", re.I | re.S | re.U
++)
++_GLUED_QUANTITY = re.compile(rf"\d\s*(?:{_UNITS})\b", re.I)
+ # "the 1st of last month" translates to " 1 1 month ago".
+ _DAY_OF_MONTH = re.compile(r"^\s*(\d{1,2})\s+(?=(?:in\s+)?\d+\s+month\b)")
+ 
+@@ -33,6 +38,9 @@ class FreshnessDateDataParser:
+     def _are_all_words_units(self, date_string: str) -> bool:
+         skip = [_UNITS, r"ago|in|\d+", r":|[ap]m"]
+ 
++        if _GLUED_QUANTITY.search(PATTERN.sub("", date_string)):
++            return False
++
+         date_string = re.sub(r"\s+", " ", date_string.strip())
+ 
+         words = [x for x in re.split(r"\W", date_string) if x]
+diff --git a/tests/test_date_parser.py b/tests/test_date_parser.py
+index 8583fb2cf..453b5b41f 100644
+--- a/tests/test_date_parser.py
++++ b/tests/test_date_parser.py
+@@ -253,6 +253,10 @@ def setUp(self) -> None:
+             param("12-12 июня 2021", datetime(2021, 6, 12, 0, 0)),
+             param("5-5 juin 2021", datetime(2021, 6, 5, 0, 0)),
+             param("12 - 14 czerwca 2021", datetime(2021, 6, 12, 0, 0)),
++            param("03/06/2010a", datetime(2010, 6, 3, 0, 0)),
++            param("01.02.2011, godz. 08:39", datetime(2011, 2, 1, 8, 39)),
++            param("22/09/2010 alle ore 14:31", datetime(2010, 9, 22, 14, 31)),
++            param("28/08/2012 20:43h", datetime(2012, 8, 28, 20, 43)),
+         ]
+     )
+     def test_dates_parsing(self, date_string: str, expected: datetime) -> None:
+diff --git a/tests/test_freshness_date_parser.py b/tests/test_freshness_date_parser.py
+index 710c68522..08989a9ee 100644
+--- a/tests/test_freshness_date_parser.py
++++ b/tests/test_freshness_date_parser.py
+@@ -2580,6 +2580,20 @@ def test_freshness_date_with_to_timezone_setting(self) -> None:
+         self.assertEqual(result.date(), date(2014, 9, 1))
+         self.assertEqual(result.time(), time(14, 29))
+ 
++    @parameterized.expand(
++        [
++            param("03/06/2010 year"),
++            param("01.02.2021 hour 08:39"),
++            param(":9 month 24 day"),
++        ]
++    )
++    def test_number_continuing_a_date_is_not_a_quantity(self, date_string: str) -> None:
++        parser = dateparser.freshness_date_parser.FreshnessDateDataParser()
++        result = parser.get_date_data(
++            date_string, settings.replace(RELATIVE_BASE=datetime(2014, 9, 1, 10, 30))
++        )
++        self.assertIsNone(result["date_obj"])
++
+     @parameterized.expand(
+         [
+             param("2 hours ago", "PKT", date(2014, 9, 1), time(13, 30)),

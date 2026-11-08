@@ -1,0 +1,102 @@
+diff --git a/fastmcp_slim/fastmcp/server/context.py b/fastmcp_slim/fastmcp/server/context.py
+index ed5e16467b..921e69a075 100644
+--- a/fastmcp_slim/fastmcp/server/context.py
++++ b/fastmcp_slim/fastmcp/server/context.py
+@@ -118,6 +118,13 @@ class LogData:
+     extra: Mapping[str, Any] | None = None
+ 
+ 
++def _log_record_reserved_keys() -> set[str]:
++    """Names a `LogRecord` already uses; `Logger.log(extra=...)` raises KeyError
++    when `extra` contains one of them. Read from the active record factory, since
++    applications can install one that adds attributes."""
++    return {*logging.makeLogRecord({}).__dict__, "message", "asctime"}
++
++
+ _mcp_level_to_python_level = {
+     "debug": logging.DEBUG,
+     "info": logging.INFO,
+@@ -1344,10 +1351,13 @@ async def _log_to_server_and_client(
+     if logger_name:
+         msg_prefix += f" ({logger_name})"
+ 
++    # The client receives `data.extra` in full; only the server-side log record
++    # can't carry keys that collide with its own attributes.
++    reserved = _log_record_reserved_keys() if data.extra else set()
+     to_client_logger.log(
+         level=_mcp_level_to_python_level[level],
+         msg=f"{msg_prefix}: {data.msg}",
+-        extra=data.extra,
++        extra={k: v for k, v in (data.extra or {}).items() if k not in reserved},
+     )
+ 
+     # Deprecated upstream in SDK v2 but deliberately kept per compat directive;
+diff --git a/tests/server/test_context.py b/tests/server/test_context.py
+index 26b57d6943..ee37484b6d 100644
+--- a/tests/server/test_context.py
++++ b/tests/server/test_context.py
+@@ -489,3 +489,64 @@ def get_transport(ctx: Context) -> str:
+             result = await client.call_tool("get_transport", {})
+             assert observed_transport == "streamable-http"
+             assert result.data == "streamable-http"
++
++
++class TestContextLogExtra:
++    async def test_log_extra_with_log_record_attribute_names(self):
++        """`extra` keys that collide with LogRecord attributes must not fail the call."""
++        from fastmcp import Client
++
++        mcp = FastMCP("test")
++
++        @mcp.tool
++        async def emit(ctx: Context) -> str:
++            await ctx.info("hello", extra={"name": "job-1", "module": "billing"})
++            return "ok"
++
++        received = []
++
++        async def log_handler(message):
++            received.append(message.data)
++
++        async with Client(mcp, log_handler=log_handler) as client:
++            result = await client.call_tool("emit", {})
++
++        assert result.data == "ok"
++        assert received == [
++            {"msg": "hello", "extra": {"name": "job-1", "module": "billing"}}
++        ]
++
++    async def test_log_extra_with_attribute_from_custom_record_factory(self):
++        """Attributes added by a record factory installed later are reserved too."""
++        import logging
++
++        from fastmcp import Client
++
++        mcp = FastMCP("test")
++
++        @mcp.tool
++        async def emit(ctx: Context) -> str:
++            await ctx.info("hello", extra={"request_id": "r-1"})
++            return "ok"
++
++        received = []
++
++        async def log_handler(message):
++            received.append(message.data)
++
++        previous = logging.getLogRecordFactory()
++
++        def factory(*args, **kwargs):
++            record = previous(*args, **kwargs)
++            record.request_id = "from-factory"
++            return record
++
++        logging.setLogRecordFactory(factory)
++        try:
++            async with Client(mcp, log_handler=log_handler) as client:
++                result = await client.call_tool("emit", {})
++        finally:
++            logging.setLogRecordFactory(previous)
++
++        assert result.data == "ok"
++        assert received == [{"msg": "hello", "extra": {"request_id": "r-1"}}]
