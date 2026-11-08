@@ -294,7 +294,8 @@ def _section(
         else:
             detail = "，".join(x for x in (f"{r.score} 分" if r.score else "", r.bug_type) if x)
             lines.append(
-                f"- Claude 粗筛：{r.suggest}{f'（{detail}）' if detail else ''}：{r.reason}"
+                f"- Claude 粗筛：{r.suggest}{f'（{detail}）' if detail else ''}"
+                + (f"：{r.reason}" if r.reason else "")
             )
     notes = []
     if c["merge_method"] == "unverified":
@@ -519,7 +520,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {f['id']}: {f['error']}", file=sys.stderr)
         return 1 if report["failed"] else 0
     if args.command == "sheet":
-        sheet, decisions = write_sheet(candidates, args.dir)
+        try:
+            sheet, decisions = write_sheet(candidates, args.dir)
+        except ValueError as exc:  # rough.tsv 或 decisions.tsv 里有不认识的值
+            print(exc, file=sys.stderr)
+            return 2
         print(f"{sheet}\n{decisions}")
         return 0
     try:

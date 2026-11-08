@@ -314,6 +314,19 @@ def test_read_rough_checks_values(tmp_path):
     assert rough["a-1"] == ("y", 4, "logic", "ok") and rough["a-5"] == ("n", None, "", "不是 bug")
 
 
+def test_sheet_command_reports_bad_rough_values(tmp_path, pr_diff, capsys):
+    from freshrepro.screening import main
+
+    out, _, _ = _fetched(tmp_path, pr_diff)
+    (tmp_path / "c.jsonl").write_text(json.dumps(_candidate()) + "\n")
+    _rough(out, "widget-12\ty\t7\tlogic\t")
+    assert main(["sheet", str(tmp_path / "c.jsonl"), "--dir", str(out)]) == 2
+    assert "score must be 1-5" in capsys.readouterr().err
+    _rough(out, "widget-12\tn\t\t\t")  # 没写理由：不留多余的冒号
+    assert main(["sheet", str(tmp_path / "c.jsonl"), "--dir", str(out)]) == 0
+    assert "- Claude 粗筛：n\n" in (out / "sheet.md").read_text()
+
+
 # --- 生成题目 -----------------------------------------------------------------------
 
 
