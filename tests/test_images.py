@@ -155,7 +155,7 @@ def test_cli_reports_bad_tasks_and_missing_template(layout, capsys):
 def test_dockerfiles_in_the_repo_are_up_to_date():
     report = write_dockerfiles(ROOT / "tasks", ROOT / "docker", check=True)
     assert report["problems"] == {} and report["stale"] == []
-    assert len(report["unchanged"]) == 53 + 5  # 53 道真实题目和 5 道玩具题
+    assert len(report["unchanged"]) == 51 + 5  # 51 道真实题目和 5 道玩具题
 
 
 # --- 玩具题的镜像（2.2 在云主机上试 agent 流水线用）---------------------------------------
