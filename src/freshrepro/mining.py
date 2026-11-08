@@ -436,10 +436,24 @@ def base_commit(gh: GitHub, repo: str, pr: dict, files: list[dict]) -> tuple[str
 
 
 def _seen(*paths: Path | None) -> set[tuple[str, int]]:
+    """已经处理过的 PR。
+
+    文件没以换行结尾时：最后一行完整就补上换行；只写了一半（上次被中途停下）就去掉，
+    那个 PR 再处理一次。不然下一行会接在它后面。
+    """
     keys = set()
     for path in paths:
         if path and path.exists():
-            for line in path.read_text(encoding="utf-8").splitlines():
+            text = path.read_text(encoding="utf-8")
+            if text and not text.endswith("\n"):
+                head, _, tail = text.rpartition("\n")
+                try:
+                    json.loads(tail)
+                    text += "\n"
+                except json.JSONDecodeError:
+                    text = head + "\n" if head else ""
+                path.write_text(text, encoding="utf-8")
+            for line in text.splitlines():
                 if line.strip():
                     row = json.loads(line)
                     keys.add((row["repo"], row["pr"]))

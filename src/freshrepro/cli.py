@@ -331,7 +331,7 @@ def main(argv: list[str] | None = None) -> int:
     rep.add_argument(
         "results", nargs="+", type=Path, help="results/<run_id> 目录或 runs.jsonl，可以给几个"
     )
-    rep.add_argument("-o", "--out", type=Path, help="写 report.md 和 metrics.json 的目录")
+    rep.add_argument("-o", "--out", type=Path, help="写 report.md、metrics.json 和 figures/ 的目录")
     rep.add_argument("--k", type=int, default=5, help="pass@k、pass^k 的 k")
     rep.add_argument("--resamples", type=int, default=10_000, help="bootstrap 次数")
     rep.add_argument("--seed", type=int, default=0, help="bootstrap 的随机种子")
