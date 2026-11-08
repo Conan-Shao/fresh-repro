@@ -19,6 +19,7 @@ token 只从环境变量 GITHUB_TOKEN（或 GH_TOKEN）读。没有 token 时每
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -30,11 +31,13 @@ from collections.abc import Callable, Iterator
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from freshrepro.testfiles import is_test_file
 
 API = "https://api.github.com"
+RAW = "https://raw.githubusercontent.com"
+"""某个提交里的文件原文从这里取，不占 API 的请求配额。"""
 SEARCH_LIMIT = 1000
 """GitHub 搜索一次最多给 1000 条，超过就把时间窗对半拆开。"""
 
@@ -244,18 +247,19 @@ class GitHub:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.time,
         api: str = API,
+        raw: str = RAW,
         retries: int = 4,
     ):
         self.token, self.transport, self.sleep, self.clock = token, transport, sleep, clock
-        self.api, self.retries = api.rstrip("/"), retries
+        self.api, self.raw_base, self.retries = api.rstrip("/"), raw.rstrip("/"), retries
 
-    def _headers(self) -> dict[str, str]:
+    def _headers(self, url: str) -> dict[str, str]:
         headers = {
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "fresh-repro-miner",
         }
-        if self.token:
+        if self.token and url.startswith(self.api + "/"):  # token 只发给 API，不发给别的主机
             headers["Authorization"] = f"Bearer {self.token}"
         return headers
 
@@ -267,11 +271,11 @@ class GitHub:
         what = f"{method} {url.split('?')[0].removeprefix(self.api)}"
         for attempt in range(self.retries + 1):
             try:
-                request_headers = self._headers()
+                request_headers = self._headers(url)
                 if accept:
                     request_headers["Accept"] = accept
                 status, headers, raw = self.transport(method, url, request_headers, data)
-            except OSError as exc:  # 连接被重置、超时：和 5xx 一样重试
+            except (OSError, http.client.HTTPException) as exc:  # 连接被重置、超时、传到一半被掐断
                 if attempt < self.retries:
                     self.sleep(float(2**attempt))
                     continue
@@ -373,6 +377,10 @@ class GitHub:
         """base 到 head 的完整 diff（git diff 格式，原始字节）。"""
         url = f"{self.api}/repos/{repo}/compare/{base}...{head}"
         return self._request("GET", url, accept="application/vnd.github.diff")[0]
+
+    def raw(self, repo: str, ref: str, path: str) -> bytes:
+        """ref 那个提交里 path 的原文（原始字节）。"""
+        return self._request("GET", f"{self.raw_base}/{repo}/{ref}/{quote(path)}", accept="*/*")[0]
 
     def issue(self, repo: str, number: int) -> dict:
         return self.get(f"/repos/{repo}/issues/{number}")

@@ -3,6 +3,7 @@
 不连 GitHub：FakeGitHub 按官方文档里的响应结构回放构造的数据。
 """
 
+import http.client
 import json
 from datetime import date
 from urllib.parse import parse_qs, urlsplit
@@ -654,6 +655,33 @@ def test_network_errors_are_retried():
 
     with pytest.raises(GitHubError, match="timed out"):
         GitHub(transport=dead, sleep=lambda s: None).default_branch(REPO)
+
+
+def test_cut_off_transfers_are_retried():
+    # 代理中途掐断大文件：urllib 抛的是 http.client.IncompleteRead，不是 OSError
+    calls = []
+
+    def cut(method, url, headers, body):
+        calls.append(url)
+        if len(calls) < 2:
+            raise http.client.IncompleteRead(b"partial", 100)
+        return 200, {}, b"def test_x():\n    pass\n"
+
+    gh = GitHub(transport=cut, sleep=lambda s: None)
+    assert gh.raw(REPO, "abc", "tests/test x.py") == b"def test_x():\n    pass\n"
+    assert calls[-1] == f"https://raw.githubusercontent.com/{REPO}/abc/tests/test%20x.py"
+
+
+def test_raw_files_are_fetched_without_the_token():
+    # 公开仓库的原文不用 token；token 只发给 api.github.com
+    seen = []
+
+    def capture(method, url, headers, body):
+        seen.append(headers)
+        return 200, {}, b"x"
+
+    GitHub("secret", transport=capture, sleep=lambda s: None).raw(REPO, "abc", "a.py")
+    assert "Authorization" not in seen[0]
 
 
 def test_incomplete_search_results_are_retried_then_raised():

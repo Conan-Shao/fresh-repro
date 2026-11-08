@@ -1,6 +1,7 @@
 """freshrepro.screening：3.2 的候选 → 审阅表 → tasks/<id>/（3.3、4.1 之前）。"""
 
 import json
+import shutil
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -12,6 +13,7 @@ from freshrepro.screening import (
     fetch,
     make_tasks,
     new_test_ids,
+    outline,
     read_decisions,
     read_rough,
     split_diff,
@@ -97,14 +99,19 @@ ISSUE = {
 
 
 class FakeTransport:
-    """compare 接口按 Accept 头回 diff；issue 接口回 JSON。"""
+    """compare 接口按 Accept 头回 diff；issue 接口回 JSON；raw.githubusercontent.com 回文件原文。"""
 
-    def __init__(self, diffs, issues):
-        self.diffs, self.issues, self.calls = diffs, issues, []
+    def __init__(self, diffs, issues, raw=None):
+        self.diffs, self.issues, self.raw, self.calls = diffs, issues, raw or {}, []
 
     def __call__(self, method, url, headers, body):
         self.calls.append(url)
-        path = urlsplit(url).path
+        parts = urlsplit(url)
+        path = parts.path
+        if parts.netloc == "raw.githubusercontent.com":
+            if path in self.raw:
+                return 200, {}, self.raw[path].encode()
+            return 404, {}, b"404: Not Found"
         if "/compare/" in path:
             assert headers["Accept"] == "application/vnd.github.diff"
             key = path.split("/compare/")[1]
@@ -117,9 +124,12 @@ class FakeTransport:
         return 404, {}, b'{"message": "Not Found"}'
 
 
+RAW = {f"/acme/widget/{FIX_SHA}/tests/test_ops.py": FIXED_TESTS}
+
+
 def _fetched(tmp_path, pr_diff, candidates=None):
     _, diff = pr_diff
-    transport = FakeTransport({f"{BASE_SHA}...{FIX_SHA}": diff.encode()}, {7: ISSUE})
+    transport = FakeTransport({f"{BASE_SHA}...{FIX_SHA}": diff.encode()}, {7: ISSUE}, RAW)
     gh = GitHub(transport=transport, sleep=lambda s: None)
     out = tmp_path / "screening"
     report = fetch(gh, candidates or [_candidate()], out)
@@ -162,6 +172,107 @@ def test_new_test_ids_use_the_hunk_header_class():
     assert new_test_ids(patch) == ["tests/test_a.py::TestParser::test_alias"]
 
 
+AFTER_D = (
+    "from tests.validator import Validator\n"  # 1
+    "\n"  # 2
+    "\n"  # 3
+    "class TestDuckDB(Validator):\n"  # 4
+    "    def test_refreshable(self):\n"  # 5
+    "        self.validate_identity('a')\n"  # 6
+    "\n"  # 7
+    "    def test_digit_separators(self):\n"  # 8
+    "        self.validate_identity('1_000')\n"  # 9
+    "\n"  # 10
+    "    def helper(self):\n"  # 11
+    "        def test_inner():\n"  # 12
+    "            pass\n"  # 13
+)
+METHOD_HEADER_PATCH = (
+    "diff --git a/tests/test_d.py b/tests/test_d.py\n"
+    "--- a/tests/test_d.py\n+++ b/tests/test_d.py\n"
+    "@@ -6,1 +6,8 @@ def test_refreshable(self):\n"
+    "         self.validate_identity('a')\n"
+    "+\n"
+    "+    def test_digit_separators(self):\n"
+    "+        self.validate_identity('1_000')\n"
+    "+\n"
+    "+    def helper(self):\n"
+    "+        def test_inner():\n"
+    "+            pass\n"
+)
+
+
+def test_new_test_ids_find_the_class_in_the_fixed_file():
+    # hunk 头是上一个方法，不是类：只看 diff 认不出类名（sqlglot 这类大测试类常见）
+    assert new_test_ids(METHOD_HEADER_PATCH) == []
+    assert outline(AFTER_D) == {5: ["TestDuckDB"], 8: ["TestDuckDB"], 11: ["TestDuckDB"], 12: None}
+    after = {"tests/test_d.py": outline(AFTER_D)}
+    assert new_test_ids(METHOD_HEADER_PATCH, after) == [
+        "tests/test_d.py::TestDuckDB::test_digit_separators"
+    ]  # 函数里定义的 test_inner 不算
+
+
+def test_new_test_ids_fall_back_when_the_fixed_file_does_not_match():
+    # 文件和 diff 对不上（行号错位）或者解析不了：退回只看 diff
+    patch = METHOD_HEADER_PATCH.replace("def test_refreshable(self):", "class TestDuckDB:")
+    assert new_test_ids(patch, {"tests/test_d.py": outline("x = 1\n")}) == [
+        "tests/test_d.py::TestDuckDB::test_digit_separators"
+    ]
+    assert outline("def broken(:\n") is None
+    assert new_test_ids(patch, {"tests/test_d.py": None}) == [
+        "tests/test_d.py::TestDuckDB::test_digit_separators"
+    ]
+
+
+def test_added_lines_that_look_like_diff_headers_keep_line_numbers():
+    # 加进来的多行字符串里有一行以 ++ 开头：在 hunk 里它是内容，不是文件头，行号不能错位
+    after = (
+        "class TestSql:\n"  # 1
+        "    def test_old(self):\n"  # 2
+        "        pass\n"  # 3
+        "\n"  # 4
+        "    def test_sql(self):\n"  # 5
+        '        sql = """\n'  # 6
+        "++ not a header\n"  # 7
+        '"""\n'  # 8
+        "\n"  # 9
+        "    def test_new(self):\n"  # 10
+        "        pass\n"  # 11
+    )
+    patch = (
+        "diff --git a/tests/test_s.py b/tests/test_s.py\n"
+        "--- a/tests/test_s.py\n+++ b/tests/test_s.py\n"
+        "@@ -3,1 +3,9 @@ def test_old(self):\n"
+        "         pass\n"
+        "+\n"
+        "+    def test_sql(self):\n"
+        '+        sql = """\n'
+        "+++ not a header\n"
+        '+"""\n'
+        "+\n"
+        "+    def test_new(self):\n"
+        "+        pass\n"
+    )
+    assert new_test_ids(patch, {"tests/test_s.py": outline(after)}) == [
+        "tests/test_s.py::TestSql::test_new",
+        "tests/test_s.py::TestSql::test_sql",
+    ]
+
+
+def test_new_test_ids_with_the_fixed_file_ignore_rewritten_functions():
+    patch = (
+        "diff --git a/tests/test_a.py b/tests/test_a.py\n"
+        "--- a/tests/test_a.py\n+++ b/tests/test_a.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        "-def test_same():\n"
+        "+def test_same():\n"
+        "     assert 1\n"
+    )
+    assert (
+        new_test_ids(patch, {"tests/test_a.py": outline("def test_same():\n    assert 1\n")}) == []
+    )
+
+
 def test_renamed_or_body_only_changes_are_not_new():
     patch = (
         "diff --git a/tests/test_a.py b/tests/test_a.py\n"
@@ -190,6 +301,24 @@ def test_fetch_caches_issue_and_diff(tmp_path, pr_diff):
     again = FakeTransport({}, {})
     report = fetch(GitHub(transport=again, sleep=lambda s: None), [_candidate()], out)
     assert report == {"fetched": 0, "cached": 1, "failed": []} and again.calls == []
+
+
+def test_fetch_saves_the_fixed_test_files(tmp_path, pr_diff):
+    out, transport, _ = _fetched(tmp_path, pr_diff)
+    after = out / "widget-12" / "after"
+    # 只存修复后还在的测试 .py，而且只存每个 def 在哪一行、属于哪个类（整个文件可能上 MB）
+    assert sorted(p.relative_to(after).as_posix() for p in after.rglob("*") if p.is_file()) == [
+        "tests/test_ops.py.json"
+    ]
+    saved = json.loads((after / "tests" / "test_ops.py.json").read_text())
+    assert {int(k): v for k, v in saved["defs"].items()} == outline(FIXED_TESTS)
+    # 早先只拉了 issue 和 diff 的候选：只补测试文件，不再问 API
+    shutil.rmtree(after)
+    again = FakeTransport({}, {}, RAW)
+    report = fetch(GitHub(transport=again, sleep=lambda s: None), [_candidate()], out)
+    assert report == {"fetched": 1, "cached": 0, "failed": []}
+    assert [urlsplit(u).netloc for u in again.calls] == ["raw.githubusercontent.com"]
+    assert (after / "tests" / "test_ops.py.json").exists()
 
 
 def test_fetch_failure_is_recorded_and_others_continue(tmp_path, pr_diff):
@@ -418,7 +547,9 @@ def test_binary_files_are_reported(tmp_path, pr_diff):
         "new file mode 100644\nindex 0000000..1111111\n"
         "Binary files /dev/null and b/tests/data/font.ttf differ\n"
     )
-    transport = FakeTransport({f"{BASE_SHA}...{FIX_SHA}": (diff + binary).encode()}, {7: ISSUE})
+    transport = FakeTransport(
+        {f"{BASE_SHA}...{FIX_SHA}": (diff + binary).encode()}, {7: ISSUE}, RAW
+    )
     out = tmp_path / "screening"
     fetch(GitHub(transport=transport, sleep=lambda s: None), [_candidate()], out)
     _decide(out, "widget-12\tacme/widget\ty\tlogic\t")
@@ -452,7 +583,7 @@ def test_nested_functions_are_not_tests():
 
 def test_candidate_without_issue(tmp_path, pr_diff):
     _, diff = pr_diff
-    transport = FakeTransport({f"{BASE_SHA}...{FIX_SHA}": diff.encode()}, {})
+    transport = FakeTransport({f"{BASE_SHA}...{FIX_SHA}": diff.encode()}, {}, RAW)
     out = tmp_path / "screening"
     lonely = _candidate(issues=[])
     fetch(GitHub(transport=transport, sleep=lambda s: None), [lonely], out)
