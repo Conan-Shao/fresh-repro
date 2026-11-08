@@ -266,3 +266,17 @@ def test_judge_sample_and_agreement(tmp_path, capsys):
     assert main(["judge", "agreement", str(run_dir)]) == 0
     out = capsys.readouterr().out
     assert "kappa 1.00" in out and "usable" in out
+
+
+def test_selfcheck_images_options_are_passed_on(monkeypatch, make_toy_task):
+    import freshrepro.cli as cli
+
+    seen = {}
+
+    async def fake(paths, **options):
+        seen.update(options)
+        return []
+
+    monkeypatch.setattr(cli, "selfcheck", fake)
+    cli.main(["selfcheck", "--oracle", "--images", "--docker", "/opt/docker", str(make_toy_task())])
+    assert seen["images"] is True and seen["docker"] == "/opt/docker" and seen["oracle_only"]

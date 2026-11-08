@@ -2,8 +2,10 @@
 
 import ast
 import asyncio
+import contextlib
 import dataclasses
 import shutil
+import tempfile
 from pathlib import Path
 
 import yaml
@@ -298,14 +300,64 @@ def test_a_bad_reference_path_does_not_crash_the_run(make_toy_task):
     assert controls["oracle"].status == "fail"
 
 
-def test_task_without_a_local_workspace_is_skipped_not_failed(make_toy_task, tmp_path):
+def _real_task(make_toy_task, tmp_path) -> tuple[Path, Path]:
+    """(玩具题, 同样内容的“真实题目”：没有 repo/，要在镜像里判)。"""
+    toy = make_toy_task()
     real = tmp_path / "calc-12"
-    shutil.copytree(make_toy_task(), real)
+    shutil.copytree(toy, real)
     shutil.rmtree(real / "repo")
-    _edit_yaml(real, id="calc-12", repo="owner/calc")
+    _edit_yaml(real, id="calc-12", repo="owner/calc", image="fresh-repro/calc-12:v1")
+    return toy, real
+
+
+def test_task_without_a_local_workspace_is_skipped_not_failed(make_toy_task, tmp_path):
+    _, real = _real_task(make_toy_task, tmp_path)
     result = check(real)
-    assert result.skipped and "repo/" in result.skipped
+    assert result.skipped and "repo/" in result.skipped and "--images" in result.skipped
     assert result.problems == [] and result.ok
+
+
+def test_real_task_is_graded_in_a_fresh_workspace_each_time(make_toy_task, tmp_path):
+    from freshrepro.executor import LocalExecutor
+    from freshrepro.workspace import snapshot
+
+    toy, real = _real_task(make_toy_task, tmp_path)
+    opened = []
+
+    @contextlib.asynccontextmanager
+    async def workspace(td):
+        # 代替题目镜像：每次判分一份新的工作区，和每次另起一个容器一样
+        opened.append(td.task.id)
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshot(toy / "repo", Path(tmp) / "work")
+            yield LocalExecutor(Path(tmp) / "work", Path(tmp) / "scratch")
+
+    result = check(real, images=True, workspace=workspace)
+    controls = by_name(result)
+    assert result.ok and not result.skipped
+    assert {n: c.status for n, c in controls.items()} == {
+        "oracle": "ok",
+        "noop": "ok",
+        "edit-src": "ok",
+        "zero-assert": "skipped",  # 要读本机的 repo/，真实题目没有
+        "import-only": "ok",
+    }
+    assert "repo/" in controls["zero-assert"].detail
+    assert opened == ["calc-12"] * 4
+
+
+def test_missing_image_says_how_to_build_it(make_toy_task, tmp_path):
+    _, real = _real_task(make_toy_task, tmp_path)
+    docker = tmp_path / "docker"
+    docker.write_text(
+        "#!/bin/sh\necho \"Unable to find image 'fresh-repro/calc-12:v1' locally\" >&2\nexit 125\n"
+    )
+    docker.chmod(0o755)
+    result = check(real, images=True, docker=str(docker), oracle_only=True)
+    (oracle,) = result.controls
+    assert oracle.status == "fail" and "Unable to find image" in oracle.detail
+    hint = f"if the image is not built yet: docker build -t fresh-repro/calc-12:v1 {real}"
+    assert hint in oracle.detail
 
 
 def test_no_assert_path_is_always_a_test_file():
