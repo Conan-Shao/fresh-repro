@@ -11,14 +11,15 @@ from pathlib import Path
 import pytest
 import yaml
 
+from freshrepro.frozen import load_frozen
+
 ROOT = Path(__file__).resolve().parent.parent
 DSH = ROOT / "configs" / "dsh"
 
-# 每个预设按顺序叠哪几个补丁（docs/1.2-dsh.md“三个预设怎么跑”）
+# 每个预设按顺序叠哪几个补丁：以 configs/frozen.yaml 为准（5.4），这里不另写一份
 PRESETS = {
-    "standard": ["common", "headless", "no-web"],
-    "code": ["common", "headless", "no-web", "ptc"],
-    "minimal": ["common", "minimal"],
+    name: [Path(p).name.removesuffix(".patch.yml") for p in preset.patches]
+    for name, preset in load_frozen(ROOT / "configs" / "frozen.yaml").harnesses.dsh.presets.items()
 }
 HEADLESS = ["standard", "code"]
 
