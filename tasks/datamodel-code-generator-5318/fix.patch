@@ -1,0 +1,110 @@
+diff --git a/src/datamodel_code_generator/model/_decisions/enum_kind.py b/src/datamodel_code_generator/model/_decisions/enum_kind.py
+index b847c70287..b96db87785 100644
+--- a/src/datamodel_code_generator/model/_decisions/enum_kind.py
++++ b/src/datamodel_code_generator/model/_decisions/enum_kind.py
+@@ -31,6 +31,7 @@
+     "LiteralValueKind",
+     "decide_enum_kind",
+     "enum_as_literal",
++    "holds_inherited_member_value",
+     "holds_member_value",
+     "is_literal_kind",
+     "is_tag_kind",
+@@ -83,8 +84,9 @@ class fails at import) gives this row.
+ * ``legacy-inherited-first-base-class``: the merged enum takes the class of the first enum it extends and none of
+   their value type bases, instead of a kind decided from the merged members.
+ * ``legacy-inherited-specialized-without-member-check``: the first enum it extends is an ``IntEnum`` or a
+-  ``StrEnum``, which the merged enum keeps whatever the members of the other enums are (a ``StrEnum`` holding ``1.5``),
+-  except a ``None`` member, which no class with a value base holds, so the merged enum leaves it out.
++  ``StrEnum``, which the merged enum keeps whatever the members of the other enums are (an ``IntEnum`` holding ``2.5``
++  as ``2``), except a member the class cannot hold (``holds_inherited_member_value``), as ``None`` or ``'bad'`` in an
++  ``IntEnum``, which the merged enum leaves out.
+ """
+ 
+ LiteralSetting: TypeAlias = Literal["all", "one", "none"]
+@@ -231,6 +233,15 @@ def holds_member_value(value_type: str, value: object, /, *, keep_member_values:
+     return _constructs(value_type, value)
+ 
+ 
++def holds_inherited_member_value(value_type: str, value: object, /) -> bool:
++    """Return whether the ``IntEnum`` (``int``) or ``StrEnum`` (``str``) a merged enum keeps imports with the value.
++
++    An ``IntEnum`` constructs a member with ``int(value)``, as ``holds_member_value`` does without
++    ``--keep-enum-member-values``; a ``StrEnum`` takes only a str, whatever ``str(value)`` gives.
++    """
++    return isinstance(value, str) if value_type == "str" else _constructs(value_type, value)
++
++
+ def keeps_member_value(value_type: str, value: object, /) -> bool:
+     """Return whether a member of an enum whose class subclasses the value type keeps its value as written.
+ 
+diff --git a/src/datamodel_code_generator/parser/_passes/modules.py b/src/datamodel_code_generator/parser/_passes/modules.py
+index bd000a9742..a0d819f04a 100644
+--- a/src/datamodel_code_generator/parser/_passes/modules.py
++++ b/src/datamodel_code_generator/parser/_passes/modules.py
+@@ -39,7 +39,7 @@
+ from datamodel_code_generator._url_redaction import redact_reference
+ from datamodel_code_generator.enums import DefaultValueType
+ from datamodel_code_generator.imports import IMPORT_OPTIONAL, IMPORT_UNION, Import
+-from datamodel_code_generator.model._decisions.enum_kind import decide_enum_kind
++from datamodel_code_generator.model._decisions.enum_kind import decide_enum_kind, holds_inherited_member_value
+ from datamodel_code_generator.model._decisions.literal_default import decide_literal_default
+ from datamodel_code_generator.model._decisions.tag_value import (
+     is_tag_value,
+@@ -1481,14 +1481,15 @@ def extract_inherited_enum(models: list[DataModel]) -> None:
+             if isinstance(source_model, Enum):
+                 enums.append(source_model)
+         if enums:
+-            specialized = isinstance(enums[0], (IntEnum, StrEnum))
+-            kind = decide_enum_kind("merged", first_specialized=specialized)
++            value_type = "int" if isinstance(enums[0], IntEnum) else "str" if isinstance(enums[0], StrEnum) else None
++            kind = decide_enum_kind("merged", first_specialized=value_type is not None)
+             merged_enum = _enum_class(kind, enums[0].__class__)(
+                 fields=[
+                     f
+                     for e in enums
+                     for f in e.fields
+-                    if not (specialized and get_raw_enum_member_value(f.default) is None)
++                    if value_type is None
++                    or holds_inherited_member_value(value_type, get_raw_enum_member_value(f.default))
+                 ],
+                 description=model.description,
+                 reference=model.reference,
+diff --git a/src/datamodel_code_generator/parser/jsonschema.py b/src/datamodel_code_generator/parser/jsonschema.py
+index 0c4a37607b..10c3955f44 100644
+--- a/src/datamodel_code_generator/parser/jsonschema.py
++++ b/src/datamodel_code_generator/parser/jsonschema.py
+@@ -10447,10 +10447,10 @@ def _all_of_enum_site_schema(self, obj: JsonSchemaObject) -> JsonSchemaObject |
+         """Return the schema of an allOf site of enum references whose merged enum leaves out what its parts enforce.
+ 
+         Such a site gets a model without fields that ``extract_inherited_enum`` writes as one enum of the members of
+-        every referenced enum, in the class of the first, without the ``None`` member a class with a value base cannot
+-        hold. That enum stays where each referenced enum lists exactly the values the parts admit together, and where
+-        the parts are no value schemas or are not intersected here. Where they admit no value in common (warned
+-        about), it stays where it is generated and imports, else the site takes its first part. Elsewhere, under
++        every referenced enum, in the class of the first, without the members a class with a value base cannot hold.
++        That enum stays where each referenced enum lists exactly the values the parts admit together, and where the
++        parts are no value schemas or are not intersected here. Where they admit no value in common (warned about), it
++        stays where its class holds every member, else the site takes its first part. Elsewhere, under
+         ``--use-site-models-for-constrained-refs``, the site is the intersection of its parts.
+         """
+         if (
+@@ -10491,12 +10491,13 @@ def _all_of_enum_site_schema(self, obj: JsonSchemaObject) -> JsonSchemaObject |
+         )
+ 
+     def _merged_enum_fails(self, enums: Sequence[JsonSchemaObject]) -> bool:
+-        """Return whether the enum merged from the members of ``enums``, in the class of the first, fails at import.
++        """Return whether the enum merged from ``enums``, in the class of the first, takes a member it cannot hold.
+ 
+-        A class with a value base (``IntEnum``, ``StrEnum``) fails on a member its value type does not hold. Its
+-        ``None`` member is left out by ``extract_inherited_enum``, so ``None`` fails the merge only with
+-        --intersect-allof-keywords, where the site then takes its first part. An output that writes the first enum as
+-        a ``Literal`` or as its const merges no enum class.
++        A class with a value base (``IntEnum``, ``StrEnum``) cannot hold a member its value type does not hold.
++        ``extract_inherited_enum`` leaves out the members it cannot construct (``holds_inherited_member_value``), so
++        the merge imports; this decides only whether a site whose parts admit no value in common takes its first part,
++        as it did when the merge failed at import. A ``None`` member counts only with --intersect-allof-keywords. An
++        output that writes the first enum as a ``Literal`` or as its const merges no enum class.
+         """
+         first = enums[0]
+         if self.should_parse_enum_as_literal(first) or self._reads_enum_as_const(first):

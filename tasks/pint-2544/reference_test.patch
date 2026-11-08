@@ -1,0 +1,38 @@
+diff --git a/pint/testsuite/test_issues.py b/pint/testsuite/test_issues.py
+index 3d2b2310d..9a65c39a5 100644
+--- a/pint/testsuite/test_issues.py
++++ b/pint/testsuite/test_issues.py
+@@ -1963,3 +1963,17 @@ def test_issue2535(func_registry):
+         ureg.Quantity(2, d)
+     with pytest.raises(TypeError):
+         d in ureg
++
++
++@pytest.mark.parametrize(
++    ("expr", "expected"),
++    [
++        ("kg.m", "kg*m"),
++        ("J/(kg.K)", "J/(kg*K)"),
++        ("J/(kg.°C)", "J/(kg*delta_degC)"),
++        ("J/kg.K", "J/kg*K"),
++    ],
++)
++def test_issue2543_dot_multiplication(expr, expected):
++    ureg = UnitRegistry()
++    assert ureg.parse_units(expr) == ureg.parse_units(expected)
+diff --git a/pint/testsuite/test_pint_eval.py b/pint/testsuite/test_pint_eval.py
+index 90315a729..f54990e59 100644
+--- a/pint/testsuite/test_pint_eval.py
++++ b/pint/testsuite/test_pint_eval.py
+@@ -76,6 +76,11 @@ def _pre(tokenizer, input_text: str, preprocess: bool = False) -> str:
+         ("3 kg + 5", "((3 kg) + 5)"),
+         ("(5 % 2) m", "((5 % 2) m)"),  # mod operator
+         ("(5 // 2) m", "((5 // 2) m)"),  # floordiv operator
++        # dot as multiplication
++        ("kg.m", "(kg * m)"),
++        ("J/(kg.K)", "(J / (kg * K))"),
++        ("J/kg.K", "((J / kg) * K)"),
++        ("1.5 m", "(1.5 m)"),
+     ),
+ )
+ def test_build_eval_tree(tokenizer, input_text: str, parsed: str):
