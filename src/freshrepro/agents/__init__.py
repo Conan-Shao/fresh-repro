@@ -34,7 +34,7 @@ class ConfigError(ValueError):
 
 
 class AgentConfig(BaseModel):
-    """configs/<name>.yaml。模型 ID、参数、harness 版本等 1.4、5.4 定下来再加。"""
+    """configs/<name>.yaml。模型 ID、参数、harness 版本在 configs/frozen.yaml（5.4）。"""
 
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
