@@ -1,0 +1,10 @@
+# minimal 预设叠加（sdk-minimal profile）。模型参数是 1.4 定的，见 PLAN“已定的技术决定”。
+# 补丁整块替换 config，所以这里先照抄 0.2.2-rc.1 的 sdk-minimal 里这一行原有的三项，再加两项参数。
+# 模型 ID 由 Python SDK 的 initialize 传（model="deepseek-flash"），这个 profile 没有 agent-default-model。
+- id: llm-deepseek
+  config:
+    apiKeyEnv: DEEPSEEK_API_KEY
+    defaultContextWindow: !!js Number(process.env.DSH_CONTEXT_WINDOW ?? 1000000)
+    streamIdleTimeoutMs: 172800000
+    reasoningEffort: high
+    maxTokens: 256000

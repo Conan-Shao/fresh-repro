@@ -1,0 +1,17 @@
+# 三个预设都叠加：不往 DeepSeek 发会话日志和插件清单。
+# 两样都夹在发往 api.deepseek.com 的模型请求体里，出网防火墙（只放 api.deepseek.com）挡不住，只能在这里关。
+# 在 DSH 0.2.2-rc.1 上用假服务器截过请求：不加这个补丁时请求体里有 dsh_session_log（会话事件、工作目录）
+# 和 dsh_plugin_packages 两个字段，加了就没有（docs/1.2-dsh.md）。
+#
+# 注意：DSH 的补丁整块替换一行的 config，不合并（vendor/include/src/patch.ts 里是 target[key] = value）。
+# 这两行在 headless 和 sdk-minimal 里本来都没有 config，替换不丢东西；以后升级 DSH 要用 --dump-config 再核一遍。
+
+# 会话日志上传。PLAN“已定的技术决定”：关掉。
+- id: session-log-deepseek
+  config:
+    enabled: false
+
+# 每次请求附带的插件清单。
+- id: plugin-package-inventory-deepseek
+  config:
+    enabled: false

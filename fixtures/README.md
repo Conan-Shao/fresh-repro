@@ -12,24 +12,27 @@
 | --- | --- |
 | `meta.yaml` | 见下 |
 | `stdout.txt`、`stderr.txt` | harness 的标准输出和标准错误，原样 |
-| `sessions/` | harness 自己的会话日志，原样拷出（DSH 是 `$DSH_HOME/sessions/`）。不要拷 `.credentials.yaml` |
+| `sessions/` | DSH 自己的会话日志，原样拷出 `$DSH_HOME/sessions/`。不要拷 `.credentials.yaml` |
+| `session.json` | OpenCode 的会话，`opencode export <sessionID>` 的输出 |
 | `patch.diff` | 工作区相对开始那个提交的改动，规则和评测一样（见 docs/1.2-dsh.md 第 6 步） |
 
 `meta.yaml`：
 
 ```yaml
 harness: dsh
-version: 0.1.0-rc.8          # dsh --version 的原样输出
-preset: standard              # PLAN 的叫法：standard / code / minimal
-how: dsh --profile headless   # 怎么选的这个预设：完整命令，或 Python SDK 的参数
-model: deepseek-v4-flash      # 实际用的模型 ID
+version: 0.2.2-rc.1           # dsh --version 的原样输出
+preset: standard              # PLAN 的叫法：standard / code / minimal；OpenCode 写 default
+how: >-                       # 完整命令（补丁按顺序），minimal 写 dsh_sdk_run.py 的命令
+  dsh --profile headless --patch common.patch.yml --patch headless.patch.yml
+  --patch no-web.patch.yml --permission-mode danger-full-access --json -
+model: deepseek-flash         # 实际用的模型 ID（会话日志 request/header 里的）
 task: toy-pager
 date: 2026-11-08
 exit_code: 0
 seconds: 95
 session_upload: off           # DSH 默认上传会话日志，已定一律关掉
-how_upload_off: ""            # 怎么关的：配置文件和写法
+how_upload_off: configs/dsh/common.patch.yml
 notes: ""                     # 超时、出错、看到的异常
 ```
 
-提交前检查里面没有 API key（`grep -rn "sk-" fixtures/`），单个目录不超过 1 MB。步骤见 [docs/1.2-dsh.md](../docs/1.2-dsh.md)。
+提交前检查里面没有 API key（`grep -rn "sk-" fixtures/`），单个目录不超过 1 MB。步骤见 [docs/1.2-dsh.md](../docs/1.2-dsh.md)、[docs/1.3-opencode.md](../docs/1.3-opencode.md)。

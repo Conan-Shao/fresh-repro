@@ -71,3 +71,7 @@ uv run python scripts/swtbench.py {fetch,pick,predictions,grade,compare} ...
 ```
 
 `swtbench_images.py` 在 swt-bench 仓库里、用它自己的虚拟环境跑，查每道题的题目镜像名。
+
+## dsh_sdk_run.py（PLAN 1.2，云主机）
+
+用 DSH 的 Python SDK 跑一次 minimal 预设（sdk-minimal profile）：headless 选不了 minimal。在 agent 容器里、用装了 `deepseek-harness-sdk` 的 Python 跑，不依赖 freshrepro；`--dsh-bin` 指向 npm 装的 dsh，三个预设用同一个 DSH 版本。提示从标准输入读，标准输出一行 JSON（session_id、finish_reason、final_response），completed 时退出码 0。完整命令见 [docs/1.2-dsh.md](../docs/1.2-dsh.md) 第 5 步。
