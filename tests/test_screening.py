@@ -1,6 +1,7 @@
 """freshrepro.screening：3.2 的候选 → 审阅表 → tasks/<id>/（3.3、4.1 之前）。"""
 
 import json
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
@@ -401,3 +402,23 @@ def test_duplicate_ids_in_decisions_are_an_error(tmp_path):
     path.write_text("id\trepo\tkeep\tbug_type\tnote\na-1\tx/a\ty\tlogic\t\na-1\tx/a\tn\t\t\n")
     with pytest.raises(ValueError, match="a-1.*twice"):
         read_decisions(path)
+
+
+def test_fetch_interrupted_while_writing_the_diff_fetches_it_again(tmp_path, pr_diff, monkeypatch):
+    # GitHub Actions 上跑满时间会被中断信号停下：写了一半的 diff 不能当成拉全了
+    real = Path.write_bytes
+
+    def interrupted(self, data):
+        if self.name.startswith("pr.diff"):
+            real(self, data[:10])
+            raise KeyboardInterrupt
+        return real(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        _fetched(tmp_path, pr_diff)
+    monkeypatch.undo()
+    out, _, report = _fetched(tmp_path, pr_diff)
+    assert report == {"fetched": 1, "cached": 0, "failed": []}
+    assert (out / "widget-12" / "pr.diff").read_bytes() == pr_diff[1].encode()
+    assert not list(out.rglob("*.part"))
