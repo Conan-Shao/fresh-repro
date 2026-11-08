@@ -341,3 +341,33 @@ def test_selfcheck_images_options_are_passed_on(monkeypatch, make_toy_task):
     monkeypatch.setattr(cli, "selfcheck", fake)
     cli.main(["selfcheck", "--oracle", "--images", "--docker", "/opt/docker", str(make_toy_task())])
     assert seen["images"] is True and seen["docker"] == "/opt/docker" and seen["oracle_only"]
+
+
+# --- selfcheck --fix-refs（4.2）------------------------------------------------------------
+
+
+def test_fix_refs_needs_the_oracle(make_toy_task, capsys):
+    assert main(["selfcheck", "--fix-refs", str(make_toy_task())]) == 2
+    assert "--oracle" in capsys.readouterr().err
+
+
+def test_fix_refs_rewrites_and_reports(make_toy_task, capsys):
+    from conftest import TOY_BASE
+
+    test = {
+        "tests/test_ops.py": TOY_BASE["tests/test_ops.py"]
+        + "\n\ndef test_odd():\n    assert half(3) == 1.5\n"
+        + "\n\ndef test_zero():\n    assert half(0) == 0\n"
+    }
+    path = make_toy_task(
+        test=test, refs=["tests/test_ops.py::test_odd", "tests/test_ops.py::test_zero"]
+    )
+    assert main(["selfcheck", "--oracle", "--fast", "--fix-refs", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert "    - tests/test_ops.py::test_zero" in out and "frozen check" in out
+    assert yaml.safe_load((path / "task.yaml").read_text())["reference_tests"] == [
+        "tests/test_ops.py::test_odd"
+    ]
+    # 再跑一遍：名单已经对了，不再改
+    assert main(["selfcheck", "--oracle", "--fast", "--fix-refs", str(path)]) == 0
+    assert "rewritten" not in capsys.readouterr().out

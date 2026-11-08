@@ -12,7 +12,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from freshrepro.selfcheck import TaskCheck, selfcheck
+from freshrepro.selfcheck import TaskCheck, fix_reference_tests, selfcheck
 from freshrepro.task import TaskFormatError, load_task, load_tasks
 from freshrepro.workspace import WorkspaceError, toy_commits
 
@@ -38,6 +38,16 @@ def _print(check: TaskCheck) -> None:
         print(f"  {c.name:<14} {c.status}{extra}{detail}")
     for problem in check.problems:
         print(f"  ! {problem}")
+    change = check.refs_change
+    if change:
+        if change["written"]:
+            print("  reference_tests rewritten from the oracle runs (task.yaml):")
+            for ref in change["removed"]:
+                print(f"    - {ref}")
+            for ref in change["added"]:
+                print(f"    + {ref}")
+        else:
+            print(f"  reference_tests left as they are: {change['reason']}")
 
 
 def _print_commits(paths: list[Path]) -> int:
@@ -63,6 +73,10 @@ def _selfcheck(args: argparse.Namespace) -> int:
         return 2
     if args.print_commits:
         return _print_commits(paths)
+    if args.fix_refs and not args.oracle:
+        print("--fix-refs goes by the oracle runs: add --oracle (4.2: --oracle --runs 3)",
+              file=sys.stderr)  # fmt: skip
+        return 2
     results = asyncio.run(
         selfcheck(
             paths,
@@ -74,6 +88,9 @@ def _selfcheck(args: argparse.Namespace) -> int:
             docker=args.docker,
         )
     )
+    if args.fix_refs:
+        for check in results:
+            fix_reference_tests(check)
     for check in results:
         _print(check)
     skipped = sum(c.ok and bool(c.skipped) for c in results)
@@ -86,6 +103,13 @@ def _selfcheck(args: argparse.Namespace) -> int:
     if args.json:
         args.json.write_text(
             json.dumps([c.to_dict() for c in results], ensure_ascii=False, indent=2)
+        )
+    written = [c.task_id for c in results if c.refs_change and c.refs_change["written"]]
+    if written:
+        print(
+            f"\nreference_tests rewritten in {len(written)} task(s): {', '.join(written)}\n"
+            "the dataset changed: run `fresh-repro frozen check`, update configs/frozen.yaml "
+            "and say 需要重跑 in the commit message"
         )
     return 0 if failed == 0 else 1
 
@@ -436,6 +460,11 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--docker", default="docker", help="--images 用的 docker 命令")
     check.add_argument("--workers", type=int, default=4, help="同时判分的个数")
     check.add_argument("--json", type=Path, help="把结果写成 JSON")
+    check.add_argument(
+        "--fix-refs", action="store_true",
+        help="4.2：按 oracle 各次的结果改 task.yaml 的 reference_tests（修复前每次都有效失败、"
+        "修复后每次都通过的测试），只能和 --oracle 一起用",
+    )  # fmt: skip
     check.add_argument(
         "--print-commits",
         action="store_true",

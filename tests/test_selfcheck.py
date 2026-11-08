@@ -8,6 +8,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
+import pytest
 import yaml
 from conftest import DROP, TOY_BASE, TOY_FIX, TOY_REFS, TOY_TEST
 
@@ -463,3 +464,129 @@ def test_fixture_with_arguments_is_kept():
         "def test_x(test_data):\n    assert test_data\n"
     )
     assert "def test_data():" in sc.no_assert_module(src, ["test_x"])
+
+
+# --- 4.2 按 oracle 实跑的结果改 reference_tests（--fix-refs）---------------------------------
+
+
+def _g(before: dict[str, str], after: dict[str, str] | None = None, flaky=()) -> dict:
+    after = after if after is not None else {k: "passed" for k in before}
+    return Grade(
+        f2p=True,
+        tests=sorted(before),
+        before={k: (v, "") for k, v in before.items()},
+        after=[{k: (v, "") for k, v in after.items()}],
+        flaky=list(flaky),
+    ).to_dict()
+
+
+def test_qualified_refs_need_a_valid_failure_before_and_a_pass_after_every_run():
+    a, b, c, d, e = (f"{F}::test_{x}" for x in "abcde")
+    runs = [
+        _g({a: "failed", b: "passed", c: WEAK, d: "failed", e: "failed"}, flaky=[e]),
+        _g({a: "failed", b: "passed", c: WEAK, d: "passed", e: "failed"}),  # d 两次不一样
+    ]
+    assert sc.qualified_refs(runs) == [a]
+
+
+def test_qualified_refs_must_pass_after_the_fix():
+    a, b = f"{F}::test_a", f"{F}::test_b"
+    assert sc.qualified_refs([_g({a: "failed", b: "failed"}, {a: "passed", b: "failed"})]) == [a]
+
+
+def test_qualified_refs_fold_a_parametrized_function_only_when_every_case_qualifies():
+    whole = [f"{F}::test_w[1]", f"{F}::test_w[2]"]
+    part = [f"{F}::test_p[1]", f"{F}::test_p[2]"]
+    g = _g({whole[0]: "failed", whole[1]: "failed", part[0]: "failed", part[1]: "passed"})
+    assert sc.qualified_refs([g]) == [f"{F}::test_p[1]", f"{F}::test_w"]
+
+
+def test_qualified_refs_without_grades_is_none():
+    assert sc.qualified_refs([]) is None
+
+
+TASK_YAML = """\
+# 由脚本生成。TODO 标出的值还要定。
+id: toy-calc
+test_cmd: "pytest -q {test_files}"  # TODO(4.1)
+# 从 diff 里新增的测试函数推出来的；4.2 用 oracle 核对，修复前没失败的要删掉
+reference_tests:
+  - "tests/test_ops.py::test_a"
+  - "tests/test_ops.py::test_b"
+labels: {difficulty: easy, src_files: 1, bug_type: logic}
+split: dev  # TODO(4.4)
+"""
+
+
+def test_rewrite_refs_touches_only_the_list():
+    new = ["tests/test_ops.py::test_a", 'tests/test_ops.py::test_c[a b-"q"-é]']
+    text = sc.rewrite_refs(TASK_YAML, new)
+    assert yaml.safe_load(text)["reference_tests"] == new
+    before, after = TASK_YAML.splitlines(), text.splitlines()
+    assert after[:3] == before[:3] and after[-2:] == before[-2:]  # 别的行和注释原样
+    assert "4.2 用 oracle 实跑核对过" in text and "修复前没失败的要删掉" not in text
+
+
+def test_rewrite_refs_handles_an_inline_list():
+    text = "id: x\nreference_tests: [a::b, c::d]\nsplit: dev\n"
+    out = sc.rewrite_refs(text, ["c::d"])
+    assert yaml.safe_load(out) == {"id": "x", "reference_tests": ["c::d"], "split": "dev"}
+
+
+def test_rewrite_refs_refuses_a_file_without_the_key():
+    with pytest.raises(ValueError, match="reference_tests"):
+        sc.rewrite_refs("id: x\n", ["a::b"])
+
+
+def test_fix_refs_rewrites_the_task_and_regrades_the_oracle(make_toy_task):
+    test = {
+        "tests/test_ops.py": TOY_BASE["tests/test_ops.py"]
+        + "\n\ndef test_odd():\n    assert half(3) == 1.5\n"
+        + "\n\ndef test_zero():\n    assert half(0) == 0\n"  # 修复前就通过
+    }
+    path = make_toy_task(
+        test=test, refs=["tests/test_ops.py::test_odd", "tests/test_ops.py::test_zero"]
+    )
+    result = check(path, oracle_only=True)
+    assert not result.ok  # test_zero 修复前没失败
+    change = sc.fix_reference_tests(result)
+    assert change["removed"] == ["tests/test_ops.py::test_zero"] and change["added"] == []
+    assert change["written"]
+    assert sc.load_task(path).task.reference_tests == ["tests/test_ops.py::test_odd"]
+    assert result.ok and result.refs_change == change  # 按新名单重新判过
+
+
+def test_fix_refs_leaves_a_task_without_any_qualifying_test(make_toy_task):
+    path = make_toy_task(refs=["tests/test_ops.py::test_odd"])
+    result = check(path, oracle_only=True, grade_fn=_never_f2p)
+    before = (path / "task.yaml").read_text()
+    change = sc.fix_reference_tests(result)
+    assert not change["written"] and "no test" in change["reason"]
+    assert (path / "task.yaml").read_text() == before
+
+
+async def _never_f2p(ex, **kwargs):
+    g = await grade(ex, **kwargs)
+    return dataclasses.replace(
+        g, f2p=False, reason="no test fails before the fix",
+        before={k: ("passed", "") for k in g.before},
+    )  # fmt: skip
+
+
+def test_fix_refs_does_nothing_when_the_list_is_right(make_toy_task):
+    path = make_toy_task()
+    result = check(path, oracle_only=True)
+    before = (path / "task.yaml").read_text()
+    assert sc.fix_reference_tests(result) is None
+    assert (path / "task.yaml").read_text() == before
+
+
+def test_fix_refs_puts_the_file_back_when_the_rewrite_breaks_it(make_toy_task, monkeypatch):
+    path = make_toy_task(refs=["tests/test_ops.py::test_odd", "tests/test_ops.py::test_even"])
+    result = check(path, oracle_only=True)
+    before = (path / "task.yaml").read_text()
+    monkeypatch.setattr(sc, "rewrite_refs", lambda text, refs: text.replace("id:", "id: [oops"))
+    change = sc.fix_reference_tests(result)
+    assert not change["written"] and "could not rewrite" in change["reason"]
+    assert (path / "task.yaml").read_text() == before
+    assert not result.ok  # oracle 照旧按原来的名单判
