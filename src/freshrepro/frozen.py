@@ -4,8 +4,8 @@
 
 frozen.yaml 记下模型和参数、各 harness 的版本和启动方式、镜像、Inspect 和 IntelliPandora 的版本、
 判分参数、提示和数据集的指纹。check 一项项对照仓库里真正起作用的地方（DSH 补丁、OpenCode 配置、
-minimal 的启动脚本、1.2 / 1.3 的安装步骤、镜像骨架、uv.lock、pyproject.toml、判分器的默认参数、
-提示模板、tasks/）。
+minimal 的启动脚本、1.2 / 1.3 的安装步骤、基础镜像和题目镜像骨架、uv.lock、pyproject.toml、
+判分器的默认参数、提示模板、tasks/）。
 
 - 参数、版本对不上：总是错误。
 - 提示、题目变了（指纹对不上）：草稿（frozen: false）时只提醒，把新指纹抄进去；冻结以后是错误，
@@ -291,6 +291,11 @@ def _check_pins(f: Frozen, root: Path, errors: list[str]) -> None:
     _check_text(root, "docs/1.3-opencode.md", " ".join(["opencode", *oc.args]), "opencode", errors)
     for key, value in oc.env.items():
         _check_text(root, "docs/1.3-opencode.md", f"-e {key}={value}", "opencode", errors)
+    base = "docker/agent-base/Dockerfile"  # 1.5 的基础镜像真正装的版本
+    _check_text(root, base, f"ARG DSH={dsh.npm}\n", "dsh", errors)
+    _check_text(root, base, f"ARG DSH_SDK={dsh.python_sdk}\n", "dsh", errors)
+    _check_text(root, base, f"ARG OPENCODE={oc.npm}\n", "opencode", errors)
+    _check_text(root, base, f"ghcr.io/astral-sh/uv:{im.uv} ", "images.uv", errors)
     template = "docker/task.Dockerfile.in"
     _check_text(root, template, f"ghcr.io/astral-sh/uv:{im.uv} ", "images.uv", errors)
     _check_text(root, template, f"--python {im.python} ", "images.python", errors)
