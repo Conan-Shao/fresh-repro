@@ -1,0 +1,30 @@
+{
+ "number": 5822,
+ "title": "[Bug] Non-string skill frontmatter description silently removes the skill from resource listings",
+ "body": "## Summary\n\nA skill whose `SKILL.md` frontmatter `description` is a YAML sequence or mapping silently disappears from every resource listing. `parse_frontmatter` uses `yaml.BaseLoader`, which returns such values as a Python `list`/`dict` (the line-based fallback parser also turns `[one, two]` into a list), and `SkillProvider._load_skill` stores the value verbatim because it is truthy. `SkillResource(description=skill.description)` then fails pydantic validation (`FastMCPComponent.description` is `str | None`), so `list_resources`/`get_resource` raise, `SkillsDirectoryProvider` drops the skill with only a server-side warning, and a directly registered `SkillProvider` server returns `[]` from `client.list_resources()`.\n\n## Reproduction (current `main` adf90b66, offline)\n\nA skill directory containing a valid `SKILL.md` and a manifest, with frontmatter:\n\n```yaml\ndescription: [one, two]\n```\n\nObserved:\n\n```\nskill_info.description = ['one', 'two'] <class 'list'>\nSkillProvider(bad).list_resources() -> ValidationError: 1 validation error for SkillResource\n  description: Input should be a valid string [type=string_type, input_value=['one', 'two'], input_type=list]\nSkillsDirectoryProvider listing -> only good-skill/SKILL.md and good-skill/_manifest (bad skill dropped)\nFastMCP server with the bad SkillProvider -> client.list_resources() == []\n```\n\nA mapping (`description:\\n  short: x`) behaves identically, as does the malformed-YAML line-based fallback path, which turns `[one, two]` into a list.\n\nExpected: a non-string or otherwise malformed description is treated like an absent description (fall back to the first meaningful body line) so the skill's main-file and manifest resources remain listable. A bad frontmatter field should at worst skip that one skill at load time with a warning, not make every listing of it raise.\n\n## Suggested fix\n\nIn `SkillProvider._load_skill`, keep the frontmatter value only when `isinstance(description, str)`; otherwise leave it empty and run the existing body-line fallback (then the existing `Skill: {name}` default). Add regression tests for `description: [a, b]` and `description: {short: x}` on both the YAML and fallback-parse paths.\n\n## Tests\n\nA fix with five regression tests is ready (YAML list/mapping fallback to the body heading, provider `list_resources`/`get_resource`, a server-level `client.list_resources()`, and the malformed-YAML fallback). I'll open the linked PR with the red/green evidence.\n\n\n<!-- oss-candidate:3390920d6644b89d78cc0f82 -->",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5822",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

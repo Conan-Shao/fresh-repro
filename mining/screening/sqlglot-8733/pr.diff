@@ -1,0 +1,54 @@
+diff --git a/sqlglot/parsers/oracle.py b/sqlglot/parsers/oracle.py
+index ee22832d47..d055ee372e 100644
+--- a/sqlglot/parsers/oracle.py
++++ b/sqlglot/parsers/oracle.py
+@@ -28,6 +28,18 @@ class OracleParser(parser.Parser):
+     SUPPORTS_NTH_VALUE_FROM_MODIFIER = True
+     SUPPORTS_PARTITION_SELECTION = True
+ 
++    ID_VAR_TOKENS = parser.Parser.ID_VAR_TOKENS | {
++        TokenType.MATCH_RECOGNIZE,
++        TokenType.TABLE_SAMPLE,
++    }
++    ALIAS_TOKENS = ID_VAR_TOKENS
++
++    # These clauses can't follow GROUP BY, so e.g. `GROUP BY sample` refers to a column
++    QUERY_MODIFIER_TOKENS = parser.Parser.QUERY_MODIFIER_TOKENS - {
++        TokenType.MATCH_RECOGNIZE,
++        TokenType.TABLE_SAMPLE,
++    }
++
+     VERSION_PHRASES = {
+         **parser.Parser.VERSION_PHRASES,
+         ("AS", "OF", "SCN"): "SCN",
+diff --git a/tests/dialects/test_oracle.py b/tests/dialects/test_oracle.py
+index 6e7d55a7eb..5be20838df 100644
+--- a/tests/dialects/test_oracle.py
++++ b/tests/dialects/test_oracle.py
+@@ -838,6 +838,26 @@ def test_match_recognize(self):
+             pretty=True,
+         )
+ 
++    def test_nonreserved_keywords_as_identifiers(self):
++        for keyword in ("SAMPLE", "TABLESAMPLE", "MATCH_RECOGNIZE"):
++            with self.subTest(keyword):
++                self.validate_identity(
++                    f"SELECT 1 {keyword} FROM DUAL", f"SELECT 1 AS {keyword} FROM DUAL"
++                )
++                self.validate_identity(f"SELECT {keyword} FROM t WHERE {keyword} > 0")
++                self.validate_identity(
++                    f"SELECT {keyword}, COUNT(*) FROM t GROUP BY {keyword} ORDER BY {keyword}"
++                )
++                self.validate_identity(
++                    f"WITH {keyword} AS (SELECT 1 FROM DUAL) SELECT * FROM {keyword}"
++                )
++
++        self.validate_identity(
++            "SELECT SUBSTR(MIN(SQL_ID || SQL_TEXT), 14, 120) SAMPLE FROM V$SQLAREA",
++            "SELECT SUBSTR(MIN(SQL_ID || SQL_TEXT), 14, 120) AS SAMPLE FROM V$SQLAREA",
++        )
++        self.validate_identity("SELECT 1 FETCH FIRST 1 ROWS ONLY")
++
+     def test_json_table(self):
+         self.validate_identity(
+             "SELECT * FROM JSON_TABLE(foo FORMAT JSON, 'bla' ERROR ON ERROR NULL ON EMPTY COLUMNS(foo PATH 'bar'))"

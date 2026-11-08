@@ -1,0 +1,37 @@
+diff --git a/sqlglot/parser.py b/sqlglot/parser.py
+index 6903984148..492e401941 100644
+--- a/sqlglot/parser.py
++++ b/sqlglot/parser.py
+@@ -10252,6 +10252,9 @@ def _parse_copy_parameters(self) -> list[exp.CopyParameter]:
+         options = []
+         while self._curr and not self._match(TokenType.R_PAREN, advance=False):
+             option = self._parse_var(any_token=True)
++            if option is None:
++                break
++
+             prev = self._prev.text.upper()
+ 
+             # Different dialects might separate options and values by white space, "=" and "AS"
+diff --git a/tests/test_parser.py b/tests/test_parser.py
+index 5019adc799..bd837e13b2 100644
+--- a/tests/test_parser.py
++++ b/tests/test_parser.py
+@@ -430,6 +430,18 @@ def test_command(self):
+ 
+         assert "'ADD JAR s3://a'" in cm.output[0]
+ 
++    def test_copy_command_fallback(self):
++        for dialect in (None, "postgres"):
++            for error_level in ErrorLevel:
++                for sql in ("COPY t FROM :'f'", "COPY t FROM -", "COPY t FROM STDIN CSV -"):
++                    with (
++                        self.subTest(dialect=dialect, error_level=error_level, sql=sql),
++                        self.assertLogs(parser_logger),
++                    ):
++                        expression = parse_one(sql, read=dialect, error_level=error_level)
++                        self.assertIsInstance(expression, exp.Command)
++                        self.assertEqual(expression.sql(dialect=dialect), sql)
++
+     def test_grant_revoke_without_privileges(self):
+         for sql in (
+             "GRANT ON TABLE tbl TO bob",

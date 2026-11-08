@@ -1,0 +1,7 @@
+{
+ "number": 1558,
+ "title": "Language-data generator writes files with in_memory=True",
+ "body": "On `b1a87f9`, `write_complete_data(in_memory=True)` still overwrites `dateparser/data/__init__.py` and `dateparser/data/date_translation_data/__init__.py`. It raises `FileNotFoundError` when output folders do not exist, and omits both initializers from the returned map.\n\nI reproduced this with temporary output paths and have a tested fix that preserves existing files in memory mode and keeps disk generation working. Would you be willing to fund the fix? If so, what budget would work for you?\n\nDima Mak / ub3dqy\n",
+ "html_url": "https://github.com/scrapinghub/dateparser/issues/1558",
+ "labels": []
+}

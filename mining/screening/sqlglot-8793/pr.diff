@@ -1,0 +1,69 @@
+diff --git a/sqlglot/generators/sqlite.py b/sqlglot/generators/sqlite.py
+index bfe888e937..0fe1ca471d 100644
+--- a/sqlglot/generators/sqlite.py
++++ b/sqlglot/generators/sqlite.py
+@@ -275,6 +275,10 @@ def dateadd_sql(self, expression: exp.DateAdd) -> str:
+     def cast_sql(self, expression: exp.Cast, safe_prefix: str | None = None) -> str:
+         if expression.is_type("date"):
+             return self.func("DATE", expression.this)
++        if expression.is_type("datetime", "timestamp", "timestampntz"):
++            return self.func("DATETIME", expression.this)
++        if expression.is_type("time"):
++            return self.func("TIME", expression.this)
+ 
+         return super().cast_sql(expression)
+ 
+diff --git a/tests/dialects/test_dialect.py b/tests/dialects/test_dialect.py
+index 4447235466..83aca6c66b 100644
+--- a/tests/dialects/test_dialect.py
++++ b/tests/dialects/test_dialect.py
+@@ -387,7 +387,7 @@ def test_cast(self):
+             "CAST(a AS DATETIME)",
+             write={
+                 "postgres": "CAST(a AS TIMESTAMP)",
+-                "sqlite": "CAST(a AS DATETIME)",
++                "sqlite": "DATETIME(a)",
+             },
+         )
+         self.validate_all(
+diff --git a/tests/dialects/test_sqlite.py b/tests/dialects/test_sqlite.py
+index 3202040b8c..b22dfea419 100644
+--- a/tests/dialects/test_sqlite.py
++++ b/tests/dialects/test_sqlite.py
+@@ -7,6 +7,20 @@
+ class TestSQLite(Validator):
+     dialect = "sqlite"
+ 
++    def test_cast(self):
++        for dtype, func in (
++            ("DATETIME", "DATETIME"),
++            ("TIMESTAMP", "DATETIME"),
++            ("TIMESTAMPNTZ", "DATETIME"),
++            ("TIME", "TIME"),
++        ):
++            for value in ("'2014-09-01 12:34:56'", "x", "NULL"):
++                with self.subTest(dtype=dtype, value=value):
++                    self.validate_all(
++                        f"SELECT {func}({value})",
++                        read={"": f"SELECT CAST({value} AS {dtype})"},
++                    )
++
+     def test_is_precedence(self):
+         self.validate_identity("SELECT 'x' LIKE 'x' NOT LIKE '1'")
+         for suffix in ("IN (0)", "BETWEEN 0 AND 0", "LIKE '0'", "GLOB '0'"):
+diff --git a/tests/fixtures/optimizer/canonicalize.sql b/tests/fixtures/optimizer/canonicalize.sql
+index ac65595f3a..bd1e319339 100644
+--- a/tests/fixtures/optimizer/canonicalize.sql
++++ b/tests/fixtures/optimizer/canonicalize.sql
+@@ -4,6 +4,11 @@ SELECT CONCAT("w"."d", "w"."e") AS "c" FROM "w" AS "w";
+ SELECT CAST(w.d AS DATE) > w.e AS a FROM w AS w;
+ SELECT CAST("w"."d" AS DATE) > CAST("w"."e" AS DATE) AS "a" FROM "w" AS "w";
+ 
++# dialect: sqlite
++# schema: {"users": {"last_access": "DATETIME"}}
++SELECT COUNT(*) FROM users WHERE last_access > '2014-09-01';
++SELECT COUNT(*) AS "_col_0" FROM "users" AS "users" WHERE "users"."last_access" > DATETIME('2014-09-01');
++
+ SELECT CAST(1 AS VARCHAR) AS a FROM w AS w;
+ SELECT CAST(1 AS VARCHAR) AS "a" FROM "w" AS "w";
+ 

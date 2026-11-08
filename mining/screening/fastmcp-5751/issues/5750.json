@@ -1,0 +1,30 @@
+{
+ "number": 5750,
+ "title": "from_openapi() takes exponential time on response schemas that reuse a component through allOf",
+ "body": "### What happened?\n\n`FastMCP.from_openapi()` takes exponentially long when a response schema reuses the same component through several `allOf` references at each level, as with shared mixins. Startup roughly triples with every level, and at 18 levels it doesn't finish.\n\nIt started with #5336 (dropping `writeOnly` properties from output schemas). The request-body side already handles the same shape (`test_shared_body_members_advertise_and_send_declared_fields`).\n\n### Example Code\n\n```python\nimport time\n\nimport httpx2\n\nfrom fastmcp import FastMCP\n\n\ndef spec(levels: int) -> dict:\n    schemas = {\"L0\": {\"type\": \"object\", \"properties\": {\"name\": {\"type\": \"string\"}}}}\n    for i in range(1, levels + 1):\n        # Each level reuses the one below three times, e.g. shared mixins.\n        schemas[f\"L{i}\"] = {\"allOf\": [{\"$ref\": f\"#/components/schemas/L{i - 1}\"}] * 3}\n    ok = {\"description\": \"OK\", \"content\": {\"application/json\": {\"schema\": {\"$ref\": f\"#/components/schemas/L{levels}\"}}}}\n    return {\n        \"openapi\": \"3.1.0\",\n        \"info\": {\"title\": \"API\", \"version\": \"1\"},\n        \"components\": {\"schemas\": schemas},\n        \"paths\": {\"/items\": {\"get\": {\"operationId\": \"get_item\", \"responses\": {\"200\": ok}}}},\n    }\n\n\nfor levels in (10, 11, 12, 13):\n    start = time.perf_counter()\n    FastMCP.from_openapi(spec(levels), client=httpx2.AsyncClient(base_url=\"https://api.example.com\"))\n    print(f\"{levels} levels: {time.perf_counter() - start:.1f}s\")\n\n# 10 levels: 0.9s\n# 11 levels: 1.9s\n# 12 levels: 6.0s\n# 13 levels: 19.9s\n```\n\n### Version Information\n\n```Text\nFastMCP version:                                 4.1.1.dev2+e2fcc412\nMCP version:                                                   2.0.0\nPython version:                                               3.12.5\nPlatform:                               macOS-26.6.2-arm64-arm-64bit\nFastMCP root path: /Users/aarnavnoble/Documents/fastmcp/fastmcp_slim\n```\n\n🤖 Generated with Claude Code. I have a fix with tests ready and will open a PR for it.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5750",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

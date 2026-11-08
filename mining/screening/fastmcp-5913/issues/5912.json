@@ -1,0 +1,30 @@
+{
+ "number": 5912,
+ "title": "from_openapi: tool call fails when the API answers with a documented bodiless success next to a JSON success",
+ "body": "An OpenAPI operation that documents both a JSON success response and a bodiless success response (for example 201 with a body and 204 with none) gets an output schema from the JSON response. When the API answers with the bodiless one, the tool result has no structured content, and the MCP client rejects it with \"has an output schema but did not return structured content\". The call fails even though the API did exactly what its spec says.\n\nThis is common in real specs. GitHub's REST description documents \"Add a repository collaborator\" as 201 with an invitation or 204 when the user already has access, and \"Merge a branch\" the same way. Many PUT and PATCH endpoints document 200 with a body or 204.\n\n```python\nimport asyncio\n\nimport httpx2\n\nfrom fastmcp import Client, FastMCP\n\nspec = {\n    \"openapi\": \"3.0.3\",\n    \"info\": {\"title\": \"Collaborators\", \"version\": \"1\"},\n    \"paths\": {\n        \"/collaborators/{username}\": {\n            \"put\": {\n                \"operationId\": \"add_collaborator\",\n                \"parameters\": [\n                    {\n                        \"name\": \"username\",\n                        \"in\": \"path\",\n                        \"required\": True,\n                        \"schema\": {\"type\": \"string\"},\n                    }\n                ],\n                \"responses\": {\n                    \"201\": {\n                        \"description\": \"Invitation created\",\n                        \"content\": {\n                            \"application/json\": {\n                                \"schema\": {\n                                    \"type\": \"object\",\n                                    \"properties\": {\n                                        \"id\": {\"type\": \"integer\"},\n                                        \"invitee\": {\"type\": \"string\"},\n                                    },\n                                }\n                            }\n                        },\n                    },\n                    \"204\": {\"description\": \"The user already has access\"},\n                },\n            }\n        }\n    },\n}\n\n\ndef respond(request: httpx2.Request) -> httpx2.Response:\n    if request.url.path.endswith(\"/existing\"):\n        return httpx2.Response(204)\n    return httpx2.Response(201, json={\"id\": 7, \"invitee\": \"octocat\"})\n\n\nasync def main() -> None:\n    upstream = httpx2.AsyncClient(\n        base_url=\"https://api.example.test\", transport=httpx2.MockTransport(respond)\n    )\n    server = FastMCP.from_openapi(openapi_spec=spec, client=upstream)\n    async with Client(server) as client:\n        (tool,) = await client.list_tools()\n        print(\"output schema:\", tool.output_schema)\n        created = await client.call_tool(\"add_collaborator\", {\"username\": \"new\"})\n        print(\"201 ->\", created.structured_content)\n        existing = await client.call_tool(\"add_collaborator\", {\"username\": \"existing\"})\n        print(\"204 ->\", existing.structured_content)\n\n\nasyncio.run(main())\n```\n\nRun with `uv run python repro.py`.\n\nActual output:\n\n```\noutput schema: {'type': 'object', 'properties': {'id': {'type': 'integer'}, 'invitee': {'type': 'string'}}}\n201 -> {'id': 7, 'invitee': 'octocat'}\nRuntimeError: Tool add_collaborator has an output schema but did not return structured content\n```\n\nExpected: the 204 call succeeds with an empty result, and the tool advertises no output schema because it can return no body.\n\nThe output schema is built from the 201 alone, because the parser keeps only the primary success response of an operation. This is the opposite of #5367, where the success body is present but not JSON.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5912",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

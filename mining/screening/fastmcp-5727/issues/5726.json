@@ -1,0 +1,30 @@
+{
+ "number": 5726,
+ "title": "LoggingMiddleware(methods=[]) logs every message instead of none",
+ "body": "### Summary\n\n`LoggingMiddleware(methods=[])` asks for no method to be logged, but it logs every message. `methods` is tested for truthiness, so an empty list is indistinguishable from `None`.\n\nBoth constructors document the field as:\n\n```\nmethods: List of methods to log. If None, logs all methods.\n```\n\nso `[]` should log nothing.\n\n### Reproduction\n\n```python\nimport asyncio\nimport io\nimport logging\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.server.middleware.logging import LoggingMiddleware\n\nstream = io.StringIO()\nlogger = logging.getLogger(\"probe\")\nlogger.handlers = [logging.StreamHandler(stream)]\nlogger.setLevel(logging.DEBUG)\nlogger.propagate = False\n\nmcp = FastMCP(\"s\", middleware=[LoggingMiddleware(methods=[], logger=logger)])\n\n\n@mcp.tool\ndef ping() -> str:\n    return \"pong\"\n\n\nasync def main():\n    async with Client(mcp) as client:\n        await client.call_tool(\"ping\", {})\n\n\nasyncio.run(main())\nprint([line for line in stream.getvalue().splitlines() if \"tools/call\" in line])\n```\n\nObserved:\n\n```\n['event=request_start method=tools/call source=client', 'event=request_success method=tools/call source=client duration_ms=3.82']\n```\n\nExpected: no output. For comparison, `methods=None` logs every message, and `methods=[\"tools/list\"]` produces no `tools/call` lines — so `[]` currently behaves exactly like `None`.\n\n### Cause\n\n`server/middleware/logging.py:129`, in `BaseLoggingMiddleware.on_message`:\n\n```python\nif self.methods and context.method not in self.methods:\n    return await call_next(context)\n```\n\nThe distinguishing test has to be `self.methods is not None`. `LoggingMiddleware` and `StructuredLoggingMiddleware` both set `self.methods` and share this `on_message`, so one change covers both; their docstrings (lines 188 and 238) carry the same \"If None, logs all methods\" wording.\n\n### Impact\n\nA caller that computes the method list — from config, or from an environment variable — and gets an empty list believes logging is off for that class of message, and instead logs every message. With `include_payloads=True` that includes every request payload.\n\n### Environment\n\nFastMCP 4.1.0 (PyPI), Python 3.14.7, Windows 11. The same code is on `main` at the time of writing.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5726",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

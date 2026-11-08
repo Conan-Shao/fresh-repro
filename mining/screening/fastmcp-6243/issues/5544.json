@@ -1,0 +1,30 @@
+{
+ "number": 5544,
+ "title": "Retrying `StdioTransport.connect_session()` after startup cancellation can yield no session",
+ "body": "### What happened?\n\nWith the default `keep_alive=True`, cancelling a direct `StdioTransport.connect_session()` call while its first connection is still starting can leave the transport in a state where a later context receives `None` instead of a `ClientSession`.\n\nThe local reproduction cancels after the background `_connect_task` exists but before `_ready_event` is set, then calls `connect_session()` again on the same transport. The background connection can finish, but the second caller still receives no session: `connect()` sees the existing task and returns without awaiting its session future, while `_session` was never assigned by the cancelled caller. A client using the transport then fails with “Client is not connected” until the transport is closed and reconnected.\n\nThis is limited to direct `connect_session()` use. The ordinary `async with Client(...)` entry path has cancellation cleanup and passed the control case. A later context should await or adopt the in-flight session, or discard the abandoned startup and reconnect; it should not yield `None`.\n\n### Example Code\n\n```Python\n\n```\n\n### Version Information\n\n```Text\n- FastMCP main: `5baeacfe20eca735cb949564b4915f93a622b916`\n- Python: 3.12.15\n- OS: macOS 15.0.1 arm64\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5544",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

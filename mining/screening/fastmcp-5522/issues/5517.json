@@ -1,0 +1,30 @@
+{
+ "number": 5517,
+ "title": "FastMCP discovery ignores Claude Code's local-over-user server precedence",
+ "body": "### What happened?\n\nProblem\n\nWhen a Claude Code user-scope MCP server and a project-local MCP server use the same name, `fastmcp discover` returns both entries as `claude-code:<name>`. A bare `fastmcp list <name>` or `fastmcp call <name> ...` fails as ambiguous and prints the same qualified alternative twice. Using that qualified name selects the user-scope entry because FastMCP scans user entries first.\n\nClaude Code documents that local definitions override user definitions with the same name. This means FastMCP's suggested disambiguation both fails to distinguish the entries and can silently choose a different server than the active Claude Code configuration.\n\n## Reproduction\n\nIn a project directory, configure `~/.claude.json` with a top-level user server named `weather` that runs `user-weather`, plus `projects[<resolved-project-path>].mcpServers.weather` that runs `local-weather`. With the current FastMCP CLI:\n\n1. `fastmcp list weather` exits with an ambiguous-name error.\n2. The error suggests `'claude-code:weather'` twice.\n3. `fastmcp list claude-code:weather` resolves to `user-weather`, although Claude Code's documented precedence selects `local-weather`.\n\nThe same underlying name resolver is used by `list`, `call`, and other client commands. Three isolated fresh-process reproductions against current main returned the same results; unique user-only and local-only controls both resolved successfully. The local MRE uses a temporary home and does not read or modify the real user's Claude configuration.\n\n## Expected behavior\n\nDiscovery should apply Claude Code's scope precedence when the same server name appears in multiple Claude Code scopes. The effective local entry should be selected, or the CLI should expose distinct scope-qualified identifiers that can actually select each entry. A repeated identical `claude-code:<name>` suggestion should not be presented as a disambiguation.\n\n## Related work\n\nOpen issue [#5094](https://github.com/PrefectHQ/fastmcp/issues/5094) reports a Windows path-format mismatch that hides project-scoped Claude Code servers. This report is separate: it reproduces on the supported path layout and concerns same-name scope precedence and resolution.\n\n\n### Example Code\n\n```Python\n\n```\n\n### Version Information\n\n```Text\n- FastMCP main: `5baeacfe20eca735cb949564b4915f93a622b916`\n- Python: 3.12.15\n- OS: macOS 15.0.1 arm64\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5517",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

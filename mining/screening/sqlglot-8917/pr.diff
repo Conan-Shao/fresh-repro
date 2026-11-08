@@ -1,0 +1,84 @@
+diff --git a/sqlglot/expressions/properties.py b/sqlglot/expressions/properties.py
+index a2f9ee19bb..6e4f6b6b27 100644
+--- a/sqlglot/expressions/properties.py
++++ b/sqlglot/expressions/properties.py
+@@ -210,6 +210,10 @@ class IcebergProperty(Property):
+     arg_types = {}
+ 
+ 
++class IgnoreGrantsProperty(Property):
++    arg_types = {}
++
++
+ class InheritsProperty(Property):
+     arg_types = {"expressions": True}
+ 
+diff --git a/sqlglot/generator.py b/sqlglot/generator.py
+index fd58a32f8c..6c0d1dd3ff 100644
+--- a/sqlglot/generator.py
++++ b/sqlglot/generator.py
+@@ -202,6 +202,7 @@ class Generator:
+         exp.HeapProperty: lambda *_: "HEAP",
+         exp.HybridProperty: lambda *_: "HYBRID",
+         exp.IcebergProperty: lambda *_: "ICEBERG",
++        exp.IgnoreGrantsProperty: lambda *_: "IGNORE GRANTS",
+         exp.InheritsProperty: lambda self, e: f"INHERITS ({self.expressions(e, flat=True)})",
+         exp.InlineLengthColumnConstraint: lambda self, e: f"INLINE LENGTH {self.sql(e, 'this')}",
+         exp.InputModelProperty: lambda self, e: f"INPUT{self.sql(e, 'this')}",
+@@ -763,6 +764,7 @@ class Generator:
+         exp.HybridProperty: exp.Properties.Location.POST_CREATE,
+         exp.InheritsProperty: exp.Properties.Location.POST_SCHEMA,
+         exp.IcebergProperty: exp.Properties.Location.POST_CREATE,
++        exp.IgnoreGrantsProperty: exp.Properties.Location.POST_SCHEMA,
+         exp.IncludeProperty: exp.Properties.Location.POST_SCHEMA,
+         exp.InputModelProperty: exp.Properties.Location.POST_SCHEMA,
+         exp.InteractiveProperty: exp.Properties.Location.UNSUPPORTED,
+diff --git a/sqlglot/parsers/snowflake.py b/sqlglot/parsers/snowflake.py
+index 3436f05a1e..e63aa8db1d 100644
+--- a/sqlglot/parsers/snowflake.py
++++ b/sqlglot/parsers/snowflake.py
+@@ -789,6 +789,7 @@ class SnowflakeParser(parser.Parser):
+         **parser.Parser.PROPERTY_PARSERS,
+         "CREDENTIALS": lambda self: self._parse_credentials_property(),
+         "FILE_FORMAT": lambda self: self._parse_file_format_property(),
++        "IGNORE": lambda self: self._parse_ignore_property(),
+         "INTERACTIVE": lambda self: self.expression(exp.InteractiveProperty()),
+         "LOCATION": lambda self: self._parse_location_property(),
+         "ROW": lambda self: (
+@@ -1013,6 +1014,13 @@ def _parse_copy_property(self) -> exp.Property | None:
+             return self.expression(exp.CopyTagsProperty())
+         return super()._parse_copy_property()
+ 
++    def _parse_ignore_property(self) -> exp.Property | None:
++        if not self._match_text_seq("GRANTS"):
++            self._retreat(self._index - 1)
++            return None
++
++        return self.expression(exp.IgnoreGrantsProperty())
++
+     def _parse_tag(self) -> exp.Tags:
+         return self.expression(exp.Tags(expressions=self._parse_wrapped_csv(self._parse_property)))
+ 
+diff --git a/tests/dialects/test_snowflake.py b/tests/dialects/test_snowflake.py
+index 799cae6019..ebd1661da9 100644
+--- a/tests/dialects/test_snowflake.py
++++ b/tests/dialects/test_snowflake.py
+@@ -6575,6 +6575,18 @@ def test_create_view_copy_grants(self):
+             "CREATE OR REPLACE MATERIALIZED VIEW FOO (A, B) AS SELECT A, B FROM TBL"
+         )
+ 
++    def test_create_view_ignore_grants(self):
++        for sql in (
++            "CREATE OR REPLACE VIEW v IGNORE GRANTS AS SELECT 1 AS a",
++            "CREATE OR REPLACE VIEW v (a INT) IGNORE GRANTS AS SELECT 1 AS a",
++            "CREATE OR REPLACE TABLE t (a INT) IGNORE GRANTS AS SELECT 1 AS a",
++        ):
++            parsed = parse_one(sql, read="snowflake")
++            self.assertIsInstance(parsed, exp.Create)
++            self.assertEqual(parsed.sql("snowflake"), sql)
++
++        self.validate_identity("CREATE OR REPLACE VIEW v COPY GRANTS AS SELECT 1 AS a")
++
+     def test_create_view_change_tracking(self):
+         self.validate_identity("CREATE VIEW v (c) CHANGE_TRACKING=TRUE AS SELECT 1 AS c")
+         self.validate_identity(

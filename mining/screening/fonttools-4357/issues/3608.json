@@ -1,0 +1,7 @@
+{
+ "number": 3608,
+ "title": "feaLib: sorting of LigatureCaretByIndex rules?",
+ "body": "When generating a ligature caret table, feaLib sorts the `CaretValue`s. This definitely makes sense for values that are explicit coordinates, since we expect the smallest value to represent the first caret. In the case of point indices, though, it's not obvious that this is correct, since in an outline an increase in point index does not necessarily represent an increase in the coordinate value for that index.\r\n\r\nMy instinct would be to sort the values when they are coordinates, but to leave the user's ordering unchanged if they are indices. Am I missing anything?",
+ "html_url": "https://github.com/fonttools/fonttools/issues/3608",
+ "labels": []
+}

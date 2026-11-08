@@ -1,0 +1,30 @@
+{
+ "number": 5687,
+ "title": "Transformed tools lose their icons",
+ "body": "`TransformedTool.from_tool` builds the new tool from the parent's name, version, title, description, tags, annotations, meta and auth, but never passes `icons`. Any tool that goes through `ToolTransform` / `ToolTransformConfig`, `Tool.from_tool`, or `FastMCP.mount(..., tool_names=...)` is listed without the icons its parent declared.\n\nReproduction:\n\n```python\nimport asyncio\nfrom mcp_types import Icon\nfrom fastmcp import FastMCP, Client\nfrom fastmcp.server.transforms import ToolTransform\nfrom fastmcp.tools.tool_transform import ToolTransformConfig\n\nasync def main():\n    s = FastMCP(\"s\")\n\n    @s.tool(icons=[Icon(src=\"https://example.com/t.png\")])\n    def t(x: int) -> int:\n        return x\n\n    s.add_transform(ToolTransform({\"t\": ToolTransformConfig(name=\"renamed\")}))\n    async with Client(s) as c:\n        (tool,) = await c.list_tools()\n        print(tool.name, tool.icons)\n\nasyncio.run(main())\n```\n\nActual output:\n\n```\nrenamed None\n```\n\nExpected output:\n\n```\nrenamed [Icon(src='https://example.com/t.png', mime_type=None, sizes=None, theme=None)]\n```\n\nThe same loss happens for a mounted server's tool that is renamed with `tool_names`, while its prompts, resources and un-renamed tools keep their icons. Clients that render tool icons show them for some tools and not for others, and renaming a tool silently removes its icon.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5687",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

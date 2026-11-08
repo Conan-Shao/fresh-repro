@@ -1,0 +1,41 @@
+{
+ "number": 1690,
+ "title": "Strong with underscores not rendered when content has a word-initial underscore (regression in 3.11.1)",
+ "body": "Hello, after rebuilding one of my Mkdocs sites that use Python-Markdown, I noticed some bold links broke (they worked OK before):\n\n```md\n- __[:material-language-markdown-outline: Python Markdown](https://python-markdown.github.io/){:target=\"_blank\"}__: processador de Markdown per a Python.\n```\n\n<img width=\"424\" height=\"538\" alt=\"Image\" src=\"https://github.com/user-attachments/assets/1738261c-03cf-4570-8159-25857abf939e\" />\n\nI asked a LLM to help me figure it out, and it pointed me here.\nBelow, I attach what the LLM figured out.\n\n---\n\n## Summary\n\nSince 3.11.1, `__strong__` text is no longer rendered as strong when it contains a single underscore at the start of a word. Depending on the content, the delimiters are either left as literal text or rendered as nested `<em>` elements with a stray `_`.\n\nA common way to hit this is a link with `{target=\"_blank\"}` inside strong text, because emphasis is processed while the attribute list is still plain text.\n\nThe same text using `**` still renders as strong.\n\n## Minimal reproduction\n\n```python\nimport markdown\n\nprint(markdown.markdown('__foo _bar__'))\nprint(markdown.markdown('__[A](u){target=\"_blank\"}__: x', extensions=['attr_list']))\n```\n\nOutput on 3.11.2 and on `master` (`0bfd8c3e`):\n\n```html\n<p>_<em>foo <em>bar</em></em></p>\n<p>__<a href=\"u\" target=\"_blank\">A</a>__: x</p>\n```\n\nOutput on 3.10.3 and 3.11.0:\n\n```html\n<p><strong>foo _bar</strong></p>\n<p><strong><a href=\"u\" target=\"_blank\">A</a></strong>: x</p>\n```\n\n## Version comparison\n\nReproduced with Python 3.14. Only the `attr_list` cases have an extension enabled.\n\n| Input | 3.10.3 | 3.11.0 | 3.11.1 | 3.11.2 | `master` |\n| --- | --- | --- | --- | --- | --- |\n| `__foo _bar__` | Strong | Strong | Nested `<em>` | Nested `<em>` | Nested `<em>` |\n| `__a _b__ c` | Strong | Strong | Nested `<em>` | Nested `<em>` | Nested `<em>` |\n| `__a \"_b\" c__ d` | Strong | Strong | Nested `<em>` | Nested `<em>` | Nested `<em>` |\n| `__[A](u){target=\"_blank\"}__: x` | Strong | Strong | Literal `__` | Literal `__` | Literal `__` |\n| `**[A](u){target=\"_blank\"}**: x` | Strong | Strong | Strong | Strong | Strong |\n\n## Expected behavior\n\nI expected the output from 3.11.0 and earlier: the outer `__` pair renders as `<strong>`, and the unmatched `_` stays as literal text.\n\n## Context\n\nThe version comparison points to the emphasis rewrite in #1632, which first shipped in 3.11.1. I did not bisect to the individual commit.\n\n#1630 is related, as it covers underscores in `{target=\"_blank\"}` affecting italic text. A comment there notes that emphasis runs before attribute lists, so underscores sometimes need escaping. Escaping does work here (`{target=\"\\_blank\"}`), and so does moving the strong markers inside the link (`[__A__](u){target=\"_blank\"}`).\n\nHowever, the `__foo _bar__` case involves no attribute list, and existing documents that rendered correctly through 3.11.0 change silently on upgrade. #1657 restored earlier behavior for a similar compatibility change, so I wanted to ask whether this one is intended.\n\nI found this in a MkDocs-style documentation site, where a list of links in the form `__[Name](url){:target=\"_blank\"}__: description` lost its bold formatting after a dependency update.\n",
+ "html_url": "https://github.com/Python-Markdown/markdown/issues/1690",
+ "labels": [
+  {
+   "id": 97225,
+   "node_id": "MDU6TGFiZWw5NzIyNQ==",
+   "url": "https://api.github.com/repos/Python-Markdown/markdown/labels/bug",
+   "name": "bug",
+   "color": "c45b46",
+   "default": true,
+   "description": "Bug report.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 97231,
+   "node_id": "MDU6TGFiZWw5NzIzMQ==",
+   "url": "https://api.github.com/repos/Python-Markdown/markdown/labels/core",
+   "name": "core",
+   "color": "0b02e1",
+   "default": false,
+   "description": "Related to the core parser code.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 1101816378,
+   "node_id": "MDU6TGFiZWwxMTAxODE2Mzc4",
+   "url": "https://api.github.com/repos/Python-Markdown/markdown/labels/confirmed",
+   "name": "confirmed",
+   "color": "beed6d",
+   "default": false,
+   "description": "Confirmed bug report or approved feature request.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

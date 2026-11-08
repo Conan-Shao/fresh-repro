@@ -1,0 +1,30 @@
+{
+ "number": 14056,
+ "title": "`ByteSize.human_readable()` shows `1024.0KiB` instead of `1.0MiB` just below a unit boundary",
+ "body": "### Initial Checks\n\n- [x] I confirm that I'm using Pydantic V2\n\n### Description\n\n`ByteSize.human_readable()` picks the unit by checking `abs(num) < divisor` on the unrounded value, and then prints the value with one decimal. A size just below the next unit passes the check but rounds up to the divisor when printed, so `ByteSize(1048575)`, one byte short of 1 MiB, is shown as `1024.0KiB` instead of `1.0MiB`.\n\nThis happens at every unit boundary from KiB to PiB, in binary and decimal mode and with `separator`. It also happens on `main` at 03c7e0fb6.\n\nChoosing the unit from the rounded value, `round(abs(num), 1) < divisor`, fixes it.\n\n### Example Code\n\n```Python\nfrom pydantic import ByteSize\n\nprint(ByteSize(1048575).human_readable())\n#> 1024.0KiB (expected 1.0MiB)\nprint(ByteSize(999_999).human_readable(decimal=True))\n#> 1000.0KB (expected 1.0MB)\n```\n\n### Python, Pydantic & OS Version\n\n```Text\n             pydantic version: 2.14.1\n        pydantic-core version: 2.50.1\n          pydantic-core build: profile=release pgo=false\n               python version: 3.12.3 (main, Aug 31 2026, 10:18:26) [GCC 13.3.0]\n                     platform: Linux-6.8.0-147-generic-x86_64-with-glibc2.39\n             related packages: typing_extensions-4.16.0\n                       commit: unknown\n```\n\nI have a fix with a test and will open a PR once the issue is assigned to me.",
+ "html_url": "https://github.com/pydantic/pydantic/issues/14056",
+ "labels": [
+  {
+   "id": 1391909435,
+   "node_id": "MDU6TGFiZWwxMzkxOTA5NDM1",
+   "url": "https://api.github.com/repos/pydantic/pydantic/labels/change",
+   "name": "change",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Suggested alteration to Pydantic, not a new feature nor a bug",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 6326063416,
+   "node_id": "LA_kwDOBWBCuM8AAAABeRAROA",
+   "url": "https://api.github.com/repos/pydantic/pydantic/labels/v3",
+   "name": "v3",
+   "color": "5319E7",
+   "default": false,
+   "description": "Under consideration for V3",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

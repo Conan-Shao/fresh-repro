@@ -1,0 +1,30 @@
+{
+ "number": 5708,
+ "title": "from_openapi: a media-type schema's own $defs are dropped from the tool schema when components/schemas is non-empty",
+ "body": "### What happened?\n\nAn OpenAPI 3.1 media-type schema can declare its own `$defs` and reference them with `#/$defs/...`. When `components/schemas` is non-empty, `FastMCP.from_openapi()` builds the tool schema's `$defs` from the component schemas only: the media-type schema's own `$defs` never make it into the input schema and are replaced by the component-derived ones in the output schema, so its `#/$defs/...` references dangle. Calling the tool then fails with jsonschema's `PointerToNowhere` when the result is validated against the advertised output schema, even though the API returned a valid body.\n\nExpected: the advertised schemas keep the media-type schema's own `$defs` alongside the component schemas.\n\n### Example Code\n\n```python\nimport asyncio\n\nfrom fastmcp import Client, FastMCP\n\nSPEC = {\n    \"openapi\": \"3.1.0\",\n    \"info\": {\"title\": \"demo\", \"version\": \"1.0.0\"},\n    \"servers\": [{\"url\": \"https://api.example.com\"}],\n    \"components\": {\"schemas\": {\"Item\": {\"type\": \"object\", \"properties\": {\"name\": {\"type\": \"string\"}}}}},\n    \"paths\": {\n        \"/items\": {\n            \"post\": {\n                \"operationId\": \"createItem\",\n                \"requestBody\": {\"required\": True, \"content\": {\"application/json\": {\"schema\": {\n                    \"type\": \"object\",\n                    \"properties\": {\n                        \"item\": {\"$ref\": \"#/components/schemas/Item\"},\n                        \"extra\": {\"$ref\": \"#/$defs/Extra\"},\n                    },\n                    \"$defs\": {\"Extra\": {\"type\": \"string\"}},\n                }}}},\n                \"responses\": {\"200\": {\"description\": \"ok\", \"content\": {\"application/json\": {\"schema\": {\n                    \"type\": \"object\",\n                    \"properties\": {\n                        \"item\": {\"$ref\": \"#/components/schemas/Item\"},\n                        \"extra\": {\"$ref\": \"#/$defs/Extra\"},\n                    },\n                    \"$defs\": {\"Extra\": {\"type\": \"string\"}},\n                }}}},\n            }\n        }\n    },\n}\n\n\nasync def main():\n    mcp = FastMCP.from_openapi(SPEC)\n    async with Client(mcp) as client:\n        tools = await client.list_tools()\n\n    schema = tools[0].inputSchema\n    print(\"extra property:\", schema[\"properties\"][\"extra\"])\n    print(\"'Extra' in inputSchema $defs:\", \"Extra\" in schema.get(\"$defs\", {}))\n\n    out_schema = tools[0].output_schema\n    print(\"'Extra' in outputSchema $defs:\", \"Extra\" in (out_schema or {}).get(\"$defs\", {}))\n\n\nasyncio.run(main())\n# extra property: {'$ref': '#/$defs/Extra'}\n# 'Extra' in inputSchema $defs: False\n# 'Extra' in outputSchema $defs: False\n```\n\n### Version Information\n\nfastmcp 4.1.0 (pip) and main @ e2fcc412, MCP 2.3.0, Python 3.13.15, macOS 26.6 (arm64)\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5708",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

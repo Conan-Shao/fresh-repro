@@ -1,0 +1,30 @@
+{
+ "number": 5718,
+ "title": "OAuthProxy default FileTreeStore is never culled, expired OAuth state fills the volume",
+ "body": "OAuthProxy's default storage is a `FileTreeStore` (one JSON file per key, created in `OAuthProxy.__init__` in `oauth_proxy/proxy.py`). Entries are written with a TTL, but the files are never deleted after they expire, and FastMCP never calls `cull()`. On a small persistent volume the state directory keeps growing until the inodes run out and logins start failing.\n\nThis is the same problem as #4413, which was closed because it was tracked in strawgate/py-key-value#363. That one is fixed now (py-key-value 0.4.6 added `FileTreeStore.cull()`, PR #370), but FastMCP 4.0.11 and 4.1.0 don't call it, so nothing changed for FastMCP users.\n\nWe run an OAuth proxy server on a 1Gi volume and hit the 65,536 inode limit. Every login leaves a few files (transaction, auth code, access, refresh and JTI mapping entries), and most of them are never read again after they expire.\n\nRepro with only the store, py-key-value 0.4.6:\n\n```python\nimport asyncio, pathlib, tempfile\nfrom key_value.aio.stores.filetree import (\n    FileTreeStore,\n    FileTreeV1CollectionSanitizationStrategy,\n    FileTreeV1KeySanitizationStrategy,\n)\n\nroot = pathlib.Path(tempfile.mkdtemp())\nstore = FileTreeStore(\n    data_directory=root,\n    key_sanitization_strategy=FileTreeV1KeySanitizationStrategy(root),\n    collection_sanitization_strategy=FileTreeV1CollectionSanitizationStrategy(root),\n)\nentries = lambda: [p for p in root.rglob(\"*.json\") if not p.name.endswith(\"-info.json\")]\n\nasync def main():\n    for key in \"abc\":\n        await store.put(key, {\"v\": 1}, collection=\"mcp-oauth-transactions\", ttl=1)\n    await store.put(\"client\", {\"v\": 1}, collection=\"mcp-oauth-proxy-clients\")  # no TTL\n    await asyncio.sleep(1.2)\n    print(await store.get(\"a\", collection=\"mcp-oauth-transactions\"), len(entries()))  # None 4\n    await store.cull()\n    print(len(entries()))  # 1\n\nasyncio.run(main())\n```\n\n`get()` returns `None` for the expired key but the file stays. Only `cull()` removes it.\n\nWhat I'd expect: with the default disk storage, expired entries get cleaned up without the operator scheduling anything.\n\nA possible fix is to run `cull()` once at startup and then periodically (hourly maybe) from a task tied to the server lifespan, when the default `FileTreeStore` is used. Entries without a TTL, like the DCR client registrations, are not touched by `cull()`, so that would be a separate question.\n\nI can send a PR for this if you think the direction is fine.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5718",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

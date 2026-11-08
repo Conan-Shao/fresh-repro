@@ -1,0 +1,41 @@
+{
+ "number": 6096,
+ "title": "Multi-server MCPConfig proxy asks for OAuth login again on every request",
+ "body": "### What happened?\n\nWith a multi-server `MCPConfig` proxy, an OAuth backend asks the user to log in again on **every** request, although the previous login succeeded. The token is never reused.\n\n- **Expected:** the user logs in once, and later requests reuse the token. This is what happens with a single-server config.\n- **Actual:** every proxied request starts a new OAuth flow and opens the browser again. Behind a client that calls the proxy regularly (Docker MCP gateway in our case), a new browser window opens every ~10 seconds and the backend is unusable.\n\nThe example simulates the user approving in the browser. It fails with `AssertionError: expected 1 browser login, got 5`. With server `a` removed from the config (single server, calling `ping`) it passes.\n\n### Example Code\n\n```python\nimport asyncio\nimport subprocess\nimport sys\nimport threading\nimport time\nimport webbrowser\n\nimport urllib.request\n\nfrom fastmcp import Client\nfrom fastmcp.server import create_proxy\n\nserver = \"\"\"\nimport sys\nfrom fastmcp import FastMCP\nfrom fastmcp.server.auth.providers.in_memory import InMemoryOAuthProvider\nfrom mcp.server.auth.settings import ClientRegistrationOptions\nport = int(sys.argv[1])\nauth = None\nif sys.argv[2] == \"oauth\":\n    auth = InMemoryOAuthProvider(base_url=f\"http://127.0.0.1:{port}\", client_registration_options=ClientRegistrationOptions(enabled=True))\nm = FastMCP(\"s\", auth=auth)\n@m.tool\ndef ping() -> str:\n    return \"pong\"\nm.run(transport=\"http\", port=port, show_banner=False)\n\"\"\"\nbackends = [\n    subprocess.Popen([sys.executable, \"-c\", server, \"8001\", \"none\"]),\n    subprocess.Popen([sys.executable, \"-c\", server, \"8002\", \"oauth\"]),\n]\ntime.sleep(3)\n\n# Stand-in for the user approving in the browser: follow the authorize URL to the callback.\nopened = 0\n\n\ndef fake_browser(url, *args, **kwargs):\n    global opened\n    opened += 1\n    threading.Thread(target=urllib.request.urlopen, args=(url,)).start()\n    return True\n\n\nwebbrowser.open = fake_browser\n\nconfig = {\n    \"mcpServers\": {\n        \"a\": {\"url\": \"http://127.0.0.1:8001/mcp\"},\n        \"b\": {\"url\": \"http://127.0.0.1:8002/mcp\", \"auth\": \"oauth\"},\n    }\n}\n\n\nasync def main():\n    proxy = create_proxy(config)\n    async with Client(proxy) as client:\n        for _ in range(3):\n            await client.call_tool(\"b_ping\", {})\n    # Expected: one login, reused for the next calls (as with a single-server config).\n    assert opened == 1, f\"expected 1 browser login, got {opened}\"\n\n\ntry:\n    asyncio.run(main())\nfinally:\n    for b in backends:\n        b.terminate()\n```\n\n### Version Information\n\n```text\nFastMCP version: 4.1.4\nMCP version: 2.3.0\nPython version: 3.14.4\nPlatform: Linux-7.0.14-aarch64-with-glibc2.43\nFastMCP root path: (venv)\n```\n\nAlso observed on macOS with `mcp.betterstack.com` as the OAuth backend.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6096",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

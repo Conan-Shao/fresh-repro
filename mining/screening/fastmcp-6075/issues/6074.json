@@ -1,0 +1,30 @@
+{
+ "number": 6074,
+ "title": "generate-cli produces invalid Python for CRLF parameter descriptions",
+ "body": "`generate-cli` writes an unimportable script when a parameter description contains Windows-style CRLF line endings. Running any generated command raises `SyntaxError: unterminated string literal`. The same description with LF line endings works. Descriptions containing CRLF should work without changing the server's metadata.\n\nSave as `server.py`:\n\n```python\nfrom typing import Annotated\n\nfrom pydantic import Field\n\nfrom fastmcp import FastMCP\n\nmcp = FastMCP(\"Example\")\n\n\n@mcp.tool\ndef echo(message: Annotated[str, Field(description=\"First line\\r\\nSecond line\")]) -> str:\n    return message\n```\n\n```sh\nfastmcp generate-cli server.py generated_cli.py --no-skill\npython generated_cli.py --help\n```\n\nReproduced on main at `8514f0ece06c0d6c5ed351c6cef27425519c6381` (`4.1.5.dev6+8514f0e`), Python 3.12.13, macOS arm64. A standalone CR also fails; this is not limited to running on Windows.\n\nInvestigated with Codex assistance.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6074",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

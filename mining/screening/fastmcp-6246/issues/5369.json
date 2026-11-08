@@ -1,0 +1,30 @@
+{
+ "number": 5369,
+ "title": "ArgTransform(type=...) merges into the parent property schema, so no value validates",
+ "body": "### What happened?\n\n`Tool.from_tool` merges a new argument type into the parent property. When the type changes kind, no value validates. The tool itself works: the server accepts `5` below. The advertised `inputSchema` is what breaks. A client that validates arguments refuses to send anything, and the model is told `x` is a string.\n\nThe expected output in #4093 already dropped the parent `anyOf`. #4101 fixed the `$defs` half and kept the merge. The merge happens at two sites. `tool_transform.py:867` serves `transform_fn`, and `:835` serves `ArgTransform(type=...)`.\n\n```\n$ python mre.py\n{'anyOf': [{'type': 'integer'}, {'type': 'null'}], 'type': 'string'} accepts: []\ncall_tool(g, x=5): 5\n```\n\nExpected the property to accept `5` and `None`.\n\n### Example Code\n\n```python\nimport asyncio\nimport jsonschema\nfrom fastmcp import FastMCP, Client\nfrom fastmcp.tools import Tool\nfrom fastmcp.tools.tool_transform import forward\n\nmcp = FastMCP()\n\n@mcp.tool\ndef f(x: str) -> str:\n    return x\n\nasync def tf(x: int | None) -> str:\n    return await forward(x=str(x))\n\nasync def demo():\n    tool = Tool.from_tool(await mcp.get_tool(\"f\"), name=\"g\", transform_fn=tf)\n    mcp.add_tool(tool)\n    prop = tool.parameters[\"properties\"][\"x\"]\n    v = jsonschema.Draft202012Validator(tool.parameters)\n    print(prop, \"accepts:\", [val for val in (5, None, \"hello\") if v.is_valid({\"x\": val})])\n    async with Client(mcp) as c:\n        print(\"call_tool(g, x=5):\", (await c.call_tool(\"g\", {\"x\": 5})).data)\n\nif __name__ == \"__main__\":\n    asyncio.run(demo())\n```\n\n### Version Information\n\n```\nFastMCP main at 9488a26 (source checkout)\nMCP version: 2.0.0\nPython version: 3.12.3\nPlatform: Linux-7.0.0-1013-aws-x86_64-with-glibc2.39\n```\n\n@jlowin, should a changed type replace the type keywords of the parent property at both sites, or is the merge intended for some case?\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5369",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

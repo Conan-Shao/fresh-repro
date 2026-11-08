@@ -1,0 +1,19 @@
+{
+ "number": 5310,
+ "title": "An allOf of an integer enum and an enum with a string value writes an IntEnum that fails at import",
+ "body": "## Summary\n\nAn `allOf` of an integer enum and an enum that holds a string writes an `IntEnum` with the string member, which fails at import.\n\n## Schema (`api.yaml`)\n\n```yaml\nopenapi: 3.1.0\ninfo: {title: t, version: \"1\"}\npaths: {}\ncomponents:\n  schemas:\n    A: {type: integer, enum: [1, 2]}\n    B: {enum: [1, \"bad\"]}\n    Merged: {allOf: [{$ref: \"#/components/schemas/A\"}, {$ref: \"#/components/schemas/B\"}]}\n    H: {type: object, properties: {m: {$ref: \"#/components/schemas/Merged\"}}}\n```\n\n## Command\n\n```\ndatamodel-codegen --input api.yaml --input-file-type openapi --output-model-type pydantic_v2.BaseModel --output model.py\npython -c \"import model\"\n```\n\n## Actual\n\n```python\nclass Merged(IntEnum):\n    integer_1 = 1\n    integer_2 = 2\n    int_1 = 1\n    bad = 'bad'\n```\n\n```\nValueError: invalid literal for int() with base 10: 'bad'\n```\n\n0.86.0 writes the same class. `--intersect-allof-keywords` does not change it.\n\n## Expected\n\nThe module imports: the merged class leaves out members it cannot hold (as it leaves out a `None` member), or uses a base that holds every member.\n",
+ "html_url": "https://github.com/datamodel-code-generator/datamodel-code-generator/issues/5310",
+ "labels": [
+  {
+   "id": 1381673233,
+   "node_id": "MDU6TGFiZWwxMzgxNjczMjMz",
+   "url": "https://api.github.com/repos/datamodel-code-generator/datamodel-code-generator/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

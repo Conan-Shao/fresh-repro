@@ -1,0 +1,30 @@
+{
+ "number": 6139,
+ "title": "OpenAPI tool errors drop a redirect's `Location` and include HTML pages whole",
+ "body": "### What happened?\n\nWhen the service answers an OpenAPI tool's call with an error status, the tool error is built as\n`HTTP error <status>: <reason> - <body>` ([`components.py#L62-L82`](https://github.com/PrefectHQ/fastmcp/blob/v4.1.4/fastmcp_slim/fastmcp/server/providers/openapi/components.py#L62-L82)). \nFor three common answers that text loses information or carries noise:\n- **Redirect.** A `301` from a service that moved gives its HTML body and drops the `Location` header, so the client\n  cannot learn where the service is now. (The client does not follow redirects, which is right for tool calls.)\n- **HTML error page.** A proxy's or CDN's `502` page goes into the error whole: 2,104 characters for the small page\n  below, which an LLM client then reads.\n- **JSON.** A JSON body appears as its Python repr (`{'detail': '...'}`) rather than as JSON.\n\nIn our deployment an LLM agent told a user to run `curl -I` to find a service's new address, because the error it\nread had none.\n\nExpected: for a 3xx, the `Location` in the message; for an HTML body, the status and reason without the page; for\nJSON, the body as JSON text (or its `detail`/`message` string when there is one); other text bounded.\n\n### Example Code\n\n```Python\n# pip install \"fastmcp==4.1.4\"\nimport asyncio\n\nimport httpx2\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.exceptions import ToolError\n\nspec = {\n    'openapi': '3.1.0',\n    'info': {'title': 'Ledger', 'version': '1'},\n    'servers': [{'url': 'https://api.example.com'}],\n    'paths': {'/items': {'get': {'operationId': 'list_items', 'responses': {'200': {'description': 'The items'}}}}},\n}\nANSWERS = {\n    'JSON refusal': httpx2.Response(409, json={'detail': 'Version 4 was saved since; read it and save again.'}),\n    'moved service': httpx2.Response(\n        301,\n        headers={'location': 'https://api2.example.com/v2/items', 'content-type': 'text/html'},\n        text='<html><head><title>301 Moved Permanently</title></head><body><h1>Moved Permanently</h1></body></html>',\n    ),\n    'HTML error page': httpx2.Response(\n        502, headers={'content-type': 'text/html'}, text='<!DOCTYPE html><html><body>' + 'x' * 2000 + '</body></html>'\n    ),\n}\n\n\nasync def main() -> None:\n    for case, answer in ANSWERS.items():\n        client = httpx2.AsyncClient(base_url='https://api.example.com', transport=httpx2.MockTransport(lambda r: answer))\n        async with Client(FastMCP.from_openapi(spec, client=client)) as mcp:\n            try:\n                await mcp.call_tool('list_items', {})\n            except ToolError as error:\n                text = str(error)\n                print(f'{case}: {len(text)} characters: {text[:150]!r}')\n\n\nasyncio.run(main())\n\n\n\nJSON refusal: 124 characters: \"Error calling tool 'list_items': HTTP error 409: Conflict - {'detail': 'Version 4 was saved since; read it and save again.'}\"\nmoved service: 170 characters: \"Error calling tool 'list_items': HTTP error 301: Moved Permanently - <html><head><title>301 Moved Permanently</title></head><body><h1>Moved Permanentl\"\nHTML error page: 2104 characters: \"Error calling tool 'list_items': HTTP error 502: Bad Gateway - <!DOCTYPE html><html><body>xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"\n```\n\n### Version Information\n\n```Text\nFastMCP version: 4.1.4\nMCP version:     2.3.0\nPython version:  3.14.7\nPlatform:        Linux-7.0.0-42-generic-x86_64-with-glibc2.43\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6139",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

@@ -1,0 +1,161 @@
+diff --git a/sqlglot/generators/sqlite.py b/sqlglot/generators/sqlite.py
+index 0fe1ca471d..3cb646f3cd 100644
+--- a/sqlglot/generators/sqlite.py
++++ b/sqlglot/generators/sqlite.py
+@@ -81,19 +81,6 @@ def _generated_to_auto_increment(expression: exp.Expr) -> exp.Expr:
+     return expression
+ 
+ 
+-def _offset_to_limit(expression: exp.Expr) -> exp.Expr:
+-    if not isinstance(expression, exp.Select):
+-        return expression
+-
+-    offset = expression.args.get("offset")
+-    limit = expression.args.get("limit")
+-
+-    if offset and (not limit or (isinstance(limit, exp.Limit) and limit.is_limit_all)):
+-        expression.limit(-1, copy=False)
+-
+-    return expression
+-
+-
+ class SQLiteGenerator(generator.Generator):
+     SELECT_KINDS: tuple[str, ...] = ()
+     TRY_SUPPORTED = False
+@@ -173,7 +160,6 @@ class SQLiteGenerator(generator.Generator):
+         exp.RegexpLike: lambda self, e: self.binary(e, "REGEXP"),
+         exp.Select: transforms.preprocess(
+             [
+-                _offset_to_limit,
+                 transforms.eliminate_distinct_on,
+                 transforms.eliminate_qualify,
+                 transforms.eliminate_semi_and_anti_joins,
+@@ -204,6 +190,29 @@ class SQLiteGenerator(generator.Generator):
+ 
+     LIMIT_FETCH = "LIMIT"
+ 
++    def offset_limit_modifiers(
++        self, expression: exp.Expr, fetch: bool, limit: exp.Fetch | exp.Limit | None
++    ) -> list[str]:
++        if expression.args.get("offset") and (
++            not limit or (isinstance(limit, exp.Limit) and limit.is_limit_all)
++        ):
++            limit = exp.Limit(expression=exp.Literal.number(-1))
++        return super().offset_limit_modifiers(expression, fetch, limit)
++
++    def subquery_sql(self, expression: exp.Subquery, sep: str = " AS ") -> str:
++        if any(expression.args.get(key) for key in ("order", "limit", "offset")):
++            query = expression.this
++            keys = ("order", "limit", "offset", "with_")
++            # Merge grouping modifiers unless doing so would overwrite an inner clause.
++            if any(expression.args.get(key) and query.args.get(key) for key in keys):
++                query = exp.select("*").from_(query.subquery(copy=False), copy=False)
++            for key in keys:
++                if value := expression.args.get(key):
++                    query.set(key, value.pop())
++            return self.sql(query)
++
++        return super().subquery_sql(expression, sep=sep)
++
+     def autoincrementcolumnconstraint_sql(
+         self, expression: exp.AutoIncrementColumnConstraint
+     ) -> str:
+diff --git a/tests/dialects/test_sqlite.py b/tests/dialects/test_sqlite.py
+index b22dfea419..293bbaeb20 100644
+--- a/tests/dialects/test_sqlite.py
++++ b/tests/dialects/test_sqlite.py
+@@ -7,6 +7,94 @@
+ class TestSQLite(Validator):
+     dialect = "sqlite"
+ 
++    def test_subquery_modifiers(self):
++        for source, expected in (
++            (
++                "SELECT 3 UNION ALL ((SELECT 2 INTERSECT SELECT 2) ORDER BY 1)",
++                "SELECT 3 UNION ALL SELECT * FROM (SELECT 2 INTERSECT SELECT 2 ORDER BY 1 NULLS LAST)",
++            ),
++            (
++                "((SELECT 2 INTERSECT SELECT 2) ORDER BY 1) UNION ALL SELECT 3",
++                "SELECT * FROM (SELECT 2 INTERSECT SELECT 2 ORDER BY 1 NULLS LAST) UNION ALL SELECT 3",
++            ),
++            (
++                "SELECT 9 UNION ALL ((SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3) ORDER BY 1 DESC LIMIT 1 OFFSET 1)",
++                "SELECT 9 UNION ALL SELECT * FROM (SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 ORDER BY 1 DESC NULLS FIRST LIMIT 1 OFFSET 1)",
++            ),
++            (
++                "SELECT 9 UNION ALL (((SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3) ORDER BY 1 LIMIT 2) OFFSET 1)",
++                "SELECT 9 UNION ALL SELECT * FROM (SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 ORDER BY 1 NULLS LAST LIMIT 2 OFFSET 1)",
++            ),
++            (
++                "SELECT * FROM ((SELECT 1 UNION ALL SELECT 2) ORDER BY 1 DESC LIMIT 1) AS t",
++                "SELECT * FROM (SELECT 1 UNION ALL SELECT 2 ORDER BY 1 DESC NULLS FIRST LIMIT 1) AS t",
++            ),
++            (
++                "SELECT ((SELECT 1 UNION ALL SELECT 2) ORDER BY 1 DESC LIMIT 1)",
++                "SELECT (SELECT 1 UNION ALL SELECT 2 ORDER BY 1 DESC NULLS FIRST LIMIT 1)",
++            ),
++            (
++                "WITH t AS (SELECT 1 AS x) (SELECT x FROM t UNION ALL SELECT 2) ORDER BY 1 DESC LIMIT 1",
++                "WITH t AS (SELECT 1 AS x) SELECT x FROM t UNION ALL SELECT 2 ORDER BY 1 DESC NULLS FIRST LIMIT 1",
++            ),
++            (
++                "(SELECT 1) LIMIT 1",
++                "SELECT 1 LIMIT 1",
++            ),
++            (
++                "(SELECT 1) OFFSET 1",
++                "SELECT 1 LIMIT -1 OFFSET 1",
++            ),
++            (
++                "(SELECT 1 UNION ALL SELECT 2) OFFSET 1",
++                "SELECT 1 UNION ALL SELECT 2 LIMIT -1 OFFSET 1",
++            ),
++            (
++                "SELECT 9 UNION ALL ((SELECT 1 UNION ALL SELECT 2) OFFSET 1)",
++                "SELECT 9 UNION ALL SELECT * FROM (SELECT 1 UNION ALL SELECT 2 LIMIT -1 OFFSET 1)",
++            ),
++            (
++                "SELECT 1 UNION ALL SELECT 2 LIMIT ALL OFFSET 1",
++                "SELECT 1 UNION ALL SELECT 2 LIMIT -1 OFFSET 1",
++            ),
++            (
++                "SELECT 1 LIMIT ALL OFFSET 1",
++                "SELECT 1 LIMIT -1 OFFSET 1",
++            ),
++        ):
++            with self.subTest(source=source):
++                self.validate_all(expected, read={"postgres": source})
++
++    def test_subquery_modifier_conflicts(self):
++        for source, expected in (
++            (
++                "(SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3 ORDER BY 1 LIMIT 2) ORDER BY 1 DESC LIMIT 1",
++                "SELECT * FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3 ORDER BY 1 LIMIT 2) ORDER BY 1 DESC LIMIT 1",
++            ),
++            (
++                "(SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3 ORDER BY 1 LIMIT 2) ORDER BY 1 DESC",
++                "SELECT * FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3 ORDER BY 1 LIMIT 2) ORDER BY 1 DESC",
++            ),
++            (
++                "(SELECT 1 AS x UNION ALL SELECT 2 LIMIT 1) LIMIT 2",
++                "SELECT * FROM (SELECT 1 AS x UNION ALL SELECT 2 LIMIT 1) LIMIT 2",
++            ),
++            (
++                "(SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3 ORDER BY 1 LIMIT 2 OFFSET 1) LIMIT 1 OFFSET 1",
++                "SELECT * FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3 ORDER BY 1 LIMIT 2 OFFSET 1) LIMIT 1 OFFSET 1",
++            ),
++            (
++                "WITH a AS (SELECT 1 AS x) (WITH b AS (SELECT 2 AS x) SELECT * FROM b) LIMIT 1",
++                "WITH a AS (SELECT 1 AS x) SELECT * FROM (WITH b AS (SELECT 2 AS x) SELECT * FROM b) LIMIT 1",
++            ),
++            (
++                "WITH a AS (SELECT 1 AS x) (WITH a AS (SELECT 2 AS x) SELECT * FROM a) LIMIT 1",
++                "WITH a AS (SELECT 1 AS x) SELECT * FROM (WITH a AS (SELECT 2 AS x) SELECT * FROM a) LIMIT 1",
++            ),
++        ):
++            with self.subTest(source=source):
++                self.validate_all(expected, read={"mysql": source})
++
+     def test_cast(self):
+         for dtype, func in (
+             ("DATETIME", "DATETIME"),

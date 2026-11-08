@@ -1,0 +1,85 @@
+diff --git a/pydantic/_internal/_docs_extraction.py b/pydantic/_internal/_docs_extraction.py
+index 8808c1f08d3..99dc246acad 100644
+--- a/pydantic/_internal/_docs_extraction.py
++++ b/pydantic/_internal/_docs_extraction.py
+@@ -37,6 +37,16 @@ def visit_Expr(self, node: ast.Expr) -> Any:
+                 self.attrs[self.target] = docstring
+             self.target = None
+ 
++    # Don't look into nested classes and functions, as their attributes don't belong to the inspected class:
++    def visit_ClassDef(self, node: ast.ClassDef) -> Any:
++        pass
++
++    def visit_FunctionDef(self, node: ast.FunctionDef) -> Any:
++        pass
++
++    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> Any:
++        pass
++
+ 
+ def _dedent_source_lines(source: list[str]) -> str:
+     # Required for nested class definitions, e.g. in a function block
+@@ -108,6 +118,11 @@ def extract_docstrings_from_cls(cls: type[Any], use_inspect: bool = False) -> di
+ 
+     dedent_source = _dedent_source_lines(source)
+ 
++    stmt = ast.parse(dedent_source).body[0]
++    if isinstance(stmt, ast.FunctionDef) and stmt.name == 'dedent_workaround':
++        # `_dedent_source_lines()` wrapped the class around the workaround function
++        stmt = stmt.body[0]
++
+     visitor = DocstringVisitor()
+-    visitor.visit(ast.parse(dedent_source))
++    visitor.generic_visit(stmt)
+     return visitor.attrs
+diff --git a/tests/test_docs_extraction.py b/tests/test_docs_extraction.py
+index 8fa82ef85c3..4cf7244004e 100644
+--- a/tests/test_docs_extraction.py
++++ b/tests/test_docs_extraction.py
+@@ -197,6 +197,46 @@ class MyParameterizedModel(MyModel[int]):
+     assert MyModel[int].model_fields['a'].description == 'A docs'
+ 
+ 
++def test_model_docs_nested_definitions():
++    """https://github.com/pydantic/pydantic/issues/14041"""
++
++    class Outer(BaseModel):
++        model_config = ConfigDict(use_attribute_docstrings=True)
++
++        a: int
++        """Outer A docs"""
++
++        b: int
++
++        c: int
++
++        class Inner(BaseModel):
++            model_config = ConfigDict(use_attribute_docstrings=True)
++
++            a: int
++            """Inner A docs"""
++
++            b: int
++            """Inner B docs"""
++
++            class Deeper(BaseModel):
++                model_config = ConfigDict(use_attribute_docstrings=True)
++
++                a: int
++                """Deeper A docs"""
++
++        def method(self) -> None:
++            c: int = 1  # noqa: F841
++            """Not a docstring for the `c` field"""
++
++    assert Outer.model_fields['a'].description == 'Outer A docs'
++    assert Outer.model_fields['b'].description is None
++    assert Outer.model_fields['c'].description is None
++    assert Outer.Inner.model_fields['a'].description == 'Inner A docs'
++    assert Outer.Inner.model_fields['b'].description == 'Inner B docs'
++    assert Outer.Inner.Deeper.model_fields['a'].description == 'Deeper A docs'
++
++
+ def test_dataclass_no_docs_extraction():
+     @pydantic_dataclass
+     class MyModel:

@@ -1,0 +1,30 @@
+{
+ "number": 6021,
+ "title": "FASTMCP_MOUNTED_COMPONENTS_RAISE_ON_LOAD_ERROR has no effect on mounted servers",
+ "body": "The documented setting `FASTMCP_MOUNTED_COMPONENTS_RAISE_ON_LOAD_ERROR` (\"Raise errors when loading mounted components instead of logging warnings\") no longer does anything for a composed server. When a mounted child fails while listing or looking up components, the parent logs a warning and silently returns only the remaining components, whether the setting is true or false. Anyone debugging a composed server (a failing mounted child or proxy) turns the flag on precisely to see the real error, and never gets it.\n\nThe flag was honoured by the provider loops until they were replaced by `AggregateProvider`, which only consults its own `provider_error_strategy` (always `\"warn\"` for `FastMCP`).\n\n```python\nimport asyncio\n\nfrom fastmcp import FastMCP\nfrom fastmcp.server.middleware import Middleware\n\n\nclass Broken(Middleware):\n    async def on_list_tools(self, context, call_next):\n        raise RuntimeError(\"child unavailable\")\n\n\nparent = FastMCP(\"parent\")\n\n\n@parent.tool\ndef hello() -> str:\n    return \"hi\"\n\n\nparent.mount(FastMCP(\"child\", middleware=[Broken()]), namespace=\"child\")\n\nprint([t.name for t in asyncio.run(parent.list_tools())])\n```\n\nRun with `FASTMCP_MOUNTED_COMPONENTS_RAISE_ON_LOAD_ERROR=true python repro.py`.\n\nActual output:\n\n```\nError during list_tools from provider _WrappedProvider(FastMCPProvider(), transforms=[Namespace('child')]): child unavailable\n['hello']\n```\n\nExpected: `parent.list_tools()` raises `RuntimeError: child unavailable` when the setting is true, and keeps logging a warning and skipping the child when it is false.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6021",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

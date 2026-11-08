@@ -1,0 +1,30 @@
+{
+ "number": 5680,
+ "title": "CIMD private_key_jwt client assertions signed with EC keys (ES256) are always rejected",
+ "body": "A CIMD client that authenticates with `private_key_jwt` using an EC key is rejected at the token endpoint with \"Invalid client assertion: Invalid JWT assertion\", even when the assertion is valid and its public key is published in the client's `jwks` or `jwks_uri`. `CIMDAssertionValidator.validate_assertion` builds its `JWTVerifier` without an `algorithm`, so the verifier defaults to `RS256`. It then only accepts RSA keys and `alg: RS256` assertions. The surrounding code clearly intends to support EC keys (`_jwk_to_pem` in `cimd.py` converts `EC` JWKs), but an EC key can never be used with the default algorithm, so that branch is unreachable. ES256 is one of the most common algorithms for `private_key_jwt`.\n\nReproduction:\n\n```python\nimport asyncio, time\nfrom joserfc import jwt, jwk\nfrom pydantic import AnyHttpUrl\nfrom fastmcp.server.auth.cimd import CIMDAssertionValidator, CIMDDocument\n\nCLIENT = \"https://example.com/client.json\"\nENDPOINT = \"https://oauth.example.com/token\"\n\nasync def main():\n    key = jwk.ECKey.generate_key(\"P-256\", {\"kid\": \"ec-1\", \"use\": \"sig\", \"alg\": \"ES256\"})\n    now = int(time.time())\n    assertion = jwt.encode(\n        {\"alg\": \"ES256\", \"kid\": \"ec-1\"},\n        {\"iss\": CLIENT, \"sub\": CLIENT, \"aud\": ENDPOINT, \"iat\": now, \"exp\": now + 60, \"jti\": \"j1\"},\n        key,\n    )\n    doc = CIMDDocument(\n        client_id=AnyHttpUrl(CLIENT),\n        redirect_uris=[\"http://localhost:3000/callback\"],\n        token_endpoint_auth_method=\"private_key_jwt\",\n        jwks={\"keys\": [key.as_dict(private=False)]},\n    )\n    try:\n        print(await CIMDAssertionValidator().validate_assertion(assertion, CLIENT, ENDPOINT, doc))\n    except ValueError as e:\n        print(\"ValueError:\", e)\n\nasyncio.run(main())\n```\n\nActual output:\n\n```\nValueError: Invalid JWT assertion\n```\n\nExpected output: `True`. The same happens with a `jwks_uri` that serves an EC key, and with RSA-PSS (`PS256`) or other RSA/EC algorithms, because only `RS256` is ever verified.\n\nThis matters because a client that follows the CIMD draft and signs with ES256 cannot complete the token exchange against an `OAuthProxy` with CIMD enabled, and the error gives no hint that the algorithm is the problem.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5680",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

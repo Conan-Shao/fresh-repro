@@ -1,0 +1,7 @@
+{
+ "number": 1524,
+ "title": "[cmap] cmap format 2 does not handle some cmaps correctly",
+ "body": "While working on #1523 I noticed that for some cmaps, decompile/compile gives the wrong result.\r\n\r\nIn some of the tests for #1523, there's this line:\r\n```python\r\nsubtable.cmap = {c: \"cid%05d\" % c for c in range(32, 8192)}\r\n```\r\nChange 8192 to 8193 or 33 (!) and watch the test fail, but only for format 2.",
+ "html_url": "https://github.com/fonttools/fonttools/issues/1524",
+ "labels": []
+}

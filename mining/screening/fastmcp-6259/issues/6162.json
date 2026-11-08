@@ -1,0 +1,30 @@
+{
+ "number": 6162,
+ "title": "Call started right after the HTTP server drops fails with \"Client is not connected\" inside `async with client`",
+ "body": "### What happened?\n\nI share one `Client` across tool calls over streamable HTTP. When the server goes away, the call in flight fails with `MCPError: Connection closed` and `client.is_connected()` turns false. A call started at that moment, still inside `async with client:`, fails with `RuntimeError: Client is not connected. Use the 'async with client:' context manager first.` and no cause. `list_tools()` and `ping()` started at the same point fail the same way. A call started two seconds later gets the connection error itself (`ConnectError`, occasionally `ReadError`), and so does the exit of the `async with` block.\n\nI expected the call started in that moment to get the same connection failure, not an error telling me to enter a context manager I am already in. The output in the example is from 4.1.4; main at a7842be prints the same. A fix with a regression test is ready; I will open the PR against this issue.\n\n### Example Code\n\n```Python\n# /// script\n# requires-python = \">=3.10\"\n# dependencies = [\"fastmcp==4.1.4\"]\n# ///\nimport asyncio\nimport socket\nimport subprocess\nimport sys\nimport time\n\nfrom fastmcp import Client, FastMCP\n\nmcp = FastMCP(\"demo\")\n\n\n@mcp.tool\ndef echo(text: str) -> str:\n    return text\n\n\nasync def outcome(coro):\n    try:\n        return await coro\n    except Exception as exc:\n        return f\"{type(exc).__name__}: {exc} (cause: {exc.__cause__!r})\"\n\n\nasync def demo(server: subprocess.Popen, port: int):\n    async with Client(f\"http://127.0.0.1:{port}/mcp\") as client:\n        await client.call_tool(\"echo\", {\"text\": \"warm-up\"})\n        server.kill()\n        server.wait()\n        first = asyncio.create_task(outcome(client.call_tool(\"echo\", {\"text\": \"a\"})))\n        while client.is_connected():\n            await asyncio.sleep(0)\n        # is_connected() is now False; start a second call, still inside \"async with client\".\n        second = await outcome(client.call_tool(\"echo\", {\"text\": \"b\"}))\n        print(\"first: \", await first)\n        print(\"second:\", second)\n\n\nif __name__ == \"__main__\":\n    if len(sys.argv) > 1:\n        mcp.run(transport=\"http\", port=int(sys.argv[1]), show_banner=False, log_level=\"error\")\n    else:\n        with socket.socket() as s:\n            s.bind((\"127.0.0.1\", 0))\n            port = s.getsockname()[1]\n        server = subprocess.Popen([sys.executable, __file__, str(port)])\n        time.sleep(3)\n        try:\n            asyncio.run(demo(server, port))\n        except Exception as exc:\n            print(\"exit:  \", type(exc).__name__, exc)\n\n# Output:\n# first:  MCPError: Connection closed (cause: None)\n# second: RuntimeError: Client is not connected. Use the 'async with client:' context manager first. (cause: None)\n# exit:   ConnectError All connection attempts failed\n```\n\n### Version Information\n\n```Text\nFastMCP version:                                            4.1.4\nMCP version:                                                2.3.0\nPython version:                                            3.12.8\nPlatform:                               Windows-11-10.0.26200-SP0\nFastMCP root path: C:\\Windows\\Temp\\fv12262\\venv\\Lib\\site-packages\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6162",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

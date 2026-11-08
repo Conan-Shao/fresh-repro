@@ -1,0 +1,19 @@
+{
+ "number": 6161,
+ "title": "A Base64Bytes field with a pattern under --field-constraints fails to import",
+ "body": "With `--type-mappings string+byte=binary --field-constraints`, a property `{\"type\": \"string\", \"format\": \"byte\", \"pattern\": \"^a+$\"}` is written as\n\n```python\nr: Base64Bytes = Field(..., pattern='^a+$')\n```\n\nImporting the module with Pydantic 2.14 fails with `'EncodedBytes' cannot annotate 'chain'`.\n\nExpected: a pattern on a type that cannot carry it is written in a form Pydantic accepts, or dropped with the warning other unsupported constraints get.",
+ "html_url": "https://github.com/datamodel-code-generator/datamodel-code-generator/issues/6161",
+ "labels": [
+  {
+   "id": 1381673233,
+   "node_id": "MDU6TGFiZWwxMzgxNjczMjMz",
+   "url": "https://api.github.com/repos/datamodel-code-generator/datamodel-code-generator/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

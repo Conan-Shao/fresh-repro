@@ -1,0 +1,30 @@
+{
+ "number": 5526,
+ "title": "`fastmcp call --json` drops fields from supported MCP content blocks",
+ "body": "### What happened?\n\nThe client CLI's JSON serializer converts valid MCP `ResourceLink` and `EmbeddedResource` blocks to `{\"type\": \"unknown\", \"value\": \"...\"}` using Python's string representation. Their typed fields and nested resource content are no longer available as structured JSON. For text, image, and audio blocks, it preserves the primary payload but drops `annotations` and `_meta`.\n\nThis affects tool results printed by `fastmcp call --json`; prompt JSON output uses the same serializer and supports the same MCP content-block union. The CLI documentation says `--json` emits the raw result, including content blocks.\n\nCould the CLI preserve all defined fields when serializing supported `mcp_types.ContentBlock` variants, including `annotations` and `_meta` on text/image/audio and the structured fields of `resource_link` and `resource` blocks?\n\n\n### Example Code\n\n```Python\n\n```\n\n### Version Information\n\n```Text\n- FastMCP main: `5baeacfe20eca735cb949564b4915f93a622b916`\n- Python: 3.12.15\n- OS: macOS 15.0.1 arm64\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5526",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

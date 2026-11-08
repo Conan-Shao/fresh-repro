@@ -1,0 +1,30 @@
+{
+ "number": 5641,
+ "title": "stdio log_file is written in the Windows code page, so the log is not valid UTF-8",
+ "body": "## Problem\n\nOn Windows with a non-UTF-8 ANSI code page (936 here, as on most Chinese Windows), the `log_file` capture of the stdio transports contains bytes that are not valid UTF-8. The FastMCP banner lands encoded in the code page (GBK here), and any non-ASCII text the server writes to stderr — e.g. `print(\"警告：磁盘空间不足 ⚠\", file=sys.stderr)` — lands as GBK too, with characters outside the code page degraded to literal `\\uXXXX` escapes. Anything that reads the log as UTF-8 (editors, `uv run` environments, log shippers) then fails with `UnicodeDecodeError` or shows mojibake.\n\nThe in-tree reproducer is `tests/client/test_stdio.py::TestLogFile`: both `test_log_file_captures_stderr_output_with_path` and `test_log_file_captures_stderr_output_with_textio` fail deterministically here with the identical error. This looks like the write-side mirror of #4689 and #5358, where the read side of the same defect class was fixed by making the UTF-8 contract explicit.\n\n## Environment\n\n- Windows 11, ANSI code page 936 (`GetACP() == 936`)\n- fastmcp `4.1.1.dev2+e2fcc41` (main @ `e2fcc412`), Python 3.12 (uv-managed)\n- Parent launched with `uv run`: `PYTHONUTF8=1`, `utf8_mode=1`\n\n## Minimal reproduction\n\n`server.py`:\n\n```python\nimport sys\nfrom fastmcp import FastMCP\n\nmcp = FastMCP(\"smoke\")\n\n@mcp.tool\ndef log_chinese() -> str:\n    print(\"警告：磁盘空间不足 ⚠\", file=sys.stderr, flush=True)\n    return \"logged\"\n\nif __name__ == \"__main__\":\n    mcp.run()\n```\n\n`repro.py`:\n\n```python\nimport asyncio\nfrom pathlib import Path\nfrom fastmcp import Client\nfrom fastmcp.client.transports import PythonStdioTransport\n\nasync def main():\n    log = Path(\"errors.log\")\n    transport = PythonStdioTransport(script_path=\"server.py\", log_file=log)\n    async with Client(transport=transport) as client:\n        await client.call_tool(\"log_chinese\", {})\n    print(\"bytes:\", len(log.read_bytes()))\n    log.read_bytes().decode(\"utf-8\")  # raises\n\nasyncio.run(main())\n```\n\nObserved:\n\n```\nbytes: 1538\nUnicodeDecodeError: 'utf-8' codec can't decode byte 0xa8 in position 272: invalid start byte\n# the same bytes decoded as GBK show the banner and the tail:\n警告：磁盘空间不足 \\u26a0\n```\n\n`FastMCPStdioTransport` writes an identical log (1511 bytes, same failure at byte 272). Tool results themselves round-trip correctly over stdout (`\"你好，世界 ✅\"`), so this is specific to the stderr/log path.\n\n## Why\n\n`mcp.client.stdio.stdio_client` spawns the child with `env = get_default_environment() | (server.env or {})`. That sanitized environment does not carry `PYTHONUTF8`, so the server runs with `utf8_mode=0` / `stderr.encoding=gbk` even though the parent it was launched from is UTF-8 (a plain child of the same parent inherits `PYTHONUTF8=1` and encodes stderr as UTF-8). The transport hands the child's stderr to the log at the OS level, so the file receives the child's code-page bytes.\n\nThe mismatch is in the child environment: carrying `PYTHONUTF8=1` (with user-provided `env` taking precedence) for the Python stdio transports would make the child's stderr match the UTF-8 the log is consumed as.",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5641",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

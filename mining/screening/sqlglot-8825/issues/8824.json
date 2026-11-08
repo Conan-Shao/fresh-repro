@@ -1,0 +1,7 @@
+{
+ "number": 8824,
+ "title": "Oracle to DuckDB: ADD_MONTHS doesn't return the last day of the month",
+ "body": "**Before you file an issue**\n- Make sure you specify the \"read\" dialect eg. `parse_one(sql, read=\"spark\")`: `read=\"oracle\"`\n- Make sure you specify the \"write\" dialect eg. `ast.sql(dialect=\"duckdb\")`: `write=\"duckdb\"`\n- Check if the issue still exists on main: checked, the issue is still there on main (a32ef63).\n\n**Fully reproducible code snippet**\n\n```python\nimport sqlglot\n\nsqlglot.transpile(\"SELECT ADD_MONTHS(DATE '2024-02-29', 1)\", read=\"oracle\", write=\"duckdb\")[0]\n# \"SELECT CAST(CAST('2024-02-29' AS DATE) + INTERVAL 1 MONTH AS DATE)\"\n```\n\nOracle returns `2024-03-31`. The DuckDB output returns `2024-03-29`.\n\nOracle's `ADD_MONTHS` returns the last day of the resulting month when the input is the last day of its month. Snowflake's `ADD_MONTHS` has the same rule and already transpiles correctly (it's parsed with `preserve_end_of_month=True`), but Oracle's isn't.\n\n**Official Documentation**\n\nhttps://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/ADD_MONTHS.html\n\nFound by myself, but used LLM (Claude) for the Coding portion in the PR (will be posting soon) ",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/8824",
+ "labels": []
+}

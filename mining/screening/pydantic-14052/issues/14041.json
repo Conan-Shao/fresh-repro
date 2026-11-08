@@ -1,0 +1,19 @@
+{
+ "number": 14041,
+ "title": "Nested class attribute docstrings overwrite outer field descriptions",
+ "body": "### Initial Checks\n\n- [x] I confirm that I'm using Pydantic V2\n\n### Description\n\nWith use_attribute_docstrings=True, a nested class’s field docstring overwrites the outer class’s field description when both fields have the same name.\n\nDefining the classes at module level produces the correct descriptions.\n\n### Example Code\n\n```Python\nimport json\n\nfrom pydantic import BaseModel, ConfigDict\n\n\nclass Outer(BaseModel):\n    model_config = ConfigDict(use_attribute_docstrings=True)\n\n    x: int\n    \"\"\"Outer field.\"\"\"\n\n    inner: Inner\n\nclass Inner(BaseModel):\n    model_config = ConfigDict(use_attribute_docstrings=True)\n\n    x: str\n    \"\"\"Inner field.\"\"\"\n\n\nclass OuterWrong(BaseModel):\n    model_config = ConfigDict(use_attribute_docstrings=True)\n\n    x: int\n    \"\"\"Outer field.\"\"\"\n\n    inner: InnerWrong\n\n    class InnerWrong(BaseModel):\n        model_config = ConfigDict(use_attribute_docstrings=True)\n\n        x: str\n        \"\"\"Inner field.\"\"\"\n\n\n\nprint(\"CORRECT:\\n\", json.dumps(Outer.model_json_schema(), indent=2))\nprint(\"WRONG - outer field x has the inner field's description:\\n\", json.dumps(OuterWrong.model_json_schema(), indent=2))\n```\n\n### Python, Pydantic & OS Version\n\n```Text\npydantic version: 2.14.1\n        pydantic-core version: 2.50.1\n          pydantic-core build: profile=release pgo=false\n               python version: 3.14.4 (main, Aug 20 2026, 10:41:58) [GCC 15.2.0]\n                     platform: Linux-7.0.0-34-generic-x86_64-with-glibc2.43\n             related packages: typing_extensions-4.16.0 email-validator-2.3.0 pydantic-extra-types-2.11.1 pydantic-settings-2.15.0 fastapi-0.143.0 pyright-1.1.414\n                       commit: unknown\n```",
+ "html_url": "https://github.com/pydantic/pydantic/issues/14041",
+ "labels": [
+  {
+   "id": 5233082176,
+   "node_id": "LA_kwDOBWBCuM8AAAABN-p_QA",
+   "url": "https://api.github.com/repos/pydantic/pydantic/labels/bug%20V2",
+   "name": "bug V2",
+   "color": "ee0701",
+   "default": false,
+   "description": "Bug related to Pydantic V2",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

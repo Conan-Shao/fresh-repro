@@ -1,0 +1,41 @@
+diff --git a/CHANGES b/CHANGES
+index 65544b6b3..8c1e0a6da 100644
+--- a/CHANGES
++++ b/CHANGES
+@@ -5,6 +5,7 @@ Pint Changelog
+ -------------------
+ 
+ - Raise `UndefinedUnitError` instead of `AttributeError` for `dimensionality`, `dimensionless` and `unitless` when a unit references an undefined unit (#1154)
++- Fix `to_compact` raising `ValueError` on arrays with no finite non-zero value (#2504)
+ - Format numpy array magnitudes with the Typst (`T`) and zero (`Tz`) formatters (#2494)
+ - Fix LaTeX formatting of arrays not displaying values (#1887)
+ 
+diff --git a/pint/facets/numpy/quantity.py b/pint/facets/numpy/quantity.py
+index 89a4f9587..a7c3633f4 100644
+--- a/pint/facets/numpy/quantity.py
++++ b/pint/facets/numpy/quantity.py
+@@ -421,6 +421,9 @@ def to_compact(
+             power = np.ceil(np.log10(np.abs(magnitude)) / float(unit_power) / 3) * 3
+ 
+         finite_powers = power[np.isfinite(power)]
++        if finite_powers.size == 0:
++            # Only zeros, nan and inf: there is no prefix to pick.
++            return self
+         pivot = (
+             finite_powers[np.argmax(np.abs(finite_powers))]
+             if maximumPrefix
+diff --git a/pint/testsuite/test_numpy.py b/pint/testsuite/test_numpy.py
+index 020e38edd..476777035 100644
+--- a/pint/testsuite/test_numpy.py
++++ b/pint/testsuite/test_numpy.py
+@@ -2009,3 +2009,10 @@ def test_to_compact_new_unit(self):
+     def test_to_compact_nan(self):
+         assert self.q_one_nan.to_compact().units == "millimeter"
+         assert self.q_all_nan.to_compact().units == "meter"
++
++    @pytest.mark.parametrize(
++        "values",
++        [[0, float("nan")], [0, float("inf")], [float("nan"), float("inf")]],
++    )
++    def test_to_compact_no_finite_power(self, values):
++        assert (values * self.ureg.m).to_compact().units == "meter"

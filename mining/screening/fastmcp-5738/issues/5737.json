@@ -1,0 +1,30 @@
+{
+ "number": 5737,
+ "title": "Declared schema defaults stay unhydrated with additionalProperties: true",
+ "body": "### What happened?\n\nWith `additionalProperties: true`, a declared property's valid JSON default is returned without the hydration applied to the same explicitly supplied value. A default date is a `str`, while the equivalent explicit date becomes `datetime.date`. A nested-object default similarly remains a `dict`. Setting `additionalProperties: false` makes both paths hydrate consistently.\n\nI also reproduced the date case through an in-memory `Client(server)`: a tool returning `ToolResult(structured_content={})` yields a string in `result.data.day`. I expected the same Python type whether the valid value came from the schema default or from the result. The wire content should stay unchanged.\n\n### Example Code\n\n```python\nfrom fastmcp.utilities.json_schema_type import json_schema_to_type_adapter\n\nschema = {\n    \"type\": \"object\",\n    \"additionalProperties\": True,\n    \"properties\": {\n        \"day\": {\"type\": \"string\", \"format\": \"date\", \"default\": \"2026-10-13\"}\n    },\n}\nadapter = json_schema_to_type_adapter(schema)\nprint(type(adapter.validate_python({}).day).__name__)                       # str\nprint(type(adapter.validate_python({\"day\": \"2026-10-13\"}).day).__name__)   # date\n```\n\n### Version Information\n\nReproduced on unchanged `main` at `e2fcc412001ff7414095c5dc282f94c70299a612`: FastMCP `4.1.1.dev2+e2fcc412`, MCP `2.0.0`, Pydantic `2.13.4`, Python `3.13.14`, Windows 11. No network or model credentials needed.\n\nI searched related issues and PRs. #5656 addresses typed *additional* fields; this report concerns defaults of declared fields with `additionalProperties: true`.\n\nAI assistance: Codex helped investigate and run the local reproductions. I would like to contribute a focused fix and regression tests for this inconsistency.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5737",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

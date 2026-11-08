@@ -1,0 +1,41 @@
+{
+ "number": 6017,
+ "title": "Old Client contexts can disconnect a new connection after close() and re-entry",
+ "body": "## What happened?\n\nWith overlapping uses of one Client, calling close() disconnects the existing connection. A later async with client establishes a new connection and can successfully call a tool. When the older context then exits, the new connection is disconnected too: a call inside the newer context raises RuntimeError: Client is not connected.\n\nI expected the older context's exit not to disconnect a connection established after close() completed. This reproduces with both mode=\"auto\" and mode=\"legacy\". Investigation and local reproduction used AI assistance.\n\n## Example Code\n\n```python\nimport asyncio\nfrom fastmcp import Client, FastMCP\n\nasync def main():\n    server = FastMCP(\"repro\")\n\n    @server.tool\n    def echo() -> str:\n        return \"ok\"\n\n    client = Client(server)\n    entered = asyncio.Event()\n    release = asyncio.Event()\n    exited = asyncio.Event()\n\n    async def old_user():\n        async with client:\n            entered.set()\n            await release.wait()\n        exited.set()\n\n    old = asyncio.create_task(old_user())\n    await entered.wait()\n    await client.close()\n    async with client:\n        assert (await client.call_tool(\"echo\", {})).data == \"ok\"\n        release.set()\n        await exited.wait()\n        assert (await client.call_tool(\"echo\", {})).data == \"ok\"  # raises\n    await old\n\nasyncio.run(main())\n```\n\n## Version Information\n\nTested from main at 6d665f0f8d2707609b9d77b2671f93e439ff2352.\nWindows, Python 3.13.2, MCP 2.2.0, AnyIO 4.15.1.\nThe shallow editable checkout reports FastMCP 0.0.1.dev1+6d665f0; this is not a PyPI release version.\nThe Windows run uses the repository's WindowsSelectorEventLoopPolicy.\nNo claim has been made about affected released versions or other operating systems.",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6017",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11572139163,
+   "node_id": "LA_kwDONWxnec8AAAACscDUmw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/prs%20welcome",
+   "name": "prs welcome",
+   "color": "2EA44F",
+   "default": false,
+   "description": "Anyone may open a PR for this issue without being assigned. Waives the assignment check.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

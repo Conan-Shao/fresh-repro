@@ -1,0 +1,30 @@
+{
+ "number": 5030,
+ "title": "Unserializable return value on a tool with an output schema yields a silent success with repr-string content and no structured content",
+ "body": "### What happened?\n\nWhen a tool declares an output schema (e.g. `-> dict`) but its return value contains something that can't be serialized to JSON, the server returns a *successful* result (`is_error: false`) whose text content is the object's `repr` string and whose `structuredContent` is missing. FastMCP's own `Client` (via the MCP SDK's result validation) then fails with `RuntimeError: Tool ... has an output schema but did not return structured content`, which points nowhere near the actual problem. I expected the tool call to fail server-side with an error naming the unserializable value; instead a non-validating client silently receives the `repr` garbage as data.\n\nI hit this via `ctx.get_state()` (sync in 2.x, awaitable now) — a forgotten `await` puts a coroutine in the return dict and produces `\"<coroutine object ...>\"` as the tool's output with no error anywhere on the server side.\n\n### Example Code\n\n```python\nimport asyncio\nimport threading\n\nfrom fastmcp import Client, FastMCP\n\nmcp = FastMCP(\"mre\")\n\n\n@mcp.tool\ndef get_connection_info() -> dict:\n    return {\"host\": \"db1\", \"lock\": threading.Lock()}\n\n\nasync def main():\n    result = await mcp.call_tool(\"get_connection_info\", {})\n    print(\"is_error:\", result.is_error)\n    print(\"content:\", result.content[0].text)\n    print(\"structured_content:\", result.structured_content)\n\n    async with Client(mcp) as client:\n        await client.call_tool(\"get_connection_info\", {})  # raises RuntimeError\n\n\nasyncio.run(main())\n```\n\nOutput:\n\n```text\nis_error: False\ncontent: {\"host\":\"db1\",\"lock\":\"<unlocked _thread.lock object at 0x10dc41fc0>\"}\nstructured_content: None\nRuntimeError: Tool get_connection_info has an output schema but did not return structured content\n```\n\nI'd like to implement the fix.\n\n### Version Information\n\nReproduced on unmodified main `e3fb4af36892e6477399df2597f0dd5abd469799` (4.0.4.dev1) via `uv sync` + `uv run`. Python 3.12.14, mcp 2.0.0, macOS arm64.\n\nPrepared and reproduced with Claude Code assistance.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5030",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

@@ -1,0 +1,7 @@
+{
+ "number": 1126,
+ "title": "Transformation from percent when count = [] is missing",
+ "body": "This issue exclusively affects UnitRegistries that don't load ``pint/default_en.txt``.\r\n\r\nGiven:\r\n\r\n```python\r\nimport pint\r\nureg = pint.UnitRegistry([\"percent = 0.01\", \"foo = [d]\"])\r\n```\r\nThis fails:\r\n```python\r\nureg.load_definitions(\r\n    \"\"\"\r\n    @context c\r\n        [] -> [d]: value * 5 foo / percent\r\n    @end\r\n    \"\"\".splitlines()\r\n)\r\n```\r\nOutput:\r\n```\r\nDefinitionSyntaxError: Could not parse Context c relation '[] -> [d]: value * 5 foo / percent'\r\n```\r\n\r\nThis also fails:\r\n```python\r\nctx = pint.Context.from_lines([\"@context c\", \"[] -> [d]: value * 5 foo / percent\"])\r\nureg.Quantity(1, \"percent\").to(\"foo\", ctx)\r\n```\r\nOutput:\r\n```\r\nKeyError: '[]'\r\n```\r\n\r\n# Workaround\r\n\r\nAlways define a dummy dimensionless base unit:\r\n\r\n```python\r\n\r\nimport pint\r\nureg = pint.UnitRegistry(\r\n    \"\"\"\r\n    __dummy = []\r\n    percent = 0.01\r\n    foo = [d]\r\n    \r\n    @context c\r\n        [] -> [d]: value * 5 foo / percent\r\n    @end\r\n    \"\"\".splitlines()\r\n)\r\nureg.Quantity(3, \"percent\").to(\"foo\", \"c\")\r\n```\r\nOutput:\r\n```\r\n15.0 foo\r\n```",
+ "html_url": "https://github.com/hgrecco/pint/issues/1126",
+ "labels": []
+}

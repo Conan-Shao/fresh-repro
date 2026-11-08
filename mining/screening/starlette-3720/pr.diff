@@ -1,0 +1,34 @@
+diff --git a/starlette/config.py b/starlette/config.py
+index 56c25ca3b..6e6d17964 100644
+--- a/starlette/config.py
++++ b/starlette/config.py
+@@ -116,7 +116,9 @@ def _read_file(self, file_name: str | Path, encoding: str) -> dict[str, str]:
+                 if "=" in line and not line.startswith("#"):
+                     key, value = line.split("=", 1)
+                     key = key.strip()
+-                    value = value.strip().strip("\"'")
++                    value = value.strip()
++                    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
++                        value = value[1:-1]
+                     file_values[key] = value
+         return file_values
+ 
+diff --git a/tests/test_config.py b/tests/test_config.py
+index 3bcccec72..ea154b8b0 100644
+--- a/tests/test_config.py
++++ b/tests/test_config.py
+@@ -146,3 +146,14 @@ def test_config_with_encoding(tmpdir: Path) -> None:
+     path.write_text("MESSAGE=Hello 世界\n", encoding="utf-8")
+     config = Config(path, encoding="utf-8")
+     assert config.get("MESSAGE") == "Hello 世界"
++
++
++def test_config_strips_matching_quotes(tmp_path: Path) -> None:
++    path = tmp_path / ".env"
++    path.write_text('SINGLE=\'say "hi"\'\nDOUBLE="it\'s"\nTRAILING="secret\'"\nUNQUOTED=abc\nQUOTE="\n')
++    config = Config(path)
++    assert config.get("SINGLE") == 'say "hi"'
++    assert config.get("DOUBLE") == "it's"
++    assert config.get("TRAILING") == "secret'"
++    assert config.get("UNQUOTED") == "abc"
++    assert config.get("QUOTE") == '"'

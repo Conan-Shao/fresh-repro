@@ -1,0 +1,19 @@
+{
+ "number": 5777,
+ "title": "Built-in file, directory, and HTTP resources omit public metadata from read contents",
+ "body": "### What happened?\n\nA FileResource's public `meta` is present in its list entry but missing from `resources/read` content. The script prints `test://file None` versus `test://text {'custom': 'keep'}`; I expected both contents to carry `{'custom': 'keep'}`. The same omission reproduces for binary FileResource, DirectoryResource and HttpResource.\n\nAI-assisted reproduction.\n\n### Example Code\n\n```Python\nimport asyncio\nfrom pathlib import Path\nfrom tempfile import TemporaryDirectory\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.resources import FileResource, TextResource\n\n\nasync def main():\n    with TemporaryDirectory() as directory:\n        path = Path(directory) / \"page.html\"\n        path.write_text(\"<p>hello</p>\", encoding=\"utf-8\")\n        server = FastMCP(\"resource metadata\")\n        server.add_resource(FileResource(uri=\"test://file\", path=path, meta={\"custom\": \"keep\"}))\n        server.add_resource(TextResource(uri=\"test://text\", text=\"hello\", meta={\"custom\": \"keep\"}))\n        async with Client(server) as client:\n            for uri in (\"test://file\", \"test://text\"):\n                result = await client.read_resource_mcp(uri)\n                print(uri, result.contents[0].meta)\n\n\nasyncio.run(main())\n```\n\n### Version Information\n\n```Text\nFastMCP main at fb52bd36795418a748a1810f975d51a4047ff0a2 (source checkout)\nMCP 2.0.0\nPython 3.12.12\nWindows 11\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5777",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

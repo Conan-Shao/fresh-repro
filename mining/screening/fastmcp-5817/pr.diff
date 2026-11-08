@@ -1,0 +1,117 @@
+diff --git a/fastmcp_slim/fastmcp/server/context.py b/fastmcp_slim/fastmcp/server/context.py
+index 5a8ebf3c15..1394c4025e 100644
+--- a/fastmcp_slim/fastmcp/server/context.py
++++ b/fastmcp_slim/fastmcp/server/context.py
+@@ -286,13 +286,15 @@ async def __aenter__(self) -> Context:
+         self._tokens.append(token)
+ 
+         # Set current server for dependency injection (use weakref to avoid reference cycles)
+-        from fastmcp.server.dependencies import _current_server, is_docket_available
++        from fastmcp.server.dependencies import _current_server
+ 
+         self._server_token = _current_server.set(weakref.ref(self.fastmcp))
+ 
+-        if not is_docket_available():
+-            # Without docket, the lifespan won't provide a SharedContext,
+-            # so create one scoped to this Context for Shared() dependencies.
++        try:
++            SharedContext.resolved.get()
++        except LookupError:
++            # Direct calls outside the server lifespan need a temporary scope;
++            # otherwise preserve the app's existing Shared() dependencies.
+             self._shared_context = SharedContext()
+             await self._shared_context.__aenter__()
+ 
+diff --git a/tests/server/test_shared_context.py b/tests/server/test_shared_context.py
+new file mode 100644
+index 0000000000..ee44a81f85
+--- /dev/null
++++ b/tests/server/test_shared_context.py
+@@ -0,0 +1,87 @@
++"""Shared dependency scopes must not depend on optional task dependencies."""
++
++from collections.abc import AsyncGenerator
++from contextlib import asynccontextmanager
++
++import pytest
++from uncalled_for import SharedContext
++
++from fastmcp import Client, FastMCP
++from fastmcp.dependencies import Shared
++from fastmcp.server.context import Context
++
++
++@pytest.fixture(params=[False, True], ids=["without-docket", "with-docket"])
++def docket_available(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
++    monkeypatch.setattr(
++        "fastmcp.server.dependencies.is_docket_available", lambda: request.param
++    )
++
++
++@pytest.mark.usefixtures("docket_available")
++async def test_client_shares_dependency_until_shutdown():
++    server = FastMCP("shared-lifecycle")
++    entered = 0
++    exited = 0
++
++    @asynccontextmanager
++    async def connection() -> AsyncGenerator[str, None]:
++        nonlocal entered, exited
++        entered += 1
++        try:
++            yield f"connection-{entered}"
++        finally:
++            exited += 1
++
++    @server.tool()
++    async def read_connection(value: str = Shared(connection)) -> str:
++        return value
++
++    for lifecycle in (1, 2):
++        async with Client(server) as client:
++            for _ in range(2):
++                result = await client.call_tool("read_connection", {})
++                assert result.data == f"connection-{lifecycle}"
++            assert entered == lifecycle
++            assert exited == lifecycle - 1
++        assert exited == lifecycle
++
++
++@pytest.mark.usefixtures("docket_available")
++async def test_direct_call_owns_temporary_shared_scope():
++    server = FastMCP("direct-shared")
++    entered = 0
++    exited = 0
++
++    @asynccontextmanager
++    async def connection() -> AsyncGenerator[str, None]:
++        nonlocal entered, exited
++        entered += 1
++        try:
++            yield f"connection-{entered}"
++        finally:
++            exited += 1
++
++    @server.tool()
++    async def read_connection(value: str = Shared(connection)) -> str:
++        return value
++
++    for call in (1, 2):
++        result = await server.call_tool("read_connection", {})
++        assert result.structured_content == {"result": f"connection-{call}"}
++        assert entered == exited == call
++        with pytest.raises(LookupError):
++            SharedContext.resolved.get()
++
++
++@pytest.mark.usefixtures("docket_available")
++async def test_context_preserves_explicit_shared_scope():
++    server = FastMCP("explicit-shared")
++    async with SharedContext():
++        resolved = SharedContext.resolved.get()
++        async with Context(server):
++            assert SharedContext.resolved.get() is resolved
++            async with Context(server):
++                assert SharedContext.resolved.get() is resolved
++            assert SharedContext.resolved.get() is resolved
++        assert SharedContext.resolved.get() is resolved

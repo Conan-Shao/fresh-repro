@@ -1,0 +1,106 @@
+diff --git a/Lib/fontTools/feaLib/ast.py b/Lib/fontTools/feaLib/ast.py
+index 43e7df4452..74c7f1c84d 100644
+--- a/Lib/fontTools/feaLib/ast.py
++++ b/Lib/fontTools/feaLib/ast.py
+@@ -1029,7 +1029,8 @@ def asFea(self, indent=""):
+ 
+ class LigatureCaretByIndexStatement(Statement):
+     """A ``GDEF`` table ``LigatureCaretByIndex`` statement. ``glyphs`` should be
+-    a `glyph-containing object`_, and ``carets`` should be a list of integers."""
++    a `glyph-containing object`_, and ``carets`` should be a list of integers in
++    increasing caret coordinate order. Repeated point indices are ignored."""
+ 
+     def __init__(self, glyphs, carets, location=None):
+         Statement.__init__(self, location)
+@@ -1038,7 +1039,9 @@ def __init__(self, glyphs, carets, location=None):
+     def build(self, builder):
+         """Calls the builder object's ``add_ligatureCaretByIndex_`` callback."""
+         glyphs = self.glyphs.glyphSet()
+-        builder.add_ligatureCaretByIndex_(self.location, glyphs, set(self.carets))
++        builder.add_ligatureCaretByIndex_(
++            self.location, glyphs, list(dict.fromkeys(self.carets))
++        )
+ 
+     def asFea(self, indent=""):
+         return "LigatureCaretByIndex {} {};".format(
+diff --git a/Lib/fontTools/otlLib/builder.py b/Lib/fontTools/otlLib/builder.py
+index f5fa740e75..4edc5ebbe6 100644
+--- a/Lib/fontTools/otlLib/builder.py
++++ b/Lib/fontTools/otlLib/builder.py
+@@ -2903,6 +2903,8 @@ def buildLigCaretList(coords, points, glyphMap):
+             the insertion point of each ligature component after the first one.
+         points: A mapping between glyph names and a list of contour points for
+             the insertion point of each ligature component after the first one.
++            The sequence is preserved and must be in increasing caret coordinate
++            order, which need not be numerical contour point order.
+         glyphMap: a glyph name to ID map, typically returned from
+             ``font.getReverseGlyphMap()``.
+ 
+@@ -2933,7 +2935,7 @@ def buildLigGlyph(coords, points):
+         coords = sorted(coords, key=lambda c: c[0] if isinstance(c, tuple) else c)
+         carets.extend([buildCaretValueForCoord(c) for c in coords])
+     if points:
+-        carets.extend([buildCaretValueForPoint(p) for p in sorted(points)])
++        carets.extend([buildCaretValueForPoint(p) for p in points])
+     if not carets:
+         return None
+     self = ot.LigGlyph()
+diff --git a/Tests/feaLib/builder_test.py b/Tests/feaLib/builder_test.py
+index 54784f5abc..70f30f7aea 100644
+--- a/Tests/feaLib/builder_test.py
++++ b/Tests/feaLib/builder_test.py
+@@ -9,7 +9,8 @@
+ from fontTools.feaLib.parser import Parser
+ from fontTools.feaLib import ast
+ from fontTools.feaLib.lexer import Lexer
+-from fontTools.fontBuilder import addFvar
++from fontTools.fontBuilder import FontBuilder, addFvar
++from fontTools.pens.ttGlyphPen import TTGlyphPen
+ import difflib
+ from io import StringIO
+ from textwrap import dedent
+@@ -1637,6 +1638,27 @@ def test_variable_scalar_default(self):
+         assert self.get_region(var_region_axis_wght) == (0.0, 0.875, 1.0)
+         assert self.get_region(var_region_axis_wdth) == (0.0, 0.5, 1.0)
+ 
++    def test_ligatureCaretByIndex_coordinate_order(self):
++        fb = FontBuilder(1000, isTTF=True)
++        fb.setupGlyphOrder([".notdef", "f_f_i"])
++        pen = TTGlyphPen(None)
++        pen.moveTo((300, 0))
++        pen.lineTo((300, 100))
++        pen.lineTo((100, 100))
++        pen.lineTo((100, 0))
++        pen.closePath()
++        fb.setupGlyf({".notdef": TTGlyphPen(None).glyph(), "f_f_i": pen.glyph()})
++        font = fb.font
++        addOpenTypeFeaturesFromString(
++            font, "table GDEF { LigatureCaretByIndex f_f_i 2 2 0; } GDEF;"
++        )
++        gdef = newTable("GDEF")
++        gdef.decompile(font["GDEF"].compile(font), font)
++        carets = gdef.table.LigCaretList.LigGlyph[0].CaretValue
++        coordinates = font["glyf"]["f_f_i"].getCoordinates(font["glyf"])[0]
++
++        assert [coordinates[caret.CaretValuePoint][0] for caret in carets] == [100, 300]
++
+     def test_ligatureCaretByPos_variable_scalar(self):
+         """Test that the `avar` table is consulted when normalizing user-space
+         values."""
+diff --git a/Tests/feaLib/data/LigatureCaretByIndex.ttx b/Tests/feaLib/data/LigatureCaretByIndex.ttx
+index f3a378c949..7c0a5cb212 100644
+--- a/Tests/feaLib/data/LigatureCaretByIndex.ttx
++++ b/Tests/feaLib/data/LigatureCaretByIndex.ttx
+@@ -19,10 +19,10 @@
+       <LigGlyph index="1">
+         <!-- CaretCount=2 -->
+         <CaretValue index="0" Format="2">
+-          <CaretValuePoint value="33"/>
++          <CaretValuePoint value="66"/>
+         </CaretValue>
+         <CaretValue index="1" Format="2">
+-          <CaretValuePoint value="66"/>
++          <CaretValuePoint value="33"/>
+         </CaretValue>
+       </LigGlyph>
+       <LigGlyph index="2">

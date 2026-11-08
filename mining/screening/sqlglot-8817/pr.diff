@@ -1,0 +1,178 @@
+diff --git a/sqlglot/generators/duckdb.py b/sqlglot/generators/duckdb.py
+index 8a9c0be957..b58f76f4cd 100644
+--- a/sqlglot/generators/duckdb.py
++++ b/sqlglot/generators/duckdb.py
+@@ -4604,10 +4604,8 @@ def datetrunc_sql(self, expression: exp.DateTrunc) -> str:
+         else:
+             result = self.func("DATE_TRUNC", unit, date)
+ 
+-        if (
+-            expression.args.get("input_type_preserved")
+-            and date.is_type(*exp.DataType.TEMPORAL_TYPES)
+-            and not (is_date_unit(unit) and date.is_type(exp.DType.DATE))
++        if expression.args.get("input_type_preserved") and date.is_type(
++            *exp.DataType.TEMPORAL_TYPES
+         ):
+             return self.sql(exp.Cast(this=result, to=date.type))
+ 
+@@ -4664,9 +4662,7 @@ def _trunc_expr(this: exp.Expr) -> exp.Expr:
+                 result = self.func("DATE_TRUNC", unit, date_time)
+                 return self.sql(exp.Cast(this=result, to=timestamp.type))
+ 
+-            if timestamp.is_type(*exp.DataType.TEMPORAL_TYPES) and not (
+-                date_unit and timestamp.is_type(exp.DType.DATE)
+-            ):
++            if timestamp.is_type(*exp.DataType.TEMPORAL_TYPES):
+                 return self.sql(exp.Cast(this=result, to=timestamp.type))
+ 
+         return result
+diff --git a/sqlglot/parsers/snowflake.py b/sqlglot/parsers/snowflake.py
+index 79ba468ae2..dcb159737b 100644
+--- a/sqlglot/parsers/snowflake.py
++++ b/sqlglot/parsers/snowflake.py
+@@ -15,7 +15,7 @@
+     date_trunc_to_time,
+     map_date_part,
+ )
+-from sqlglot.helper import is_date_unit, is_int, seq_get
++from sqlglot.helper import is_int, seq_get
+ from sqlglot.tokens import TokenType
+ from sqlglot.trie import new_trie
+ 
+@@ -219,12 +219,14 @@ def _build_regexp_like(args: list) -> exp.RegexpLike:
+ 
+ def _date_trunc_to_time(args: list) -> exp.DateTrunc | exp.TimestampTrunc:
+     trunc = date_trunc_to_time(args)
+-    unit = map_date_part(trunc.args["unit"])
+-    trunc.set("unit", unit)
+-    is_time_input = trunc.this.is_type(exp.DType.TIME, exp.DType.TIMETZ)
+-    if (isinstance(trunc, exp.TimestampTrunc) and is_date_unit(unit) or is_time_input) or (
+-        isinstance(trunc, exp.DateTrunc) and not is_date_unit(unit)
+-    ):
++    trunc.set("unit", map_date_part(trunc.args["unit"]))
++    trunc.set("input_type_preserved", True)
++    return trunc
++
++
++def _build_trunc(args: list, dialect: Dialect) -> exp.DateTrunc | exp.Trunc | exp.Anonymous:
++    trunc = build_trunc(args, dialect, date_trunc_requires_part=False, fractions_supported=True)
++    if isinstance(trunc, exp.DateTrunc):
+         trunc.set("input_type_preserved", True)
+     return trunc
+ 
+@@ -639,12 +641,8 @@ class SnowflakeParser(parser.Parser):
+         "TIMESTAMP_FROM_PARTS": _build_timestamp_from_parts,
+         "TIMESTAMPNTZFROMPARTS": _build_timestamp_from_parts,
+         "TIMESTAMP_NTZ_FROM_PARTS": _build_timestamp_from_parts,
+-        "TRUNC": lambda args, dialect: build_trunc(
+-            args, dialect, date_trunc_requires_part=False, fractions_supported=True
+-        ),
+-        "TRUNCATE": lambda args, dialect: build_trunc(
+-            args, dialect, date_trunc_requires_part=False, fractions_supported=True
+-        ),
++        "TRUNC": _build_trunc,
++        "TRUNCATE": _build_trunc,
+         "TRY_DECRYPT": lambda args: exp.Decrypt(
+             this=seq_get(args, 0),
+             passphrase=seq_get(args, 1),
+diff --git a/tests/dialects/test_duckdb.py b/tests/dialects/test_duckdb.py
+index 168defddb2..aa4236e865 100644
+--- a/tests/dialects/test_duckdb.py
++++ b/tests/dialects/test_duckdb.py
+@@ -10,6 +10,10 @@
+ class TestDuckDB(Validator):
+     dialect = "duckdb"
+ 
++    def test_date_trunc(self):
++        for unit in ("MONTH", "HOUR"):
++            self.validate_identity(f"DATE_TRUNC('{unit}', CAST('2024-05-09' AS DATE))")
++
+     def test_join_by_type(self):
+         for table in ("directed", "straight_join"):
+             self.validate_identity(
+diff --git a/tests/dialects/test_snowflake.py b/tests/dialects/test_snowflake.py
+index 84f56d10b6..4e2b12bcb7 100644
+--- a/tests/dialects/test_snowflake.py
++++ b/tests/dialects/test_snowflake.py
+@@ -4031,23 +4031,23 @@ def test_timestamps(self):
+         self.validate_identity("DATEADD(y, 5, x)", "DATEADD(YEAR, 5, x)")
+         self.validate_identity("DATE_PART(yyy, x)", "DATE_PART(YEAR, x)")
+         self.validate_identity("DATE_TRUNC(yr, x)", "DATE_TRUNC('YEAR', x)")
++        # DuckDB used to return DATE for date units, but now returns TIMESTAMP:
++        # https://github.com/duckdb/duckdb/pull/20120
++        # Cast to preserve Snowflake's input type with either behavior.
+         self.validate_all(
+             "DATE_TRUNC('YEAR', CAST('2024-06-15' AS DATE))",
+             write={
+                 "snowflake": "DATE_TRUNC('YEAR', CAST('2024-06-15' AS DATE))",
+-                "duckdb": "DATE_TRUNC('YEAR', CAST('2024-06-15' AS DATE))",
++                "duckdb": "CAST(DATE_TRUNC('YEAR', CAST('2024-06-15' AS DATE)) AS DATE)",
+             },
+         )
+         self.validate_all(
+             "DATE_TRUNC('HOUR', CAST('2026-01-01 00:00:00' AS TIMESTAMP))",
+             write={
+                 "snowflake": "DATE_TRUNC('HOUR', CAST('2026-01-01 00:00:00' AS TIMESTAMP))",
+-                "duckdb": "DATE_TRUNC('HOUR', CAST('2026-01-01 00:00:00' AS TIMESTAMP))",
++                "duckdb": "CAST(DATE_TRUNC('HOUR', CAST('2026-01-01 00:00:00' AS TIMESTAMP)) AS TIMESTAMP)",
+             },
+         )
+-        # Snowflake's DATE_TRUNC return type matches type of the expresison
+-        # DuckDB's DATE_TRUNC return type matches type of granularity part.
+-        # In Snowflake --> DuckDB, DATE_TRUNC(date_part, timestamp) should be cast to timestamp to preserve Snowflake behavior.
+         self.validate_all(
+             "DATE_TRUNC(YEAR, TIMESTAMP '2026-01-01 00:00:00')",
+             write={
+@@ -4165,6 +4165,52 @@ def test_timestamps(self):
+             },
+         )
+ 
++    def test_date_trunc_preserves_date(self):
++        for unit in ("MONTH", "HOUR"):
++            for value in ("'2024-05-09'", "NULL"):
++                date = f"CAST({value} AS DATE)"
++                for sql in (
++                    f"DATE_TRUNC('{unit}', {date})",
++                    f"TRUNC({date}, '{unit}')",
++                    f"TRUNCATE({date}, '{unit}')",
++                ):
++                    self.validate_all(
++                        sql,
++                        write={
++                            "duckdb": f"CAST(DATE_TRUNC('{unit}', {date}) AS DATE)",
++                        },
++                    )
++
++            for sql in (f"DATE_TRUNC('{unit}', t.d)", f"TRUNC(t.d, '{unit}')"):
++                expression = annotate_types(
++                    self.parse_one(f"SELECT {sql} FROM t"),
++                    schema={"t": {"d": "DATE"}},
++                    dialect="snowflake",
++                )
++                self.assertEqual(
++                    expression.sql("duckdb"),
++                    f"SELECT CAST(DATE_TRUNC('{unit}', t.d) AS DATE) FROM t",
++                )
++
++        for sql, expected in (
++            (
++                "DATE_TRUNC('WEEK', CURRENT_DATE)",
++                "CAST(DATE_TRUNC('WEEK', CURRENT_DATE) AS DATE)",
++            ),
++            (
++                "DATE_TRUNC('MONTH', DATE_TRUNC('HOUR', CAST('2024-05-09' AS DATE)))",
++                "CAST(DATE_TRUNC('MONTH', CAST(DATE_TRUNC('HOUR', CAST('2024-05-09' AS DATE)) AS DATE)) AS DATE)",
++            ),
++        ):
++            expression = self.parse_one(sql)
++            self.assertIsNone(expression.this.type)
++            annotate_types(expression, dialect="snowflake")
++            self.assertEqual(expression.sql("duckdb"), expected)
++        self.validate_all(
++            "DATE_TRUNC('MONTH', d)",
++            write={"duckdb": "DATE_TRUNC('MONTH', d)"},
++        )
++
+     def test_to_date(self):
+         self.validate_identity("TO_DATE('12345')").assert_is(exp.Anonymous)
+ 

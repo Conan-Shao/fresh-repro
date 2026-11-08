@@ -1,0 +1,30 @@
+{
+ "number": 5673,
+ "title": "Context.log() and its helpers fail the whole tool call when `extra` contains a key such as `name` or `module`",
+ "body": "`ctx.log()`, `ctx.info()`, `ctx.warning()` and the other level helpers accept an `extra` mapping that is delivered to the client as structured log data. Before sending it, FastMCP also mirrors the message to the `fastmcp.server.context.to_client` logger and passes the same mapping as `extra=` to `Logger.log()`. The standard library refuses `extra` keys that collide with `LogRecord` attributes, so a perfectly ordinary payload such as `{\"name\": ..., \"module\": ...}` raises `KeyError` inside the tool, the log message is never sent, and the tool call comes back as an error.\n\nReproduction:\n\n```python\nimport asyncio\nfrom fastmcp import FastMCP, Client, Context\n\nmcp = FastMCP(\"t\")\n\n@mcp.tool\nasync def emit(ctx: Context) -> str:\n    await ctx.info(\"hello\", extra={\"name\": \"job-1\", \"module\": \"billing\"})\n    return \"ok\"\n\nasync def main():\n    logs = []\n\n    async def handler(message):\n        logs.append(message.data)\n\n    async with Client(mcp, log_handler=handler) as c:\n        r = await c.call_tool(\"emit\", {}, raise_on_error=False)\n        print(r.is_error, r.content[0].text)\n        print(logs)\n\nasyncio.run(main())\n```\n\nActual output:\n\n```\nTrue Error calling tool 'emit': \"Attempt to overwrite 'name' in LogRecord\"\n[]\n```\n\nExpected output: the tool returns \"ok\" and the client receives `{\"msg\": \"hello\", \"extra\": {\"name\": \"job-1\", \"module\": \"billing\"}}`.\n\nThis matters because `extra` is documented as free-form structured data for the client, and keys like `name`, `module`, `filename`, `process` or `args` are natural field names. The failure is not limited to debug logging: the `to_client` logger's level clamp runs after the level check, so the record is built for every call. A tool author has no reason to expect that a logging call can abort the tool.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5673",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

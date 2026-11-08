@@ -1,0 +1,30 @@
+{
+ "number": 5754,
+ "title": "Config entry 'timeout' field is silently ignored (RemoteMCPServer/StdioMCPServer) — no request limit applied",
+ "body": "## Description\n\nThe `timeout` field declared on `RemoteMCPServer` and `StdioMCPServer` in `fastmcp/mcp_config.py` is silently ignored — it never reaches the transport or the session. A config that looks capped is actually unlimited, with no validation error.\n\nVerified on fastmcp **4.0.4**, Python 3.14, macOS.\n\n### Where the wire is missing\n\n1. **Field is declared** (`fastmcp/mcp_config.py:252`):\n```python\nclass RemoteMCPServer(BaseModel):\n    ...\n    # Timeout configuration\n    sse_read_timeout: datetime.timedelta | int | float | None = None\n    timeout: int | None = None  # Maximum response time in milliseconds\n```\nThe same field exists on `StdioMCPServer` (line 199).\n\n2. **`to_transport()` drops it** (`fastmcp/mcp_config.py:265-291`):\n```python\nif transport == \"sse\":\n    return SSETransport(\n        self.url,\n        headers=self.headers,\n        auth=self.auth,\n        sse_read_timeout=self.sse_read_timeout,   # ← sse_read_timeout wired\n    )                                            # ← self.timeout never read\nelse:\n    # Both \"http\" and \"streamable-http\" map to StreamableHttpTransport\n    return StreamableHttpTransport(\n        self.url,\n        headers=self.headers,\n        auth=self.auth,                          # ← self.timeout never read\n    )\n```\n`StdioMCPServer.to_transport()` (line 212) likewise builds `StdioTransport(command, args, env, cwd, keep_alive)` without `timeout`.\n\n3. **There is nowhere to pass it** (`fastmcp/client/transports/http.py:36-41`) — `StreamableHttpTransport.__init__` accepts only `url, headers, auth, httpx_client_factory, verify`.\n\n4. **Session-level read timeout comes only from the `Client` constructor** (`transports/config.py:130-140`): the single-server path delegates with `**session_kwargs`, where `read_timeout_seconds` is set from `Client(timeout=...)` (`client.py:499`), not from the config entry. So for a single-server `MCPConfig`, an entry `timeout` leaves the session with NO read limit at all (`None` = unlimited, no default is substituted).\n\nBecause the model uses `extra=\"allow\"`, a user writing `timeout` in the dict gets no warning whatsoever — the value is accepted by pydantic and dies there.\n\n## Reproduction\n\n```python\nfrom fastmcp import Client\n\n# Entry-level timeout (ms) — silently dropped:\nc = Client({\"mcpServers\": {\"x\": {\"url\": \"http://example.invalid/mcp\", \"timeout\": 30000}}})\nprint(c._session_kwargs[\"read_timeout_seconds\"])   # → None  (no request limit!)\n\n# Client-level timeout — works:\nc2 = Client(\"http://example.invalid/mcp\", timeout=30)\nprint(c2._session_kwargs[\"read_timeout_seconds\"])  # → 30.0\n```\n\nObserved: `None` for the config-entry form, i.e. a hung tool call can wait forever, despite the config *looking* like it caps response time at 30 s.\n\n## Expected behavior\n\nEither:\n- wire the entry `timeout` (ms) to the session read timeout for that server (at minimum for the single-server path; note the composite path solved the analogous client-level problem in #2802 via `session_kwargs.get(\"read_timeout_seconds\")`), **or**\n- remove the field / make it non-accepted so the silent trap can't be configured.\n\nIf the field is intentionally accepted-but-unused for compatibility with some external JSON format (e.g. editors' `mcp.json`), that should at least be documented on the model.\n\n## Workaround\n\nPass the timeout at the client level instead of the entry:\n```python\nClient(\"http://…/mcp\", timeout=30, auth=...)\n# or a pre-built Client into langchain's MCPAdapter:\nasync with MCPAdapter(Client(url, timeout=30, auth=BearerAuth(token))) as adapter:\n    tools = await adapter.list_tools()\n```\n\n## Version info\n\n- fastmcp: 4.0.4 (installed via `langchain[mcp]>=1.4.0`)\n- python: 3.14\n- platform: macOS (darwin), but the gap is pure code-path, platform-independent\n\nFound while unifying request-timeout policies of two clients of the same MCP server (a persistent-session client and a `langchain.mcp.MCPAdapter` consumer) — the config-dict path looked like the obvious way to set the adapter side's timeout and was silently a no-op.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5754",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}

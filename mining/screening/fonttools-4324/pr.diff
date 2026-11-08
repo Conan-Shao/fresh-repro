@@ -1,0 +1,49 @@
+diff --git a/Lib/fontTools/ttLib/tables/_c_m_a_p.py b/Lib/fontTools/ttLib/tables/_c_m_a_p.py
+index 916f8bb7ec..436a61e989 100644
+--- a/Lib/fontTools/ttLib/tables/_c_m_a_p.py
++++ b/Lib/fontTools/ttLib/tables/_c_m_a_p.py
+@@ -695,6 +695,15 @@ def compile(self, ttFont):
+         # are no char codes to process at all.
+         # Char codes mapped to .notdef are left unencoded.
+         items = [(code, gid) for code, gid in zip(charCodes, gids) if gid != 0]
++        singleBytes = {code for code, _ in items if code <= 0xFF}
++        conflicts = sorted(
++            singleBytes.intersection(code >> 8 for code, _ in items if code > 0xFF)
++        )
++        if conflicts:
++            raise struct.error(
++                "cmap format 2 cannot use byte 0x%02X both as a single-byte code "
++                "and as the first byte of a two-byte code" % conflicts[0]
++            )
+         if not items or items[0][0] > 255:
+             subHeader = SubHeader()
+             subHeader.firstCode = 0
+diff --git a/Tests/ttLib/tables/_c_m_a_p_test.py b/Tests/ttLib/tables/_c_m_a_p_test.py
+index 2983ac90ec..a4cd0503e2 100644
+--- a/Tests/ttLib/tables/_c_m_a_p_test.py
++++ b/Tests/ttLib/tables/_c_m_a_p_test.py
+@@ -247,6 +247,24 @@ def test_compile_2_single_byte_only(self):
+                 subtable2.decompile(data, font)
+                 self.assertEqual(subtable2.cmap, subtable.cmap)
+ 
++    def test_compile_2_lead_byte_conflict(self):
++        # https://github.com/fonttools/fonttools/issues/1524
++        font = ttLib.TTFont()
++        font.setGlyphOrder([".notdef", "a", "b"])
++        for cmap in [{0x20: "a", 0x2000: "b"}, {0x81: "a", 0x8140: "b"}]:
++            with self.subTest(cmap=cmap):
++                subtable = self.makeSubtable(2, 1, 1, 0)
++                subtable.cmap = cmap
++                with self.assertRaisesRegex(struct.error, "single-byte code"):
++                    subtable.compile(font)
++        # a .notdef single-byte code is left unencoded, so it does not conflict
++        subtable = self.makeSubtable(2, 1, 1, 0)
++        subtable.cmap = {0x20: ".notdef", 0x2000: "b"}
++        data = subtable.compile(font)
++        subtable2 = CmapSubtable.newSubtable(2)
++        subtable2.decompile(data, font)
++        self.assertEqual(subtable2.cmap, {0x2000: "b"})
++
+     def test_compile_2_single_byte_notdef(self):
+         font = ttLib.TTFont()
+         font.setGlyphOrder([".notdef", "a", "b"])

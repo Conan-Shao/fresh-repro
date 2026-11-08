@@ -1,0 +1,30 @@
+{
+ "number": 5532,
+ "title": "Per-client rate limiter state accumulates for high-cardinality client IDs",
+ "body": "### What happened?\n\nBoth built-in per-client rate-limiting middleware classes keep limiter objects in an in-memory dictionary keyed by the configured client ID. Entries for inactive clients are never reclaimed. In the sliding-window limiter, expired timestamps are pruned only when that same client makes another request, so inactive clients remain retained as well.\n\nA deployment that derives IDs from high-cardinality or user-controlled values can accumulate limiter state for every identity seen during the process lifetime. A local reproduction sent requests under 2,000 synthetic client IDs; both middleware instances retained 2,000 limiter entries. This is a memory-retention issue, not a rate-limit bypass.\n\nCould idle limiter entries be removed once their state can no longer affect future rate-limit decisions, while keeping active requests safe?\n\n\n### Example Code\n\n```Python\n\n```\n\n### Version Information\n\n```Text\n- FastMCP main: `5baeacfe20eca735cb949564b4915f93a622b916`\n- Python: 3.12.15\n- OS: macOS 15.0.1 arm64\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5532",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ]
+}
