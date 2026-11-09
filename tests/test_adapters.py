@@ -12,6 +12,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from conftest import DSH_T0
+from conftest import dsh_session as session
 
 from freshrepro.agents import AgentConfig, agent_for, harness
 from freshrepro.agents import dsh as dsh_mod
@@ -24,7 +26,7 @@ from freshrepro.task import load_task
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = Path(__file__).resolve().parent / "data"
-T0 = 1794111520000  # 2026-11-08（周日）04:18:40 UTC 的毫秒数：非高峰
+T0 = DSH_T0  # 2026-11-08（周日）04:18:40 UTC 的毫秒数：非高峰
 
 
 def tokens(hit=0, miss=0, out=0) -> Tokens:
@@ -237,13 +239,6 @@ def test_agent_for_returns_the_adapters():
 # --- DSH：会话日志 -----------------------------------------------------------------------
 
 
-def session(*events, header=None) -> bytes:
-    head = {"type": "session", "version": 4, "id": "s1", "createdAt": T0, "cwd": "/work",
-            "isSeeded": False, "delegationDepth": 0, **(header or {})}  # fmt: skip
-    rows = [head] + [{"seq": i, "time": T0 + i, **e} for i, e in enumerate(events)]
-    return "".join(json.dumps(r) + "\n" for r in rows).encode()
-
-
 def msg(turn, step, usage=None, **data):
     d = {"turn": turn, "step": step, "message": {"role": "assistant", "content": []}, **data}
     if usage is not None:
@@ -427,7 +422,9 @@ def _dsh_run(log: bytes, code: int = 0):
 
 def test_dsh_adapter_end_to_end(ctx):
     c = ctx()
-    log = session(msg(1, 1, usage(i=1000, o=7, r=400)), TOOL_CALL, STEP_END, end())
+    message = {"toolCallId": "c1", "isError": True, "content": []}
+    failed = {"type": "tool/result", "surfaceOp": "append", "data": {"message": message}}
+    log = session(msg(1, 1, usage(i=1000, o=7, r=400)), TOOL_CALL, failed, STEP_END, end())
     sb = FakeSandbox(_dsh_run(log))
     usage_ = asyncio.run(dsh_mod.dsh("standard")(sb, c))
     assert usage_.exit_reason == "done" and usage_.error == ""
@@ -435,6 +432,7 @@ def test_dsh_adapter_end_to_end(ctx):
     at = datetime.fromtimestamp(T0 / 1000, tz=UTC)
     assert usage_.cost_usd == pytest.approx(call_cost(usage_.tokens, at))
     assert (usage_.turns, usage_.tool_calls) == (1, 1)
+    assert (usage_.tool_errors, usage_.longest_repeat) == (1, 1)  # 2.8 行为缺陷
     # 提示和补丁进了容器，提示从标准输入给
     assert sb.files[harness.PROMPT] == c.prompt.encode()
     assert f"{harness.EVAL}/configs/dsh/no-web.patch.yml" in sb.files
@@ -448,6 +446,7 @@ def test_dsh_adapter_end_to_end(ctx):
     assert meta["harness"] == "dsh" and meta["preset"] == "standard" and meta["exit_code"] == 0
     assert meta["tokens"] == usage_.tokens.model_dump() and meta["cost_usd"] == usage_.cost_usd
     assert (meta["turns"], meta["tool_calls"], meta["exit_reason"]) == (1, 1, "done")
+    assert (meta["tool_errors"], meta["longest_repeat"]) == (1, 1)
 
 
 def test_dsh_adapter_saves_the_trajectory_before_an_infra_error(ctx):
@@ -670,12 +669,14 @@ def test_opencode_adapter_end_to_end(ctx, tmp_path):
     assert usage_.exit_reason == "done"
     assert usage_.tokens == tokens(hit=410, miss=650, out=8)
     assert (usage_.turns, usage_.tool_calls) == (2, 3)
+    assert (usage_.tool_errors, usage_.longest_repeat) == (0, 1)  # 2.8 行为缺陷
     # 提示作为参数，标准输入关掉
     script = sb.harness_exec()["cmd"][2]
     assert f'"$(cat {harness.PROMPT})"' in script and "< /dev/null" in script
     meta = json.loads((c.trajectory_dir / "meta.json").read_text())
     assert meta["harness"] == "opencode" and meta["exit_reason"] == "done"
     assert meta["tokens"] == usage_.tokens.model_dump()
+    assert (meta["tool_errors"], meta["longest_repeat"]) == (0, 1)
     saved = json.loads((c.trajectory_dir / "opencode.json").read_text())
     assert [s["id"] for s in saved["sessions"]] == ["ses_root", "ses_child"]
     assert not (c.trajectory_dir / "opencode.db").exists()

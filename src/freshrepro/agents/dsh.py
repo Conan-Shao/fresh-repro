@@ -19,6 +19,13 @@ minimal 的启动脚本）。
 工具调用数是模型发出的工具调用（tool/call）。code 预设里模型只调 run_code，程序里再调的工具
 （tool/ptc-dispatch）不算在内。
 
+行为缺陷（2.8，freshrepro.behavior）用的两个数：
+- 出错的工具调用：tool/result 里 message.isError 为 true 的，只算新追加的（surfaceOp 是 append，
+  压缩时替换的那条不重复算），而且要对得上本会话的一个 tool/call（message.toolCallId）；
+  按调用数，同一个调用有几条出错的结果也只算一次，所以不会比工具调用数多。
+  DSH 的 bash 退出码非 0 不标 isError，只有起不来、被中断这类才标
+- 连续重复：tool/call 的 name 和 arguments（JSON 字符串）按顺序比，各会话分开数
+
 退出原因看主会话最后一个 turn/end：completed 且退出码 0 是 done；到时间被杀是 timeout；
 模型请求失败、错误码是 INFRA_CODES（限流、5xx、断连、没钱、key 不对，DSH 自己已经重试过）
 抛 HarnessInfraError 重试；其余（上下文超长、harness 自己出错、中途退出）是 agent_error。
@@ -36,6 +43,7 @@ from inspect_ai.util import SandboxEnvironment
 
 from freshrepro.agents import harness
 from freshrepro.agents.base import Agent, Context, Usage
+from freshrepro.behavior import call_key, longest_repeat
 from freshrepro.frozen import load_frozen
 from freshrepro.pricing import Call, from_millis
 from freshrepro.results import Tokens
@@ -65,6 +73,8 @@ class Session:
     calls: list[Call] = field(default_factory=list)
     steps: int = 0
     tool_calls: int = 0
+    tool_errors: int = 0
+    longest_repeat: int = 0
     turn_end: dict | None = None
     """最后一个 turn/end 的 reason。"""
 
@@ -77,6 +87,8 @@ class Parsed:
     turn_end: dict | None
     """主会话最后一个 turn/end 的 reason；没有主会话或没结束时是 None。"""
     has_root: bool
+    tool_errors: int = 0
+    longest_repeat: int = 0
 
 
 def _usage_of(data: dict) -> dict | None:
@@ -143,6 +155,9 @@ def parse_session(name: str, data: bytes) -> Session:
         cut = marks[-1]
     s = Session(name=name, root=root)
     last: tuple[int, int, Tokens, int] | None = None  # (turn, step, 用量, 在 calls 里的位置)
+    keys: list[tuple[str, str]] = []  # 工具调用的比较键，按顺序
+    call_ids: set[str] = set()
+    failed: set[str] = set()  # 出错的调用；同一个调用追加了几条出错的结果也只算一次
     for e in events:
         if e.get("seq", -1) < cut:
             continue
@@ -169,8 +184,16 @@ def parse_session(name: str, data: bytes) -> Session:
             s.steps += 1
         elif kind == "tool/call":
             s.tool_calls += 1
+            call_ids.add(str(d.get("callId")))
+            keys.append(call_key(str(d.get("name")), d.get("arguments", "")))
+        elif kind == "tool/result" and e.get("surfaceOp") == "append":
+            message = d.get("message") or {}
+            if message.get("isError") is True and str(message.get("toolCallId")) in call_ids:
+                failed.add(str(message.get("toolCallId")))
         elif kind == "turn/end":
             s.turn_end = d.get("reason")
+    s.tool_errors = len(failed)
+    s.longest_repeat = longest_repeat(keys)
     return s
 
 
@@ -194,6 +217,8 @@ def parse_sessions(files: dict[str, bytes]) -> Parsed:
         tool_calls=sum(s.tool_calls for s in sessions),
         turn_end=roots[0].turn_end if roots else None,
         has_root=bool(roots),
+        tool_errors=sum(s.tool_errors for s in sessions),
+        longest_repeat=max((s.longest_repeat for s in sessions), default=0),
     )
 
 
@@ -270,6 +295,8 @@ def dsh(preset: Preset) -> Agent:
             parsed.calls,
             turns=parsed.steps,
             tool_calls=parsed.tool_calls,
+            tool_errors=parsed.tool_errors,
+            longest_repeat=parsed.longest_repeat,
             decide=lambda: outcome(parsed, ran),
         )
 

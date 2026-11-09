@@ -279,3 +279,17 @@ def test_coverage_lists_missing_and_short_tasks():
 def test_coverage_clean():
     records = outcomes_records("a", {"toy-a": "10"}) + outcomes_records("b", {"toy-a": "01"})
     assert coverage(records) == []
+
+
+def test_equal_task_rates_skip_the_bootstrap(monkeypatch):
+    from freshrepro import stats
+
+    outcomes = {"toy-a": [1.0, 0.0, 1.0, 0.0, 1.0], "toy-b": [1.0, 1.0, 0.0, 0.0, 1.0]}
+    expected = summarize(outcomes, resamples=500)  # 两题都是 0.6，照常走 ipandora
+
+    def boom(*args, **kwargs):
+        raise AssertionError("no resampling needed when every task has the same rate")
+
+    monkeypatch.setattr(stats.ip, "paired_bootstrap", boom)
+    assert summarize(outcomes, resamples=500) == expected
+    assert (expected.rate, expected.low, expected.high) == (0.6, 0.6, 0.6)

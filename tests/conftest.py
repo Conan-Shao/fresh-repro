@@ -181,6 +181,9 @@ def run_data(
     seconds: float = 60.0,
     turns: int = 5,
     tool_calls: int = 8,
+    tool_errors: int = 0,
+    longest_repeat: int = 1,
+    files_changed: int = 1,
     **grade,
 ) -> dict:
     """一条运行记录的 dict。infra_error 没有 grade；grade 的字段可以逐个覆盖。"""
@@ -215,6 +218,9 @@ def run_data(
         "seconds": seconds,
         "turns": turns,
         "tool_calls": tool_calls,
+        "tool_errors": tool_errors,
+        "longest_repeat": longest_repeat,
+        "files_changed": files_changed,
     }
 
 
@@ -227,10 +233,16 @@ def run_record(*args, **kwargs):
     return RunRecord.model_validate_json(json.dumps(run_data(*args, **kwargs)))
 
 
+RUN_FIELDS = ("cost_usd", "max_usd", "tool_calls", "tool_errors", "longest_repeat",
+              "files_changed")  # fmt: skip
+"""fix_data 里这几个参数给运行记录本身，其余的给 fix 字段。"""
+
+
 def fix_data(task: str = "toy-a", config: str = "dsh-code", run: int = 1, *, fixed: bool = True,
              exit_reason: str = "done", **fix) -> dict:  # fmt: skip
     """修 bug 那一项（track fix）的一条运行记录：判分结果放在 fix 字段，grade 是 null。"""
-    data = run_data(task, config, run, exit_reason=exit_reason)
+    own = {key: fix.pop(key) for key in RUN_FIELDS if key in fix}
+    data = run_data(task, config, run, exit_reason=exit_reason, **own)
     data.update(track="fix", grade=None, fix=None)
     if exit_reason != "infra_error":
         target = f"tests/test_{task.replace('-', '_')}.py::test_bug"
@@ -415,3 +427,33 @@ def fake_docker(tmp_path, monkeypatch):
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
     return str(script), calls
+
+
+# --- 报告和 DSH 会话日志（test_report、test_adapters、test_behavior 共用）---------------------
+
+
+def report_section(text: str, heading: str) -> str:
+    """第一个“### heading”下面到下一个标题之前的内容。"""
+    start = text.index(f"### {heading}\n")
+    end = text.find("\n#", start + 1)
+    return text[start : end if end != -1 else len(text)]
+
+
+def report_row(text: str, heading: str, first: str) -> str:
+    """“### heading”那张表里第一列是 first 的那一行。"""
+    rows = report_section(text, heading).splitlines()
+    (row,) = [line for line in rows if line.startswith(f"| {first} |")]
+    return row
+
+
+DSH_T0 = 1794111520000  # 2026-11-08（周日）04:18:40 UTC 的毫秒数：非高峰
+
+
+def dsh_session(*events, header=None) -> bytes:
+    """一个 DSH 会话文件（session.v4.jsonl）：头一行加上这些事件，seq、time 依次递增。"""
+    import json
+
+    head = {"type": "session", "version": 4, "id": "s1", "createdAt": DSH_T0, "cwd": "/work",
+            "isSeeded": False, "delegationDepth": 0, **(header or {})}  # fmt: skip
+    rows = [head] + [{"seq": i, "time": DSH_T0 + i, **e} for i, e in enumerate(events)]
+    return "".join(json.dumps(r) + "\n" for r in rows).encode()
