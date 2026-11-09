@@ -1,0 +1,24 @@
+diff --git a/Lib/fontTools/cffLib/__init__.py b/Lib/fontTools/cffLib/__init__.py
+index a1e1ece1a2..3c6b30f872 100644
+--- a/Lib/fontTools/cffLib/__init__.py
++++ b/Lib/fontTools/cffLib/__init__.py
+@@ -288,11 +288,14 @@ def fromXML(self, name, attrs, content, otFont=None):
+                 name, attrs, content = element
+                 topDict.fromXML(name, attrs, content)
+ 
+-            if hasattr(topDict, "VarStore") and topDict.FDArray[0].vstore is None:
+-                fdArray = topDict.FDArray
+-                for fontDict in fdArray:
+-                    if hasattr(fontDict, "Private"):
+-                        fontDict.Private.vstore = topDict.VarStore
++            if hasattr(topDict, "VarStore"):
++                # VarStore is read after CharStrings in the XML.
++                topDict.CharStrings.varStore = topDict.VarStore
++                if topDict.FDArray[0].vstore is None:
++                    fdArray = topDict.FDArray
++                    for fontDict in fdArray:
++                        if hasattr(fontDict, "Private"):
++                            fontDict.Private.vstore = topDict.VarStore
+ 
+         elif name == "GlobalSubrs":
+             subrCharStringClass = psCharStrings.T2CharString

@@ -64,7 +64,7 @@ prompt:
 dataset:
   version: null  # 4.5 发 v0.1 时填
   tasks: 51
-  sha256: 931ff410701b2fe95aedabde57d86b31717d55777695467f4fdd68e5863b38e1
+  sha256: b02ae37936e8f3883106f056a8904c3bc907ff07e40cd4510448959783761f81
 
 # 4.1 的题目镜像，见 docs/4.1-images.md
 images:
