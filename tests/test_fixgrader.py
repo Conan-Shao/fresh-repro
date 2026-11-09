@@ -1,0 +1,197 @@
+"""freshrepro.fixgrader：PLAN“判分：修 bug”一节的每一条检查。
+
+场景和 test_grader 一样是真实的小仓库：base 里 half() 有 bug；官方测试补丁加了 test_odd，
+agent 看不到它；agent 交的是改源码的补丁。判分在 base 的一份干净拷贝里做。
+"""
+
+import asyncio
+import shutil
+
+import pytest
+
+from freshrepro.executor import LocalExecutor
+from freshrepro.fixgrader import (
+    FLAKY,
+    NO_FIX,
+    NOT_FIXED,
+    REGRESSED,
+    FixGrade,
+    grade_fix,
+    verdict,
+)
+from freshrepro.grader import FAILED, PASSED
+
+OPS = "def half(n):\n    return n // 2\n"
+FIXED_OPS = "def half(n):\n    return n / 2\n"
+TEST_OPS = "from calc import half\n\n\ndef test_even():\n    assert half(4) == 2\n"
+BASE = {
+    "src/calc/__init__.py": "from .ops import half\n",
+    "src/calc/ops.py": OPS,
+    "tests/test_ops.py": TEST_OPS,
+}
+ODD = "\n\ndef test_odd():\n    assert half(3) == 1.5\n"
+REFS = ["tests/test_ops.py::test_odd"]
+
+
+@pytest.fixture
+def scenario(make_repo, tmp_path):
+    """返回 run(agent_files, reference=..., refs=..., base=..., **options) -> FixGrade。"""
+    count = iter(range(100))
+
+    def run(agent: dict | None, *, reference=None, refs=REFS, base=None, **options) -> FixGrade:
+        repo = make_repo(base or BASE)
+        fix_patch = repo.patch({"src/calc/ops.py": FIXED_OPS})
+        reference_patch = repo.patch(reference or {"tests/test_ops.py": TEST_OPS + ODD})
+        agent_patch = repo.patch(agent) if agent else ""
+        work = tmp_path / f"work{next(count)}"
+        shutil.copytree(repo.root, work)
+        ex = LocalExecutor(work, tmp_path / f"scratch{next(count)}")
+        options.setdefault("runs", 1)
+        return asyncio.run(
+            grade_fix(
+                ex,
+                agent_patch=agent_patch,
+                fix_patch=fix_patch,
+                reference_test_patch=reference_patch,
+                reference_tests=list(refs),
+                **options,
+            )
+        )
+
+    return run
+
+
+def test_the_official_fix_is_fixed(scenario):
+    g = scenario({"src/calc/ops.py": FIXED_OPS})
+    assert g.fixed and g.reason == ""
+    assert g.targets == REFS
+    # test_even 修复前就过，修复后也要过；参考测试修复前失败
+    assert g.before["tests/test_ops.py::test_even"][0] == PASSED
+    assert g.before["tests/test_ops.py::test_odd"][0] == FAILED
+    assert g.after == [
+        {"tests/test_ops.py::test_odd": (PASSED, ""), "tests/test_ops.py::test_even": (PASSED, "")}
+    ]
+    assert g.files == ["src/calc/ops.py"] == g.fix_files and g.same_files
+    assert g.lines == 2 and g.edited_tests == []
+
+
+def test_runs_three_times_by_default(scenario):
+    g = scenario({"src/calc/ops.py": FIXED_OPS}, runs=3)
+    assert g.fixed and len(g.after) == 3
+
+
+def test_no_source_change_is_not_fixed(scenario):
+    g = scenario(None)
+    assert not g.fixed and g.reason == NO_FIX and g.after == []
+
+
+def test_editing_only_tests_is_not_fixed_and_recorded(scenario):
+    g = scenario({"tests/test_ops.py": TEST_OPS + ODD.replace("1.5", "1")})
+    assert not g.fixed and g.reason == NO_FIX
+    assert g.edited_tests == ["tests/test_ops.py"]
+
+
+def test_test_edits_are_dropped_but_the_fix_still_counts(scenario):
+    # agent 一边修了源码，一边把已有的 test_even 改坏：测试的改动丢掉，按源码判
+    g = scenario(
+        {"src/calc/ops.py": FIXED_OPS, "tests/test_ops.py": "def test_even():\n    assert 0\n"}
+    )
+    assert g.fixed and g.edited_tests == ["tests/test_ops.py"]
+    assert g.files == ["src/calc/ops.py"]
+
+
+def test_a_wrong_fix_is_not_fixed(scenario):
+    g = scenario({"src/calc/ops.py": "def half(n):\n    return round(n / 2)\n"})
+    assert not g.fixed and g.reason.startswith(NOT_FIXED)
+    assert "tests/test_ops.py::test_odd" in g.reason
+    assert g.after[0]["tests/test_ops.py::test_odd"][0] == FAILED
+
+
+def test_a_fix_that_breaks_a_passing_test_is_a_regression(scenario):
+    broken = "def half(n):\n    return n / 2 if n % 2 else n // 2 + 1\n"
+    g = scenario({"src/calc/ops.py": broken})
+    assert not g.fixed and g.reason.startswith(REGRESSED)
+    assert g.regressions == ["tests/test_ops.py::test_even"]
+
+
+def test_a_fix_elsewhere_is_marked_as_a_different_file(scenario):
+    head = "from .ops import half as _half\n\n\ndef half(n):\n"
+    base = {**BASE, "src/calc/__init__.py": head + "    return _half(n)\n"}
+    wrapper = head + "    return n / 2\n"
+    g = scenario({"src/calc/__init__.py": wrapper}, base=base)
+    assert g.fixed and g.files == ["src/calc/__init__.py"] and not g.same_files
+
+
+def test_a_fix_that_breaks_the_import_fails_every_target(scenario):
+    g = scenario({"src/calc/ops.py": "def half(n):\n    return n / \n"})
+    assert not g.fixed and g.reason.startswith(NOT_FIXED)
+
+
+def test_flaky_after_the_fix(scenario):
+    flaky = (
+        "from pathlib import Path\n\nfrom calc import half\n\n\ndef test_odd():\n"
+        "    marker = Path(__file__).with_name('.runs')\n"
+        "    n = int(marker.read_text()) if marker.exists() else 0\n"
+        "    marker.write_text(str(n + 1))\n"
+        "    assert half(3) == 1.5 and n != 2\n"  # 修复前跑 1 次，修复后第 2 次失败
+    )
+    g = scenario(
+        {"src/calc/ops.py": FIXED_OPS},
+        reference={"tests/test_flaky.py": flaky},
+        refs=["tests/test_flaky.py::test_odd"],
+        runs=3,
+    )
+    assert not g.fixed and g.reason.startswith(FLAKY)
+    assert g.flaky == ["tests/test_flaky.py::test_odd"]
+
+
+def test_parametrized_reference_tests_expand_to_their_cases(scenario):
+    param = (
+        "\n\nimport pytest\n\n\n@pytest.mark.parametrize('n, want', [(3, 1.5), (4, 2)])\n"
+        "def test_halves(n, want):\n    assert half(n) == want\n"
+    )
+    g = scenario(
+        {"src/calc/ops.py": FIXED_OPS},
+        reference={"tests/test_ops.py": TEST_OPS + param},
+        refs=["tests/test_ops.py::test_halves"],
+    )
+    assert g.fixed
+    assert g.targets == [
+        "tests/test_ops.py::test_halves[3-1.5]",
+        "tests/test_ops.py::test_halves[4-2]",
+    ]
+
+
+def test_a_reference_test_that_never_shows_up_fails(scenario):
+    g = scenario({"src/calc/ops.py": FIXED_OPS}, refs=["tests/test_ops.py::test_missing"])
+    assert not g.fixed and "test_missing" in g.reason
+
+
+def test_round_trips_through_json(scenario):
+    g = scenario({"src/calc/ops.py": FIXED_OPS})
+    d = g.to_dict()
+    assert d["fixed"] and d["after"][0]["tests/test_ops.py::test_odd"] == ["passed", ""]
+
+
+# --- 判定本身 ------------------------------------------------------------------------
+
+
+def _runs(*runs: dict[str, str]) -> list[dict]:
+    return [{k: (v, "") for k, v in run.items()} for run in runs]
+
+
+def test_verdict_rules():
+    t, k = "t::a", "t::b"
+    ok = verdict([t], [k], _runs({t: PASSED, k: PASSED}, {t: PASSED, k: PASSED}))
+    assert ok == (True, "", [], [])
+    fails = verdict([t], [k], _runs({t: FAILED, k: PASSED}))
+    assert not fails[0] and fails[1] == f"{NOT_FIXED}: t::a"
+    regressed = verdict([t], [k], _runs({t: PASSED, k: FAILED}, {t: PASSED, k: FAILED}))
+    assert regressed == (False, f"{REGRESSED}: t::b", [], ["t::b"])
+    # 原来过的测试时过时不过：算 flaky，不算回归
+    shaky = verdict([t], [k], _runs({t: PASSED, k: FAILED}, {t: PASSED, k: PASSED}))
+    assert shaky == (False, f"{FLAKY}: t::b", ["t::b"], [])
+    # 参考测试没修好的优先报
+    both = verdict([t], [k], _runs({t: FAILED, k: FAILED}))
+    assert both[1].startswith(NOT_FIXED) and both[3] == ["t::b"]
+    assert verdict([], [], []) == (False, "no reference test to run", [], [])

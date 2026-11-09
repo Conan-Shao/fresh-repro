@@ -371,3 +371,18 @@ def test_fix_refs_rewrites_and_reports(make_toy_task, capsys):
     # 再跑一遍：名单已经对了，不再改
     assert main(["selfcheck", "--oracle", "--fast", "--fix-refs", str(path)]) == 0
     assert "rewritten" not in capsys.readouterr().out
+
+
+# --- selfcheck --track（2.6）-----------------------------------------------------------------
+
+
+def test_selfcheck_fix_track(make_toy_task, capsys):
+    assert main(["selfcheck", "--fast", "--track", "fix", str(make_toy_task())]) == 0
+    out = capsys.readouterr().out
+    assert "fix-oracle" in out and "fix-tests-only" in out and "  oracle " not in out
+
+
+def test_fix_refs_needs_the_write_tests_oracle(make_toy_task, capsys):
+    args = ["selfcheck", "--oracle", "--track", "fix", "--fix-refs", str(make_toy_task())]
+    assert main(args) == 2
+    assert "--track" in capsys.readouterr().err
