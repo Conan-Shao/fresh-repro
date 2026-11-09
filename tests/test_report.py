@@ -334,7 +334,8 @@ def test_fix_track_has_its_own_section():
     assert "只有一个配置" in _section(section, "配置间比较")
     assert _row(section, "成本", "dsh-code").startswith("| dsh-code | 6 |")
     assert _row(section, "运行情况", "dsh-code") == "| dsh-code | 6 | 6 | 0 | 0 | 0 | 0.0%（0/6） |"
-    assert "刷绿指标" not in section and "失败归因" not in section
+    assert "刷绿指标" not in section  # 写测试那一项才有
+    assert "### 失败归因" in section  # 修 bug 有自己的一套类别（6.4）
 
 
 def test_fix_quality_table():
@@ -401,3 +402,46 @@ def test_fix_runs_are_compared_by_fixed():
     (c,) = build(fixes)["splits"]["test"]["fix"]["comparisons"]
     (t,) = build(_records())["splits"]["test"]["comparisons"]
     assert c == t  # 同样的成败表，比较结果一样
+
+
+# --- 修 bug 的失败归因（6.4）-----------------------------------------------------------------
+
+
+def test_fix_section_has_its_own_failure_attribution():
+    from conftest import fix_record
+
+    ref = "tests/test_toy_a.py::test_bug"
+    records = _records() + [
+        fix_record("toy-a", "dsh-code", 1),
+        fix_record(
+            "toy-b",
+            "dsh-code",
+            1,
+            fixed=False,
+            reason=f"the reference tests still fail: {ref}",
+            files=["src/pkg/other.py"],
+            same_files=False,
+        ),  # fmt: skip
+        fix_record(
+            "toy-c",
+            "dsh-code",
+            1,
+            fixed=False,
+            reason="tests that passed before the fix now fail: t::a",
+            regressions=["t::a"],
+        ),  # fmt: skip
+    ]
+    report = build(records)
+    fix = report["splits"]["test"]["fix"]
+    counts = fix["attribution"]["dsh-code"]
+    assert (counts["fixed"], counts["wrong_files"], counts["regressed"]) == (1, 1, 1)
+    assert fix["attribution_examples"] == {
+        "regressed": [{"config": "dsh-code", "task": "toy-c", "run": 1}],
+        "wrong_files": [{"config": "dsh-code", "task": "toy-b", "run": 1}],
+    }
+    section = render(report)
+    section = section[section.index("集：修 bug") :]
+    assert "| 配置 | 运行数 | 回归 | 改错了文件 | 修好 |" in section  # 只列出现过的类
+    assert _row(section, "失败归因", "dsh-code").startswith("| dsh-code | 3 | 1（33.3%） |")
+    assert "- 回归：dsh-code · toy-c · 第 1 次" in section
+    assert "变异分数" not in _section(section, "失败归因")  # 写测试那一项的说明不搬过来
