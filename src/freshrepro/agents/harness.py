@@ -209,6 +209,8 @@ def settle(
     *,
     turns: int,
     tool_calls: int,
+    tool_errors: int = 0,
+    longest_repeat: int = 0,
     decide: Callable[[], tuple[str, str]],
 ) -> Usage:
     """算出用量和费用，定退出原因（decide），都记进 meta.json，返回 Usage。
@@ -222,6 +224,8 @@ def settle(
         "cost_usd": cost,
         "turns": turns,
         "tool_calls": tool_calls,
+        "tool_errors": tool_errors,
+        "longest_repeat": longest_repeat,
     }
     try:
         exit_reason, error = decide()
@@ -234,6 +238,8 @@ def settle(
         cost_usd=cost,
         turns=turns,
         tool_calls=tool_calls,
+        tool_errors=tool_errors,
+        longest_repeat=longest_repeat,
         exit_reason=exit_reason,
         error=error,
     )

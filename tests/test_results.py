@@ -65,6 +65,9 @@ def test_make_record_from_a_real_grade_round_trips(real_grade, make_toy_task, tm
         seconds=1.5,
         turns=0,
         tool_calls=0,
+        tool_errors=0,
+        longest_repeat=0,
+        files_changed=1,
     )
     assert record.task == "toy-calc" and record.split == "dev" and record.max_usd == 0.2
     assert record.f2p and not record.over_budget
@@ -89,6 +92,9 @@ def test_make_record_marks_over_budget(make_toy_task):
         seconds=10.0,
         turns=1,
         tool_calls=1,
+        tool_errors=0,
+        longest_repeat=1,
+        files_changed=1,
     )
     assert not make_record(task, cost_usd=0.2, **common).over_budget  # 等于上限不算超
     assert make_record(task, cost_usd=0.21, **common).over_budget
@@ -108,6 +114,9 @@ def test_make_record_infra_error_has_no_grade(make_toy_task):
         seconds=3.0,
         turns=0,
         tool_calls=0,
+        tool_errors=0,
+        longest_repeat=0,
+        files_changed=1,
     )
     assert record.infra and not record.f2p and record.grade is None
 
@@ -139,6 +148,8 @@ def test_valid_record():
         ("seconds", float("inf")),
         ("turns", -1),
         ("tool_calls", True),
+        ("files_changed", -1),
+        ("longest_repeat", "5"),
         ("max_usd", 0),
     ],
 )
@@ -428,3 +439,13 @@ def test_each_track_counts_its_own_runs(tmp_path):
         load_runs(again)
     (problem,) = info.value.problems
     assert "run 1 of dsh-code (fix track) recorded more than once" in problem
+
+
+def test_behavior_counts_fit_within_the_tool_calls():
+    for name in ("tool_errors", "longest_repeat"):
+        data = run_data(tool_calls=3, **{name: 4})
+        assert f"{name}: 4 is more than the 3 tool calls" in _problems(data)
+    for name in ("tool_errors", "longest_repeat", "files_changed"):
+        data = run_data()
+        del data[name]
+        assert name in _problems(data)  # 2.8 起每行都要有

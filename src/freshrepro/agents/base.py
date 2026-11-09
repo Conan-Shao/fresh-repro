@@ -56,6 +56,10 @@ class Usage(BaseModel):
     cost_usd: Amount
     turns: Count
     tool_calls: Count
+    tool_errors: Count = 0
+    """harness 标成出错的工具调用（freshrepro.behavior）。"""
+    longest_repeat: Count = 0
+    """同一个工具调用最多连着出现几次（freshrepro.behavior.longest_repeat）。"""
     exit_reason: Literal["done", "timeout", "agent_error"]
     """infra_error 不在这里：基础设施出错要抛异常，让 Inspect 重试。"""
     error: str = ""

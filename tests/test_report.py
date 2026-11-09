@@ -5,6 +5,8 @@ from dataclasses import asdict
 
 import pytest
 from conftest import outcomes_records, run_data, run_record
+from conftest import report_row as _row
+from conftest import report_section as _section
 
 from freshrepro.cli import main
 from freshrepro.report import build, render
@@ -19,19 +21,6 @@ def _records(split="test"):
     return outcomes_records("dsh-code", CODE, split=split) + outcomes_records(
         "opencode", OPEN, split=split
     )
-
-
-def _section(text: str, heading: str) -> str:
-    """第一个“### heading”下面到下一个标题之前的内容。"""
-    start = text.index(f"### {heading}\n")
-    end = text.find("\n#", start + 1)
-    return text[start : end if end != -1 else len(text)]
-
-
-def _row(text: str, heading: str, first: str) -> str:
-    rows = _section(text, heading).splitlines()
-    (row,) = [line for line in rows if line.startswith(f"| {first} |")]
-    return row
 
 
 @pytest.fixture
