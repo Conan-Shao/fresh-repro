@@ -113,9 +113,19 @@ def test_versions_must_match_the_install_steps_and_pins():
         _with(frozen, "evaluation", inspect_ai="0.3.300", intellipandora="0" * 40), ROOT
     )
     assert any("uv.lock" in e for e in errors) and any("pyproject.toml" in e for e in errors)
-    grading = frozen.evaluation.grading.model_copy(update={"after_runs": 5})
+    grading = frozen.evaluation.grading.model_copy(update={"after_runs": 5, "fix_runs": 1})
     errors, _ = check(_with(frozen, "evaluation", grading=grading), ROOT)
     assert any("after_runs" in e for e in errors)
+    assert any("fix_runs: the grader uses 3, frozen says 1" in e for e in errors)
+
+
+def test_both_prompts_are_fingerprinted():
+    frozen = load_frozen(FROZEN)
+    assert frozen.prompt.sha256 != frozen.prompt.fix_sha256
+    _, warnings = check(_with(frozen, "prompt", fix_sha256="2" * 64), ROOT)
+    assert len(warnings) == 1 and warnings[0].startswith("prompt.fix_sha256: the fix prompt")
+    _, warnings = check(_with(frozen, "prompt", sha256="2" * 64), ROOT)
+    assert len(warnings) == 1 and warnings[0].startswith("prompt.sha256: the write-tests prompt")
 
 
 def test_changed_tasks_or_prompt_warn_in_a_draft_and_fail_once_frozen():

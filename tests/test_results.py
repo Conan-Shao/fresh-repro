@@ -356,3 +356,75 @@ def test_sources_describe_the_bytes_that_were_parsed(tmp_path, monkeypatch):
         "records": 2,
         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
     }
+
+
+# --- 修 bug 那一项（track fix，2.7）-------------------------------------------------------------
+
+
+def test_a_fix_row_round_trips_and_counts_by_fixed():
+    from conftest import fix_data, fix_record
+
+    r = fix_record(fixed=True)
+    assert r.track == "fix" and r.grade is None and r.fix.fixed
+    assert r.success and not r.f2p
+    assert not fix_record(fixed=False).success
+    again = RunRecord.model_validate_json(r.model_dump_json())
+    assert again == r
+    assert fix_data()["track"] == "fix"
+
+
+def test_old_rows_are_the_write_tests_track():
+    from conftest import run_data
+
+    data = run_data()
+    assert "track" not in data and "fix" not in data  # 2.7 以前的行
+    r = RunRecord.model_validate_json(json.dumps(data))
+    assert r.track == "test" and r.fix is None and r.success == r.f2p
+
+
+def _problems_of(data: dict) -> str:
+    with pytest.raises(ValidationError) as info:
+        RunRecord.model_validate_json(json.dumps(data))
+    return str(info.value)
+
+
+def test_the_result_must_match_the_track():
+    from conftest import fix_data, run_data
+
+    assert "fix: only the fix track" in _problems_of({**run_data(), "fix": fix_data()["fix"]})
+    assert "grade: the fix track" in _problems_of({**fix_data(), "grade": run_data()["grade"]})
+    assert "fix: missing" in _problems_of({**fix_data(), "fix": None})
+    assert "fix: an infra_error run" in _problems_of(
+        {**fix_data(exit_reason="infra_error"), "fix": fix_data()["fix"]}
+    )
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"fixed": True, "reason": "x"}, "reason: a fixed run has no reason"),
+        ({"fixed": False, "reason": ""}, "reason: say why"),
+        ({"fixed": True, "regressions": ["t::a"]}, "regressions: a fixed run"),
+        ({"fixed": True, "flaky": ["t::a"]}, "flaky: a fixed run"),
+        ({"fixed": True, "targets": []}, "targets: a fixed run"),
+    ],
+)
+def test_fix_grade_consistency(fields, message):
+    from conftest import fix_data
+
+    data = fix_data()
+    data["fix"].update(fields)
+    assert message in _problems_of(data)
+
+
+def test_each_track_counts_its_own_runs(tmp_path):
+    from conftest import fix_data
+
+    fix = json.dumps(fix_data(task="toy-a", run=1))
+    path = _write(tmp_path / RUNS_FILE, _line(task="toy-a", run=1), fix)
+    assert [r.track for r in load_runs(path)] == ["test", "fix"]
+    again = _write(tmp_path / "again" / RUNS_FILE, fix, fix)
+    with pytest.raises(ResultsError) as info:
+        load_runs(again)
+    (problem,) = info.value.problems
+    assert "run 1 of dsh-code (fix track) recorded more than once" in problem

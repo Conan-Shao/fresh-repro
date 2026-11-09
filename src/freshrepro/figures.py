@@ -415,7 +415,8 @@ def _save(fig: Figure, path: Path) -> None:
 
 
 def write(report: dict, out_dir: str | Path) -> dict[str, dict[str, Path]]:
-    """每个划分画三张图写成 SVG，没数据的那张不画。返回 {划分: {种类: 路径}}。
+    """每个划分画写测试那一项的三张图，写成 SVG，没数据的那张不画。返回 {划分: {种类: 路径}}。
+    修 bug 那一项不画图；划分里没有写测试的运行时这个划分不画。
 
     目录里上次画的、这次没画的图（同样的文件名格式）删掉，别的文件不动。
     """
@@ -424,6 +425,8 @@ def write(report: dict, out_dir: str | Path) -> dict[str, dict[str, Path]]:
     level = report["params"]["level"]
     drawn: dict[str, dict[str, Path]] = {}
     for split, part in report["splits"].items():
+        if not part.get("configs"):
+            continue
         made = {
             "main": main_figure(part, split=split, level=level),
             "cost": cost_figure(part, split=split, level=level),
