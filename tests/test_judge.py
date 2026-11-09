@@ -296,3 +296,23 @@ def test_unknown_sample_id_is_reported(tmp_path):
     (run_dir / JUDGE_DIR / "labels.tsv").write_text("sample\thuman\tnote\nL7\ton_target\t\n")
     with pytest.raises(JudgeError, match="L7"):
         agreement(run_dir)
+
+
+def test_fix_track_runs_are_not_judged(tmp_path):
+    from conftest import fix_record
+
+    records = [run_record("aa-1", "dsh-code", 1), fix_record("aa-1", "dsh-code", 1)]
+    run_dir, tasks = make_results(tmp_path, records)
+    report = run_judge(run_dir, tasks, model=mock_model('{"verdict": "on_target", "reason": "x"}'))
+    assert report["judged"] == 1 and len(_rows(run_dir)) == 1
+    (sampled,) = sample_for_labeling(run_dir, tasks, n=5)
+    assert sampled["f2p"] is True
+
+
+def test_a_fix_only_run_says_why_it_is_not_judged(tmp_path):
+    from conftest import fix_record
+
+    run_dir, tasks = make_results(tmp_path, [fix_record("aa-1", "dsh-code", 1)])
+    (run_dir / PATCHES_FILE).unlink()
+    with pytest.raises(JudgeError, match="only fix-track runs"):
+        run_judge(run_dir, tasks, model=mock_model())
