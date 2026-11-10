@@ -179,3 +179,15 @@ def test_the_agent_base_image_installs_the_frozen_versions():
     errors, _ = check(changed, ROOT)
     base = [e for e in errors if "docker/agent-base/Dockerfile" in e]
     assert len(base) == 2
+
+
+def test_judge_model_is_frozen_too():
+    frozen = load_frozen(FROZEN)
+    assert frozen.evaluation.judge_model == "anthropic/claude-opus-5-5"
+    changed = _with(frozen, "evaluation", judge_model="anthropic/claude-sonnet-5-5")
+    errors, _ = check(changed, ROOT)
+    assert any(
+        "evaluation.judge_model: the judge uses 'anthropic/claude-opus-5-5', "
+        "frozen says 'anthropic/claude-sonnet-5-5'" in e
+        for e in errors
+    )

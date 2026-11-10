@@ -82,7 +82,8 @@ def test_run_judge_writes_one_row_per_run_with_tests(tmp_path):
     run_dir, tasks = _three(tmp_path)
     model = mock_model('{"verdict": "on_target", "reason": "pins it"}', "I am not sure.")
     report = run_judge(run_dir, tasks, model=model)
-    assert report == {"judged": 2, "cached": 0, "no_tests": 1, "unparsed": 1, "failed": 0}
+    assert report == {"judged": 2, "cached": 0, "no_tests": 1, "unparsed": 1, "refused": 0,
+                      "failed": 0}  # fmt: skip
     rows = {(r["run"]): r for r in _rows(run_dir)}
     assert rows[1]["verdict"] == "on_target" and rows[1]["reason"] == "pins it"
     assert rows[2]["verdict"] is None and rows[2]["raw"] == "I am not sure."
@@ -95,7 +96,8 @@ def test_run_judge_resumes(tmp_path):
     run_dir, tasks = _three(tmp_path)
     run_judge(run_dir, tasks, model=mock_model('{"verdict": "partial", "reason": "x"}', "?"))
     again = run_judge(run_dir, tasks, model=mock_model())  # 没有新回答可给：不该再调模型
-    assert again == {"judged": 0, "cached": 3, "no_tests": 0, "unparsed": 0, "failed": 0}
+    assert again == {"judged": 0, "cached": 3, "no_tests": 0, "unparsed": 0, "refused": 0,
+                     "failed": 0}  # fmt: skip
     assert len(_rows(run_dir)) == 3
 
 
@@ -316,3 +318,72 @@ def test_a_fix_only_run_says_why_it_is_not_judged(tmp_path):
     (run_dir / PATCHES_FILE).unlink()
     with pytest.raises(JudgeError, match="only fix-track runs"):
         run_judge(run_dir, tasks, model=mock_model())
+
+
+# --- 评委用 Claude Opus 5.5（11.10 本人定）---------------------------------------------------
+
+
+def test_the_judge_is_claude_opus_by_default():
+    from freshrepro.judge import DEFAULT_MODEL
+
+    assert DEFAULT_MODEL == "anthropic/claude-opus-5-5"
+    check_model(DEFAULT_MODEL)
+
+
+def test_the_claude_provider_loads_without_calling_it():
+    # 要装了 anthropic 包（Inspect 要求 >= 2.0）才建得起来；只建客户端，不发请求
+    from inspect_ai.model import get_model
+
+    model = get_model("anthropic/claude-opus-5-5", api_key="not-a-real-key")
+    assert str(model) == "anthropic/claude-opus-5-5"
+
+
+def test_generate_config_leaves_room_for_thinking(tmp_path, monkeypatch):
+    import freshrepro.judge as judge_mod
+
+    run_dir, tasks = _three(tmp_path)
+    seen = {}
+
+    def fake_get_model(name, config):
+        seen.update(name=name, config=config)
+        return mock_model('{"verdict": "on_target", "reason": "x"}', "?")
+
+    monkeypatch.setattr(judge_mod, "get_model", fake_get_model)
+    run_judge(run_dir, tasks)  # 不给模型名：用默认的 Claude Opus 5.5
+    config = seen["config"]
+    assert seen["name"] == "anthropic/claude-opus-5-5"
+    # Opus 5.5 一直在思考，思考也算在 max_tokens 里：给小了回答会被截断
+    assert config.max_tokens >= 16_000 and config.reasoning_effort == "medium"
+    assert config.temperature is None  # 新的 Claude 模型不接受 temperature
+    assert not config.fallback_models  # 评委固定一个模型，拒答不换别的模型重判
+
+
+def test_refusals_are_recorded_and_counted(tmp_path):
+    from inspect_ai.model import ModelOutput, get_model
+
+    run_dir, tasks = make_results(tmp_path, [run_record("aa-1", "dsh-code", 1)])
+    refused = ModelOutput.from_content(
+        model="mockllm/model", content="", stop_reason="content_filter"
+    )
+    model = get_model("mockllm/model", custom_outputs=[refused])
+    report = run_judge(run_dir, tasks, model=model)
+    assert report["refused"] == 1 and report["unparsed"] == 1
+    (row,) = _rows(run_dir)
+    assert row["verdict"] is None and row["stop_reason"] == "content_filter"
+
+
+def test_cli_judge_run_defaults_to_claude_opus(tmp_path, monkeypatch, capsys):
+    import freshrepro.judge as judge_mod
+    from freshrepro.cli import main
+
+    run_dir, tasks = make_results(tmp_path, [run_record("aa-1", "dsh-code", 1)])
+    seen = {}
+
+    def fake_get_model(name, config):
+        seen.update(name=name)
+        return mock_model('{"verdict": "on_target", "reason": "x"}')
+
+    monkeypatch.setattr(judge_mod, "get_model", fake_get_model)
+    assert main(["judge", "run", str(run_dir), "--tasks-dir", str(tasks)]) == 0
+    assert seen["name"] == "anthropic/claude-opus-5-5"  # 不给 --model：一路用到默认的评委
+    assert "judged 1 (unparsed 0, refused 0)" in capsys.readouterr().out
