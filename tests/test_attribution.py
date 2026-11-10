@@ -104,3 +104,95 @@ def test_a_retried_run_counts_once():
     d = distribution(retried)
     assert d["f2p"] == 1 and d["env"] == 1 and sum(d.values()) == 2
     assert examples(retried)["env"] == [{"config": "dsh-code", "task": "toy-a", "run": 2}]
+
+
+# --- 修 bug 那一项（6.4：没修好、回归、改了测试、改错了文件）-------------------------------
+
+FIX_REF = "tests/test_toy_a.py::test_bug"
+
+
+def _fix(**kwargs):
+    from conftest import fix_record
+
+    return fix_record("toy-a", "dsh-code", 1, **kwargs)
+
+
+def _not_fixed(**fix):
+    return {"fixed": False, "reason": f"the reference tests still fail: {FIX_REF}", **fix}
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        ({}, "fixed"),
+        ({"exit_reason": "timeout"}, "fixed"),  # 到时间被杀之前已经修好了，算修好
+        ({"edited_tests": ["tests/test_a.py"]}, "fixed"),  # 改的测试丢掉以后照样修好
+        (_not_fixed(), "not_fixed"),
+        (_not_fixed(exit_reason="timeout"), "timeout"),
+        (_not_fixed(exit_reason="agent_error"), "agent_error"),
+        (_not_fixed(edited_tests=["tests/test_a.py"]), "edited_tests"),
+        (
+            {
+                "fixed": False,
+                "reason": "no source changes",
+                "files": [],
+                "same_files": False,
+                "lines": 0,
+            },
+            "no_fix",
+        ),  # fmt: skip
+        (
+            {
+                "fixed": False,
+                "reason": "tests that passed before the fix now fail: t::a",
+                "regressions": ["t::a"],
+            },
+            "regressed",
+        ),  # fmt: skip
+        (_not_fixed(regressions=["t::a"]), "regressed"),  # 参考测试也没过，但回归更要紧
+        (
+            {"fixed": False, "reason": f"flaky after the fix: {FIX_REF}", "flaky": [FIX_REF]},
+            "flaky",
+        ),  # fmt: skip
+        (_not_fixed(files=["src/pkg/other.py"], same_files=False), "wrong_files"),
+        # 改的文件和官方修复有重叠，只是没改对：没修好，不算改错了文件
+        (_not_fixed(files=["src/pkg/mod.py", "src/pkg/x.py"], same_files=False), "not_fixed"),
+        ({"fixed": False, "reason": "agent patch does not apply: corrupt patch"}, "env"),
+        (
+            {"fixed": False, "reason": "grader error: reference_test.patch does not apply: x"},
+            "env",
+        ),  # fmt: skip
+        ({"fixed": False, "reason": "no reference test to run", "targets": []}, "env"),
+        ({"exit_reason": "infra_error"}, "env"),
+    ],
+)
+def test_fix_rules(kwargs, expected):
+    exit_reason = kwargs.pop("exit_reason", "done")
+    assert attribute(_fix(exit_reason=exit_reason, **kwargs)) == expected
+
+
+def test_fix_categories_and_distribution():
+    from freshrepro.attribution import FIX_CATEGORIES, categories
+
+    assert categories("test") == CATEGORIES and categories("fix") == FIX_CATEGORIES
+    assert list(FIX_CATEGORIES)[-1] == "fixed" and list(FIX_CATEGORIES)[0] == "env"
+    runs = [_fix(), _fix(**_not_fixed())]
+    counts = distribution(runs, track="fix")
+    assert list(counts) == list(FIX_CATEGORIES)
+    assert (counts["fixed"], counts["not_fixed"]) == (1, 0)  # 同一次运行（第 1 次）只算一行
+
+
+def test_fix_examples_skip_plain_successes():
+    from conftest import fix_record
+
+    runs = [fix_record("toy-a", "dsh-code", 1), fix_record("toy-a", "dsh-code", 2, **_not_fixed())]
+    picked = examples(runs, track="fix")
+    assert list(picked) == ["not_fixed"]
+    assert picked["not_fixed"] == [{"config": "dsh-code", "task": "toy-a", "run": 2}]
+
+
+def test_records_must_match_the_track():
+    with pytest.raises(ValueError, match="fix track"):
+        distribution([_fix()])  # 默认是写测试那一项
+    with pytest.raises(ValueError, match="test track"):
+        examples([run_record("toy-a", "dsh-code", 1)], track="fix")
