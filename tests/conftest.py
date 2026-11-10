@@ -334,13 +334,13 @@ def mock_model(*answers: str):
     )
 
 
-def make_results(tmp_path, records, patches=None):
+def make_results(tmp_path, records, patches=None, run_id="r1"):
     import json
 
     from freshrepro.results import PATCHES_FILE, append_run
 
     """results/<run_id>/runs.jsonl 和 patches.jsonl，加上对应的题目目录。"""
-    run_dir = tmp_path / "results" / "r1"
+    run_dir = tmp_path / "results" / run_id
     for r in records:
         append_run(run_dir, r)
     tasks = tmp_path / "tasks"

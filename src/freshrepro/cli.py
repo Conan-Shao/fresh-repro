@@ -385,30 +385,37 @@ def _judge(args: argparse.Namespace) -> int:
     from freshrepro.results import ResultsError
 
     try:
+        if args.action in ("run", "sample") and not args.results:
+            raise judge.JudgeError(f"judge {args.action}: give one or more results directories")
         if args.action == "run":
-            report = judge.run_judge(
-                args.results,
-                args.tasks_dir,
-                model_name=args.model,  # 不给时 run_judge 用 judge.DEFAULT_MODEL
-                concurrency=args.concurrency,
-            )
-            print(
-                f"judged {report['judged']} (unparsed {report['unparsed']}, "
-                f"refused {report['refused']}), "
-                f"no tests {report['no_tests']}, already judged {report['cached']}, "
-                f"failed {report['failed']}"
-            )
-            for error in report.get("errors", []):
-                print(f"  {error}", file=sys.stderr)
-            return 1 if report["failed"] else 0
+            failed = 0
+            for run_dir in args.results:
+                report = judge.run_judge(
+                    run_dir,
+                    args.tasks_dir,
+                    model_name=args.model,  # 不给时 run_judge 用 judge.DEFAULT_MODEL
+                    concurrency=args.concurrency,
+                )
+                print(
+                    f"{run_dir}: judged {report['judged']} (unparsed {report['unparsed']}, "
+                    f"refused {report['refused']}), "
+                    f"no tests {report['no_tests']}, already judged {report['cached']}, "
+                    f"failed {report['failed']}"
+                )
+                for error in report.get("errors", []):
+                    print(f"  {error}", file=sys.stderr)
+                failed += report["failed"]
+            return 1 if failed else 0
         if args.action == "sample":
             picked = judge.sample_for_labeling(
-                args.results, args.tasks_dir, n=args.n, seed=args.seed
+                args.results, args.tasks_dir, labels_dir=args.labels, n=args.n, seed=args.seed
             )
-            folder = args.results / judge.JUDGE_DIR
+            folder = args.labels or args.results[0] / judge.JUDGE_DIR
             print(f"{len(picked)} samples: label {folder / 'labels.md'} in {folder / 'labels.tsv'}")
             return 0
-        result = judge.agreement(args.results)
+        if len(args.results) > 1:
+            raise judge.JudgeError("judge agreement: give one results directory or --labels")
+        result = judge.agreement(args.results[0] if args.results else None, labels_dir=args.labels)
         print(f"{result['n']} labeled, {result['unlabeled']} not yet")
         if not result["n"]:
             return 1
@@ -547,7 +554,15 @@ def main(argv: list[str] | None = None) -> int:
         "judge", help="6.3 LLM 评委：run 调模型；sample 抽样给人盲标；agreement 算 kappa"
     )
     jd.add_argument("action", choices=["run", "sample", "agreement"])
-    jd.add_argument("results", type=Path, help="results/<run_id>")
+    jd.add_argument(
+        "results", nargs="*", type=Path,
+        help="results/<run_id>，可以给几个：run 逐个判；sample 一起分层抽（要给 --labels）",
+    )  # fmt: skip
+    jd.add_argument(
+        "--labels",
+        type=Path,
+        help="sample、agreement：盲标文件放哪；只有一个结果目录时默认是它的 judge/",
+    )
     jd.add_argument("--tasks-dir", type=Path, default=Path("tasks"))
     jd.add_argument(
         "--model",
