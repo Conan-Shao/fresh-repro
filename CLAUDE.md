@@ -16,6 +16,7 @@
 - 不改 IntelliPandora 仓库，只当依赖用。它钉在 pyproject.toml 的提交号上，要升级就改提交号并重跑自检
 
 ## 常用命令
+云主机上从开机到出报告的顺序见 docs/cloud-runbook.md。
 - uv run pytest
 - uv run ruff check . && uv run ruff format --check .
 - uv run fresh-repro selfcheck（真实题目加 --images，在题目镜像里判，只在云主机上跑；4.2 用 --oracle --runs 3 --fix-refs，按实跑结果改 reference_tests；--track fix|both 查修 bug 那一项）
