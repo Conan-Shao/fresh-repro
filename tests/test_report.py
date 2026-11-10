@@ -199,7 +199,9 @@ def test_cli_writes_report_and_metrics(run_dir, tmp_path, capsys):
     assert source["records"] == 40 and len(source["sha256"]) == 64
     # 再生成一遍，文件一字不差（图也是）
     svgs = sorted((out / "figures").glob("*.svg"))
-    assert [p.name for p in svgs] == ["cost-test.svg", "failures-test.svg", "main-test.svg"]
+    assert [p.name for p in svgs] == [
+        "behavior-test.svg", "cost-test.svg", "failures-test.svg", "main-test.svg",
+    ]  # fmt: skip
     first = md, (out / "metrics.json").read_text(), [p.read_bytes() for p in svgs]
     assert main(["report", str(run_dir), "-o", str(out)]) == 0
     again = (out / "report.md").read_text(), (out / "metrics.json").read_text()
@@ -219,6 +221,7 @@ def test_report_md_links_each_figure_beside_its_table(tmp_path):
         assert f"](figures/main-{split}.svg)" in _section(text, "主表")
         assert f"](figures/cost-{split}.svg)" in _section(text, "成本")
         assert f"](figures/failures-{split}.svg)" in _section(text, "失败归因")
+        assert f"](figures/behavior-{split}.svg)" in _section(text, "行为缺陷")
     assert "![F→P 成功率和 95% 区间](figures/main-test.svg)" in md
     # 图例是英文：每一组都写明对应上表的哪几类
     (note,) = [line for line in _section(md, "失败归因").splitlines() if line.startswith("图例")]
@@ -394,7 +397,14 @@ def test_a_split_with_only_fix_runs(tmp_path):
     assert "## test 集：写测试" not in text and "## test 集：修 bug" in text
     assert _row(text, "配置间比较", "dsh-code").startswith("| dsh-code | opencode | 1 |")
     paths = write(report, tmp_path)
-    assert paths == [tmp_path / "report.md", tmp_path / "metrics.json"]  # 修 bug 不画图
+    assert paths == [
+        tmp_path / "report.md", tmp_path / "metrics.json",
+        tmp_path / "figures" / "fix-main-test.svg", tmp_path / "figures" / "fix-behavior-test.svg",
+    ]  # fmt: skip
+    md = (tmp_path / "report.md").read_text()
+    assert "](figures/fix-main-test.svg)" in _section(md, "主表")
+    assert "](figures/fix-behavior-test.svg)" in _section(md, "行为缺陷")
+    assert "Harness error = harness 出错退出" in _section(md, "行为缺陷")
 
 
 def test_fix_runs_are_compared_by_fixed():
