@@ -126,7 +126,7 @@ def test_run_fix_track_with_the_official_fix(make_toy_task, tmp_path, capsys):
     assert len(fix["after"]) == 3  # 默认修复后连跑 3 次
     assert not (run_dir / "patches.jsonl").exists()  # 评委只判写测试
     out = capsys.readouterr().out
-    assert "集：修 bug" in out and "写测试" not in out
+    assert "集：修 bug" in out and "集：写测试" not in out
     assert "| oracle | 1 | 1 | 100.0% |" in out
 
 
