@@ -139,6 +139,11 @@ async def collect_patch(sb: SandboxEnvironment, base: str) -> str:
     )  # fmt: skip
 
 
+def _run(state: TaskState) -> int:
+    """第几次运行：续跑的样本在元数据里写明（inspect_task.RUN_KEY），平时是 Inspect 的 epoch。"""
+    return state.metadata.get("run") or state.epoch
+
+
 @solver
 def run_agent(agent: Agent, trajectories: str | Path | None = None) -> Solver:
     """Inspect solver：检查工作区、跑 agent、量耗时、收集改动，结果放进 store。
@@ -158,7 +163,7 @@ def run_agent(agent: Agent, trajectories: str | Path | None = None) -> Solver:
             prompt=state.input_text,
             workdir=workdir,
             trajectory_dir=(
-                Path(trajectories) / td.task.id / f"run-{state.epoch}" if trajectories else None
+                Path(trajectories) / td.task.id / f"run-{_run(state)}" if trajectories else None
             ),
             track=state.metadata.get("track", "test"),
         )
