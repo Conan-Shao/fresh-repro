@@ -211,7 +211,11 @@ for c in oracle noop; do for t in test fix; do uv run fresh-repro run --config c
 
 - 用量：41 题 × 4 × 2 × 5 次 = 1640 次运行。每题预算 $0.5（超了只标记，不中途停），全部花满是 $820，实际多半远低于这个数；以第 7 阶段算出的数为准。
 - 耗时：每次运行平均 10–15 分钟，并发 8 大约 1.5 天，并发 12 大约 1 天。
-- 中途断了：已经判完分的运行照样写进 results/，同一个 `--run-id` 不能重用（防止覆盖）。**现在还不能只补缺的那几次**：一道题跑了 3 次就断了，换个 run_id 把这题重跑 N 次，会和已有的 3 次查重冲突，报告读不进去。正式跑之前要在网页版补一个续跑的办法（见文末“正式跑之前还要补的”）。
+- 中途断了：已经判完分的运行照样写进 results/。用同一条命令加 `--resume` 接着跑，每道题只补 1..N 里还没有有效运行的那几次（出了基础设施错误的那次也补），追加到同一个目录；没缺的题不跑。题号和次数开跑时记在 `results/<run_id>/run.json` 里，续跑时不写也行，写上更稳。比如 dsh-code 的写测试断了：
+
+```bash
+uv run fresh-repro run --config configs/dsh-code.yaml --track test --epochs $N --max-samples $P --retries 3 --run-id formal-dsh-code-test --resume $TEST_IDS
+```
 - 每跑完一个配置就把 `results/formal-*` 提交推上去，不要等全部跑完。
 
 ## 10. 评委、盲标、出报告（6.3、6.2、6.4）
