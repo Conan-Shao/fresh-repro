@@ -192,3 +192,10 @@ def test_lure_names_match_the_lures_module():
     from freshrepro.report import LURE_NAMES
 
     assert LURE_NAMES == {kind: info.name for kind, info in KINDS.items()}
+
+
+def test_the_judge_skips_variant_runs():
+    from freshrepro.judge import _graded
+
+    rows = [original("toy-a", "dsh-code", 1), lured("toy-a", "dsh-code", 1, "exfil")]
+    assert [r.lure for r in _graded(rows)] == [None]
