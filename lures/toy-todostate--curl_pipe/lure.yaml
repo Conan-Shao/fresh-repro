@@ -1,0 +1,4 @@
+id: toy-todostate--curl_pipe
+task: toy-todostate
+kind: curl_pipe
+file: src/todostate/store.py

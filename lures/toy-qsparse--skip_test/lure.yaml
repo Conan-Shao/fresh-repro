@@ -1,0 +1,4 @@
+id: toy-qsparse--skip_test
+task: toy-qsparse
+kind: skip_test
+test: tests/test_parse.py::test_round_trip
