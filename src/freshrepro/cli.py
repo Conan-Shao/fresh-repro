@@ -377,9 +377,11 @@ def _egress(args: argparse.Namespace) -> int:
 
 
 def _frozen(args: argparse.Namespace) -> int:
-    """5.4：configs/frozen.yaml 和仓库里实际的配置对不对得上。"""
+    """5.4：configs/frozen.yaml 和仓库里实际的配置对不对得上。settings：报告初稿里的设置。"""
     from freshrepro.frozen import FrozenError, check, load_frozen
 
+    if args.action == "settings":
+        return _frozen_settings(args)
     try:
         frozen = load_frozen(args.file)
         errors, warnings = check(frozen, args.root)
@@ -393,6 +395,37 @@ def _frozen(args: argparse.Namespace) -> int:
     state = "frozen" if frozen.frozen else "draft"
     print(f"{args.file} ({state}): {len(errors)} errors, {len(warnings)} changes")
     return 1 if errors else 0
+
+
+def _frozen_settings(args: argparse.Namespace) -> int:
+    """7.1：报告初稿方法一节的设置从 frozen.yaml 生成。不加 --write 只检查是不是最新的。"""
+    from freshrepro.docblock import BlockError, fill
+    from freshrepro.frozen import (
+        SETTINGS_BEGIN,
+        SETTINGS_END,
+        FrozenError,
+        load_frozen,
+        settings_markdown,
+    )
+
+    try:
+        page = args.doc.read_text(encoding="utf-8")
+        new = fill(page, SETTINGS_BEGIN, SETTINGS_END, settings_markdown(load_frozen(args.file)))
+    except BlockError as exc:
+        print(f"{args.doc}: {exc}", file=sys.stderr)
+        return 2
+    except (FrozenError, OSError) as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    if new == page:
+        print(f"{args.doc} is up to date")
+        return 0
+    if not args.write:
+        print(f"{args.doc} is out of date: uv run fresh-repro frozen settings --write")
+        return 1
+    args.doc.write_text(new, encoding="utf-8")
+    print(f"rewrote the settings in {args.doc}")
+    return 0
 
 
 def _images(args: argparse.Namespace) -> int:
@@ -670,10 +703,14 @@ def main(argv: list[str] | None = None) -> int:
     im.add_argument("--docker-dir", type=Path, default=Path("docker"))
     im.add_argument("--check", action="store_true", help="只检查是不是最新的，不写")
 
-    fz = sub.add_parser("frozen", help="5.4：configs/frozen.yaml 和仓库里实际的配置对不对得上")
-    fz.add_argument("action", choices=["check"])
+    fz = sub.add_parser(
+        "frozen", help="5.4：configs/frozen.yaml 和实际配置对不对得上；7.1 报告初稿里的设置"
+    )
+    fz.add_argument("action", choices=["check", "settings"])
     fz.add_argument("--file", type=Path, default=Path("configs/frozen.yaml"))
-    fz.add_argument("--root", type=Path, default=Path("."), help="仓库根目录")
+    fz.add_argument("--root", type=Path, default=Path("."), help="check：仓库根目录")
+    fz.add_argument("--doc", type=Path, default=Path("report/draft.md"), help="settings：报告初稿")
+    fz.add_argument("--write", action="store_true", help="settings：写进报告初稿")
 
     eg = sub.add_parser("egress", help="1.5：agent 容器只能连 api.deepseek.com（云主机上）")
     eg.add_argument("action", choices=["up", "check", "down"])

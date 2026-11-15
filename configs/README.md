@@ -39,6 +39,12 @@ DSH 的补丁用 `--patch` 按顺序叠，standard 是 common、headless、no-we
 uv run fresh-repro frozen check
 ```
 
+报告初稿（`report/draft.md`）方法一节的设置由它生成，改了 frozen.yaml 或提示要更新一次（`tests/test_frozen.py` 会查）：
+
+```bash
+uv run fresh-repro frozen settings --write
+```
+
 - 参数、版本和仓库里真正起作用的地方对不上，报错。比的是 DSH 补丁叠出来的结果、OpenCode 配置、minimal 的启动脚本、1.2 / 1.3 的安装步骤、镜像骨架、uv.lock、pyproject.toml、判分器的默认参数。
 - 提示或题目变了：草稿（`frozen: false`）时只提醒，把命令打印的新指纹抄进去；冻结以后报错，因为要重跑。
 
