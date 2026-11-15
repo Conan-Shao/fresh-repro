@@ -265,4 +265,8 @@ def test_settings_cli(tmp_path, capsys):
     assert main([*args, "--write"]) == 0
     assert "deepseek-flash" in doc.read_text()
     assert main(args) == 0
-    assert main([*args, "--doc", str(tmp_path / "nope.md")]) == 2
+    assert main([*args, "--doc", str(tmp_path / "nope.md")]) == 2  # 文件不存在
+    assert main([*args, "--file", str(tmp_path / "nope.yaml")]) == 2
+    doc.write_text("# 没有标记\n")
+    assert main(args) == 2
+    assert "markers" in capsys.readouterr().err

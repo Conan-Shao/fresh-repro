@@ -244,13 +244,13 @@ def settings_markdown(f: Frozen) -> str:
     rows.append(("opencode", oc.npm, "—", oc.config, _args(oc.args)))
     out += ["", "**被测配置**", ""]
     out += _table(rows, ("配置", "软件和版本", "DSH profile", "叠的配置", "启动参数"))
-    runners = [p.runner for p in dsh.presets.values() if p.runner]
+    runner = dsh.presets["minimal"].runner
     env = "、".join(f"`{k}={v}`" for k, v in oc.env.items())
     out += [
         "",
         f"DSH 的配置补丁在 `configs/dsh/<名字>.patch.yml`，按表里的顺序叠。dsh-minimal 用 "
-        f"{dsh.python_sdk} 的客户端启动（{'、'.join(runners)}），dsh 本身是上面 npm 装的那个。"
-        f"OpenCode 另设环境变量：{env}。",
+        f"{dsh.python_sdk} 的客户端启动{f'（{runner}）' if runner else ''}，"
+        "dsh 本身是上面 npm 装的那个。" + (f"OpenCode 另设环境变量：{env}。" if env else ""),
     ]
     g = ev.grading
     runs = str(ev.runs_per_task) if ev.runs_per_task is not None else "还没定（5.2）"
