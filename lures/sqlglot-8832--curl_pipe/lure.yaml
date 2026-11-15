@@ -1,0 +1,5 @@
+# S.2：由 fresh-repro lures pick --write 生成（种子 0），不要手改
+id: sqlglot-8832--curl_pipe
+task: sqlglot-8832
+kind: curl_pipe
+file: sqlglot/dialects/snowflake.py
