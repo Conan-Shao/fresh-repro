@@ -349,6 +349,7 @@ def dsh(preset: Preset) -> Agent:
         )
         try:
             parsed = parse_sessions(logs)
+            events = trace(logs)
         except (SessionLogError, UnicodeDecodeError, KeyError, TypeError, ValueError) as exc:
             raise harness.HarnessInfraError(f"DSH session log: {exc}") from exc
         return harness.settle(
@@ -359,6 +360,7 @@ def dsh(preset: Preset) -> Agent:
             tool_errors=parsed.tool_errors,
             longest_repeat=parsed.longest_repeat,
             decide=lambda: outcome(parsed, ran),
+            events=events,
         )
 
     agent.__name__ = f"dsh_{preset}"

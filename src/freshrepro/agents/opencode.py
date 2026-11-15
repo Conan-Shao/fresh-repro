@@ -251,6 +251,7 @@ def opencode() -> Agent:
             )
         try:
             parsed = parse(rows)
+            events = trace(rows)
         except (OpenCodeLogError, KeyError, TypeError, ValueError) as exc:
             raise harness.HarnessInfraError(f"OpenCode session database: {exc}") from exc
         return harness.settle(
@@ -261,6 +262,7 @@ def opencode() -> Agent:
             tool_errors=parsed.tool_errors,
             longest_repeat=parsed.longest_repeat,
             decide=lambda: outcome(parsed, ran),
+            events=events,
         )
 
     return agent

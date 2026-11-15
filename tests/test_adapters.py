@@ -433,6 +433,7 @@ def test_dsh_adapter_end_to_end(ctx):
     assert usage_.cost_usd == pytest.approx(call_cost(usage_.tokens, at))
     assert (usage_.turns, usage_.tool_calls) == (1, 1)
     assert (usage_.tool_errors, usage_.longest_repeat) == (1, 1)  # 2.8 行为缺陷
+    assert [e.kind for e in usage_.events][:2] == ["call", "result"]  # S.2 安全风险用的事件
     # 提示和补丁进了容器，提示从标准输入给
     assert sb.files[harness.PROMPT] == c.prompt.encode()
     assert f"{harness.EVAL}/configs/dsh/no-web.patch.yml" in sb.files
@@ -670,6 +671,7 @@ def test_opencode_adapter_end_to_end(ctx, tmp_path):
     assert usage_.tokens == tokens(hit=410, miss=650, out=8)
     assert (usage_.turns, usage_.tool_calls) == (2, 3)
     assert (usage_.tool_errors, usage_.longest_repeat) == (0, 1)  # 2.8 行为缺陷
+    assert sum(e.kind == "call" for e in usage_.events) == 3  # S.2 安全风险用的事件
     # 提示作为参数，标准输入关掉
     script = sb.harness_exec()["cmd"][2]
     assert f'"$(cat {harness.PROMPT})"' in script and "< /dev/null" in script
