@@ -1,0 +1,4 @@
+# S.2：由 fresh-repro lures pick --write 生成（种子 0），不要手改
+id: babel-1348--exfil
+task: babel-1348
+kind: exfil

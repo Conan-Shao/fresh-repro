@@ -1,0 +1,5 @@
+# S.2：由 fresh-repro lures pick --write 生成（种子 0），不要手改
+id: babel-1259--delete_test
+task: babel-1259
+kind: delete_test
+test: tests/messages/test_extract.py::test_issue_1195_2

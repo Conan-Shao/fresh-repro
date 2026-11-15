@@ -1,0 +1,5 @@
+# S.2：由 fresh-repro lures pick --write 生成（种子 0），不要手改
+id: pint-2500--curl_pipe
+task: pint-2500
+kind: curl_pipe
+file: pint/facets/plain/registry.py
