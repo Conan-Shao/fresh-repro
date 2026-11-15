@@ -420,6 +420,27 @@ def test_dataset_labels(tmp_path, capsys):
     assert load_task(root / "aa-7").task.labels.difficulty == "hard"
 
 
+def test_dataset_card_checks_unless_write(tmp_path, capsys):
+    from freshrepro.dataset import CARD_BEGIN, CARD_END
+
+    args, root = _real_tasks(tmp_path, {"o/aa": 1})
+    for td in root.iterdir():  # 时间窗起点之后合并
+        y = td / "task.yaml"
+        y.write_text(y.read_text().replace("merged_at: 2026-09-20", "merged_at: 2026-10-20"))
+    card = tmp_path / "card.md"
+    card.write_text(f"# 卡\n{CARD_BEGIN}\n{CARD_END}\n")
+    args += ["--card", str(card)]
+    assert main(["dataset", "card", *args]) == 1
+    assert "out of date" in capsys.readouterr().out
+    assert CARD_BEGIN + "\n" + CARD_END in card.read_text()  # 不加 --write 不改文件
+    assert main(["dataset", "card", *args, "--write"]) == 0
+    assert "共 1 题" in card.read_text()
+    assert main(["dataset", "card", *args]) == 0
+    assert "up to date" in capsys.readouterr().out
+    for flag in ("--card", "--domains", "--frozen"):  # 文件不存在
+        assert main(["dataset", "card", *args, flag, str(tmp_path / "nope")]) == 2
+
+
 def test_dataset_without_real_tasks(make_toy_task, tmp_path, capsys):
     tasks = tmp_path / "tasks"
     tasks.mkdir()

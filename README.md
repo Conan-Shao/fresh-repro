@@ -10,7 +10,7 @@
 
 | 目录 | 内容 |
 | --- | --- |
-| `tasks/` | 每题一个目录，格式见 [tasks/README.md](tasks/README.md)。`toy-*` 是 5 道玩具题，给流水线当测试夹具 |
+| `tasks/` | 每题一个目录，格式见 [tasks/README.md](tasks/README.md)，数据卡（草稿）见 [docs/data-card.md](docs/data-card.md)。`toy-*` 是 5 道玩具题，给流水线当测试夹具 |
 | `configs/` | 四个被测配置和 `frozen.yaml` |
 | `fixtures/` | 云主机上录下的真实轨迹样例 |
 | `scripts/` | 数据集脚本 |
