@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from freshrepro.selfcheck import TaskCheck, fix_reference_tests, selfcheck
-from freshrepro.task import TaskFormatError, load_task, load_tasks
+from freshrepro.task import TaskDir, TaskFormatError, load_task, load_tasks
 from freshrepro.workspace import WorkspaceError, toy_commits
 
 
@@ -430,6 +430,8 @@ def _dataset(args: argparse.Namespace) -> int:
             for problem in report.problems:
                 print(f"  ! {problem}")
             return 1 if report.problems else 0
+        if args.action == "card":
+            return _dataset_card(args, tds)
         if args.action == "labels":
             fixes = dataset.label_fixes(tds)
             for tid, diff in fixes.items():
@@ -452,6 +454,31 @@ def _dataset(args: argparse.Namespace) -> int:
     except (TaskFormatError, dataset.DatasetError) as exc:
         print(exc, file=sys.stderr)
         return 2
+
+
+def _dataset_card(args: argparse.Namespace, tds: list[TaskDir]) -> int:
+    """4.5：数据卡里的统计。不加 --write 只检查是不是最新的。"""
+    from freshrepro import dataset
+    from freshrepro.frozen import FrozenError, load_frozen
+
+    try:
+        window = load_frozen(args.frozen).model.release_date
+        page = args.card.read_text(encoding="utf-8")
+        domains = dataset.load_domains(args.domains)
+    except (OSError, FrozenError) as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    stats = dataset.card_stats(tds, domains, window_start=window)
+    new = dataset.fill_card(page, stats)
+    if new == page:
+        print(f"{args.card} is up to date")
+        return 0
+    if not args.write:
+        print(f"{args.card} is out of date: uv run fresh-repro dataset card --write")
+        return 1
+    args.card.write_text(new, encoding="utf-8")
+    print(f"rewrote the statistics in {args.card}")
+    return 0
 
 
 def _judge(args: argparse.Namespace) -> int:
@@ -656,13 +683,22 @@ def main(argv: list[str] | None = None) -> int:
     jd.add_argument("-n", type=int, default=50, help="sample：抽几条")
     jd.add_argument("--seed", type=int, default=0, help="sample：随机种子")
 
-    ds = sub.add_parser("dataset", help="数据集：约束检查、4.3 打标签、4.4 划分")
-    ds.add_argument("action", choices=["check", "labels", "split"])
+    ds = sub.add_parser("dataset", help="数据集：约束检查、4.3 打标签、4.4 划分、4.5 数据卡")
+    ds.add_argument("action", choices=["check", "labels", "split", "card"])
     ds.add_argument("--tasks-dir", type=Path, default=Path("tasks"))
     ds.add_argument("--domains", type=Path, default=Path("scripts/domains.tsv"))
     ds.add_argument("--dev", type=int, default=10, help="split：dev 题数")
     ds.add_argument("--seed", type=int, default=0, help="split：随机种子")
-    ds.add_argument("--write", action="store_true", help="labels / split：写进 task.yaml")
+    ds.add_argument(
+        "--write", action="store_true", help="labels / split：写进 task.yaml；card：写进数据卡"
+    )
+    ds.add_argument("--card", type=Path, default=Path("docs/data-card.md"), help="card：数据卡")
+    ds.add_argument(
+        "--frozen",
+        type=Path,
+        default=Path("configs/frozen.yaml"),
+        help="card：时间窗起点取 model.release_date",
+    )
 
     im = sub.add_parser("images", help="4.1：从 docker/ 生成每题的 Dockerfile（构建在云主机上做）")
     im.add_argument("action", choices=["dockerfiles"])
