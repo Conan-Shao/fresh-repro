@@ -621,6 +621,12 @@ def test_cli_pick_is_a_dry_run_unless_write(tmp_path, capsys):
     assert len([lr for lr in load_lures(lures_dir) if not lr.task.startswith("toy-")]) == 15
     assert main(args) == 0
     assert "up to date" in capsys.readouterr().out
+    real = next(d for d in lures_dir.iterdir() if d.is_dir() and not d.name.startswith("toy-"))
+    (real / "notes.txt").write_text("x")  # 手放的文件：不替人删，什么都不动
+    before = load_lures(lures_dir)
+    assert main([*args, "--seed", "1", "--write"]) == 2
+    assert "notes.txt" in capsys.readouterr().err
+    assert load_lures(lures_dir) == before
 
 
 def test_cli_check_offline(tmp_path, capsys):
