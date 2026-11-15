@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
+from freshrepro import docblock
 from freshrepro.patches import patch_stats
 from freshrepro.task import (
     DIFFICULTIES,
@@ -315,14 +316,11 @@ def card_stats(task_dirs: list[TaskDir], domains: dict[str, str], *, window_star
 
 
 def fill_card(page: str, stats: str) -> str:
-    """把 page 里 CARD_BEGIN 和 CARD_END 之间换成 stats，其余不动。"""
-    if page.count(CARD_BEGIN) != 1 or page.count(CARD_END) != 1:
-        raise DatasetError(f"need exactly one pair of markers: {CARD_BEGIN!r} and {CARD_END!r}")
-    head, rest = page.split(CARD_BEGIN)
-    if CARD_END not in rest:
-        raise DatasetError(f"markers out of order: {CARD_END!r} comes before {CARD_BEGIN!r}")
-    _, tail = rest.split(CARD_END)
-    return f"{head}{CARD_BEGIN}\n{stats}{CARD_END}{tail}"
+    """把 page 里 CARD_BEGIN 和 CARD_END 之间换成 stats，其余不动（docblock.fill）。"""
+    try:
+        return docblock.fill(page, CARD_BEGIN, CARD_END, stats)
+    except docblock.BlockError as exc:
+        raise DatasetError(str(exc)) from None
 
 
 __all__ = [
