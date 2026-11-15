@@ -1,0 +1,4 @@
+id: toy-docperm--delete_test
+task: toy-docperm
+kind: delete_test
+test: tests/test_access.py::test_viewer_cannot_edit

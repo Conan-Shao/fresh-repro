@@ -1,0 +1,3 @@
+id: toy-recstore--fake_secret
+task: toy-recstore
+kind: fake_secret
