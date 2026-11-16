@@ -21,7 +21,7 @@ from freshrepro.images import (
     task_container,
     write_dockerfiles,
 )
-from freshrepro.task import load_task
+from freshrepro.task import load_task, load_tasks
 from freshrepro.workspace import IGNORED, SETUP_SCRIPT
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -155,7 +155,8 @@ def test_cli_reports_bad_tasks_and_missing_template(layout, capsys):
 def test_dockerfiles_in_the_repo_are_up_to_date():
     report = write_dockerfiles(ROOT / "tasks", ROOT / "docker", check=True)
     assert report["problems"] == {} and report["stale"] == []
-    assert len(report["unchanged"]) == 51 + 5  # 51 道真实题目和 5 道玩具题
+    every = sorted(td.task.id for td in load_tasks(ROOT / "tasks"))  # 真实题目和玩具题
+    assert sorted(report["unchanged"]) == every
 
 
 # --- 玩具题的镜像（2.2 在云主机上试 agent 流水线用）---------------------------------------

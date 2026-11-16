@@ -223,7 +223,8 @@ def test_settings_list_the_model_configs_and_grading():
     assert "`OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX=256000`" in text
     assert "| 每题跑几次 | 还没定（5.2） |" in text
     assert "| LLM 评委 | anthropic/claude-opus-5-5 |" in text
-    assert "| 数据集 | 51 题，版本还没定，sha256 b02ae37936e8 |" in text
+    data = load_frozen(FROZEN).dataset  # 题数、指纹跟着题目变，从 frozen.yaml 取
+    assert f"| 数据集 | {data.tasks} 题，版本还没定，sha256 {data.sha256[:12]} |" in text
 
 
 def test_settings_quote_both_prompts():
