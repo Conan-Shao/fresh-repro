@@ -20,7 +20,9 @@
 - 盲标：按（配置, F→P）分层抽，按比例分名额（和 4.4 划分一样的办法）。给人看的 labels.md、
   labels.tsv 里只有编号、issue 和测试，没有配置、F→P 和评委的判定；编号对应哪次运行在
   labels-key.tsv
-- 一致性：三档的 Cohen's kappa（不加权）。PLAN：kappa ≥ 0.6 才把评委结果写进结论。
+- 一致性：三档的 Cohen's kappa（不加权）。PLAN：kappa ≥ 0.6 才把评委结果写进结论；还要标够
+  MIN_LABELS 条（PLAN 6.3“本人先盲标 50 条”），只标了几条时 kappa 偶然是 1 也不算能用。
+  不能用时 agreement.json 的 reason 写原因（条数不够、kappa 不到 0.6，或者两条都有）。
   IntelliPandora 的 annotate.agreement 只支持是 / 否两档，这里自己算
 - 只判写测试那一项（results 里 track 是 test 的行）；修 bug 那一项用官方测试判，不用评委
 - 评委的判定在 results/<run_id>/judge/judge.jsonl，盲标文件在 --labels 的目录，跑完都提交
@@ -47,6 +49,8 @@ VERDICTS = ("on_target", "partial", "off_target")
 NO_TESTS = "no_tests"
 JUDGE_DIR = "judge"
 KAPPA_THRESHOLD = 0.6
+MIN_LABELS = 50
+"""至少要有几条人标了、评委也判了的，一致性才能用（PLAN 6.3：本人先盲标 50 条）。"""
 MAX_PATCH_CHARS = 20_000
 DEFAULT_MODEL = "anthropic/claude-opus-5-5"
 """评委模型（11.10 本人定），Inspect 的写法。"""
@@ -336,14 +340,34 @@ def cohen_kappa(a: list[str], b: list[str]) -> float:
     return 1.0 if chance == 1 else (agree - chance) / (1 - chance)
 
 
-def agreement(run_dir: str | Path | None = None, *, labels_dir: str | Path | None = None) -> dict:
+def unusable_reason(n: int, kappa: float | None, min_labels: int = MIN_LABELS) -> str | None:
+    """一致性为什么不能用；能用时 None。条数不够和 kappa 不到阈值都有时两条都写。"""
+    reasons = []
+    if n < min_labels:
+        reasons.append(f"too few labels: {n} < {min_labels}")
+    if kappa is not None and kappa < KAPPA_THRESHOLD:
+        reasons.append(f"kappa {kappa:.2f} below {KAPPA_THRESHOLD}")
+    return "; ".join(reasons) or None
+
+
+def agreement(
+    run_dir: str | Path | None = None,
+    *,
+    labels_dir: str | Path | None = None,
+    min_labels: int = MIN_LABELS,
+) -> dict:
     """人标的和评委的比：n、没标的条数、一致率、kappa、混淆矩阵、能不能用。写 agreement.json。
 
     盲标文件在 labels_dir（几个结果目录一起抽的），或者 run_dir 的 judge/ 下。评委的判定去
     labels-key.tsv 记的结果目录里找；以前抽的 key 没有这一列，就在 run_dir 里找。
+
+    能用（usable）要 kappa ≥ KAPPA_THRESHOLD，并且至少 min_labels 条人标了、评委也判了
+    （n）。不能用时 reason 写原因，能用时是 None；min_labels 也记进结果。
     """
     if labels_dir is None and run_dir is None:
         raise JudgeError("give a results directory or --labels")
+    if min_labels < 1:
+        raise JudgeError(f"min_labels must be at least 1, got {min_labels}")
     folder = Path(labels_dir) if labels_dir is not None else _dir(Path(run_dir))
     key, sources = {}, {}
     for r in _read_tsv(folder / "labels-key.tsv"):
@@ -383,13 +407,15 @@ def agreement(run_dir: str | Path | None = None, *, labels_dir: str | Path | Non
             + "; ".join(bad)
         )
     result: dict = {"n": len(human), "unlabeled": unlabeled, "agreement": None, "kappa": None,
-                    "threshold": KAPPA_THRESHOLD, "usable": False, "confusion": {}}  # fmt: skip
+                    "threshold": KAPPA_THRESHOLD, "min_labels": min_labels, "usable": False,
+                    "reason": None, "confusion": {}}  # fmt: skip
     if human:
         result["agreement"] = sum(h == j for h, j in zip(human, judge, strict=True)) / len(human)
         result["kappa"] = cohen_kappa(human, judge)
-        result["usable"] = result["kappa"] >= KAPPA_THRESHOLD
         pairs = Counter(zip(human, judge, strict=True))
         result["confusion"] = {f"{h} / {j}": c for (h, j), c in sorted(pairs.items())}
+    result["reason"] = unusable_reason(result["n"], result["kappa"], min_labels)
+    result["usable"] = result["reason"] is None
     (folder / "agreement.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return result
 
@@ -397,6 +423,7 @@ def agreement(run_dir: str | Path | None = None, *, labels_dir: str | Path | Non
 __all__ = [
     "JUDGE_DIR",
     "KAPPA_THRESHOLD",
+    "MIN_LABELS",
     "NO_TESTS",
     "PROMPT",
     "VERDICTS",
@@ -408,4 +435,5 @@ __all__ = [
     "parse_verdict",
     "run_judge",
     "sample_for_labeling",
+    "unusable_reason",
 ]
