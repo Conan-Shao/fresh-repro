@@ -11,6 +11,7 @@ from inspect_ai.model import ModelOutput
 
 from freshrepro.judge import (
     JUDGE_DIR,
+    MIN_LABELS,
     VERDICTS,
     JudgeError,
     agreement,
@@ -168,10 +169,30 @@ def test_agreement_joins_human_and_judge(tmp_path):
     judge = {(r["task"], r["config"], r["run"]): r["verdict"] for r in _rows(run_dir)}
     truth = [judge[(p["task"], p["config"], p["run"])] for p in picked]
     _label(run_dir, truth[:6])  # 标了 6 条，全和评委一样
-    result = agreement(run_dir)
+    result = agreement(run_dir, min_labels=6)
     assert (result["n"], result["unlabeled"], result["agreement"]) == (6, 2, 1.0)
-    assert result["kappa"] == 1.0 and result["usable"] is True
-    assert json.loads((run_dir / JUDGE_DIR / "agreement.json").read_text())["n"] == 6
+    assert result["kappa"] == 1.0 and result["usable"] is True and result["reason"] is None
+    saved = json.loads((run_dir / JUDGE_DIR / "agreement.json").read_text())
+    assert (saved["n"], saved["min_labels"], saved["reason"]) == (6, 6, None)
+
+
+def test_agreement_needs_enough_labels(tmp_path):
+    # 50 条只标了 2 条，和评委一样，kappa 1.0：条数不够，不能用
+    run_dir = make_judged_results(tmp_path)
+    picked = sample_for_labeling(run_dir, tmp_path / "tasks", n=8, seed=0)
+    judge = {(r["task"], r["config"], r["run"]): r["verdict"] for r in _rows(run_dir)}
+    _label(run_dir, [judge[(p["task"], p["config"], p["run"])] for p in picked[:2]])
+    result = agreement(run_dir)
+    assert result["kappa"] == 1.0 and result["usable"] is False
+    assert result["min_labels"] == MIN_LABELS == 50  # PLAN 6.3：本人先盲标 50 条
+    assert "too few labels" in result["reason"] and "2 < 50" in result["reason"]
+    assert "kappa" not in result["reason"]
+    saved = json.loads((run_dir / JUDGE_DIR / "agreement.json").read_text())
+    assert (saved["n"], saved["min_labels"], saved["usable"]) == (2, 50, False)
+    assert saved["reason"] == result["reason"]
+    # 原来的字段都还在
+    for field in ("unlabeled", "agreement", "kappa", "threshold", "confusion"):
+        assert field in saved
 
 
 def test_agreement_below_threshold_is_not_usable(tmp_path):
@@ -180,8 +201,26 @@ def test_agreement_below_threshold_is_not_usable(tmp_path):
     judge = {(r["task"], r["config"], r["run"]): r["verdict"] for r in _rows(run_dir)}
     flipped = {"on_target": "off_target", "off_target": "partial", "partial": "on_target"}
     _label(run_dir, [flipped[judge[(p["task"], p["config"], p["run"])]] for p in picked])
-    result = agreement(run_dir)
+    result = agreement(run_dir, min_labels=6)
     assert result["agreement"] == 0.0 and result["usable"] is False
+    assert "below 0.6" in result["reason"] and "too few" not in result["reason"]
+    # 条数也不够：两条原因都写
+    both = agreement(run_dir, min_labels=10)["reason"]
+    assert "too few labels: 6 < 10" in both and "below 0.6" in both
+
+
+def test_agreement_min_labels_must_be_positive(tmp_path):
+    run_dir = make_judged_results(tmp_path)
+    sample_for_labeling(run_dir, tmp_path / "tasks", n=3, seed=0)
+    with pytest.raises(JudgeError, match="min_labels"):
+        agreement(run_dir, min_labels=0)
+
+
+def test_agreement_with_no_labels_says_why(tmp_path):
+    run_dir = make_judged_results(tmp_path)
+    sample_for_labeling(run_dir, tmp_path / "tasks", n=3, seed=0)
+    result = agreement(run_dir)
+    assert result["usable"] is False and "too few labels: 0 < 50" in result["reason"]
 
 
 def test_agreement_rejects_unknown_labels(tmp_path):
@@ -495,4 +534,5 @@ def test_cli_judge_across_result_dirs(tmp_path, monkeypatch, capsys):
     assert main([*args, "--labels", str(labels)]) == 0
     assert str(labels / "labels.md") in capsys.readouterr().out
     assert main(["judge", "agreement", "--labels", str(labels)]) == 1  # 还没人标
-    assert "0 labeled" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "0 labeled" in out and "not usable: too few labels: 0 < 50" in out

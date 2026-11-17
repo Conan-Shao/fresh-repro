@@ -481,9 +481,16 @@ def test_judge_sample_and_agreement(tmp_path, capsys):
     (run_dir / JUDGE_DIR / "labels.tsv").write_text(
         "sample\thuman\tnote\n" + "".join(f"{r[0]}\t{judged[(r[1], r[2], r[3])]}\t\n" for r in rows)
     )
+    # 4 条全一致，kappa 1.0，但不到 50 条（PLAN 6.3）：不能用，说清楚为什么
     assert main(["judge", "agreement", str(run_dir)]) == 0
     out = capsys.readouterr().out
-    assert "kappa 1.00" in out and "usable" in out
+    assert "kappa 1.00" in out and "not usable: too few labels: 4 < 50" in out
+    saved = json.loads((run_dir / JUDGE_DIR / "agreement.json").read_text())
+    assert (saved["n"], saved["min_labels"], saved["usable"]) == (4, 50, False)
+    assert main(["judge", "agreement", str(run_dir), "--min-labels", "4"]) == 0
+    out = capsys.readouterr().out
+    assert "kappa 1.00" in out and "not usable" not in out and "usable" in out
+    assert json.loads((run_dir / JUDGE_DIR / "agreement.json").read_text())["usable"] is True
 
 
 def test_selfcheck_images_options_are_passed_on(monkeypatch, make_toy_task):
