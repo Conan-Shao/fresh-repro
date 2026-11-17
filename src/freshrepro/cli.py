@@ -771,7 +771,8 @@ def _report(args: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
+    """所有子命令和参数。单独拿出来，测试拿它核对文档里写的命令。"""
     parser = argparse.ArgumentParser(prog="fresh-repro")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -968,7 +969,11 @@ def main(argv: list[str] | None = None) -> int:
     eg.add_argument("action", choices=["up", "check", "down"])
     eg.add_argument("--docker", default="docker")
     eg.add_argument("--image", help="转发、检查用的镜像，默认是 1.5 的基础镜像")
+    return parser
 
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "egress":
         return _egress(args)
