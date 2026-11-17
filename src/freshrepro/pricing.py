@@ -53,16 +53,22 @@ def is_peak(at: datetime) -> bool:
     return at.weekday() < 5 and any(start <= at.hour < end for start, end in PEAK_HOURS_UTC)
 
 
-def call_cost(tokens: Tokens, at: datetime, model: str = "deepseek-flash") -> float:
-    """一次调用的费用（美元）。"""
+def band_cost(
+    cache_hit: float, cache_miss: float, output: float, band: str, model: str = "deepseek-flash"
+) -> float:
+    """按某一档价格（peak 或 off_peak）算的费用（美元）。token 数可以是平均数。"""
     if model not in PRICES:
         raise PricingError(f"no price for model {model!r}; known: {', '.join(sorted(PRICES))}")
-    price = PRICES[model]["peak" if is_peak(at) else "off_peak"]
+    price = PRICES[model][band]
     return (
-        tokens.input_cache_hit * price.cache_hit
-        + tokens.input_cache_miss * price.cache_miss
-        + tokens.output * price.output
+        cache_hit * price.cache_hit + cache_miss * price.cache_miss + output * price.output
     ) / 1_000_000
+
+
+def call_cost(tokens: Tokens, at: datetime, model: str = "deepseek-flash") -> float:
+    """一次调用的费用（美元）。"""
+    band = "peak" if is_peak(at) else "off_peak"
+    return band_cost(tokens.input_cache_hit, tokens.input_cache_miss, tokens.output, band, model)
 
 
 @dataclass(frozen=True)
@@ -102,6 +108,7 @@ __all__ = [
     "PEAK_HOURS_UTC",
     "PRICES",
     "PRICES_CHECKED",
+    "band_cost",
     "ZERO",
     "Call",
     "Price",
