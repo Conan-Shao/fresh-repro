@@ -150,6 +150,34 @@ def make_toy_task(tmp_path):
     return make
 
 
+# --- 被 kill -9 的 Inspect 日志 -------------------------------------------------------
+
+
+def as_killed(log: Path, keep=lambda sample: sample) -> None:
+    """把跑完的 .eval 改成评测被 kill -9 时留下的样子：没有 header.json 和汇总（状态读出来是
+    started），只有开跑时写的 _journal/ 和已经写进去的样本。keep(样本的 dict) 返回改过的样本，
+    返回 None 就是这个样本还没写进日志。"""
+    import json
+    import zipfile
+
+    with zipfile.ZipFile(log) as z:
+        members = {name: z.read(name) for name in z.namelist()}
+    with zipfile.ZipFile(log, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in members.items():
+            if name in ("header.json", "summaries.json", "reductions.json"):
+                continue
+            if name.startswith("samples/"):
+                sample = keep(json.loads(data))
+                if sample is None:
+                    continue
+                data = json.dumps(sample).encode()
+            z.writestr(name, data)
+
+
+SAMPLE_ERROR = {"message": "container died", "traceback": "", "traceback_ansi": ""}
+"""as_killed 里给样本记上的错误（EvalError 的字段）。"""
+
+
 # --- results/ 的一行：按需覆盖字段，经过和读文件时同样的校验 -----------------------
 
 
