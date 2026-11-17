@@ -176,13 +176,23 @@ def test_missing_key_is_an_infra_error():
         asyncio.run(harness.check_key(FakeSandbox(key=False)))
 
 
-def test_save_replaces_the_previous_attempt_and_stays_inside(ctx):
+def test_save_keeps_earlier_attempts_beside_the_last_and_stays_inside(ctx):
     c = ctx()
     harness.save(c, {"sessions/a/old.jsonl": b"old"}, {"n": 1})
-    harness.save(c, {"stdout.txt": b"new"}, {"n": 2})
+    harness.save(c, {"stderr.txt": b"second"}, {"n": 2})
+    harness.save(c, {"stdout.txt": b"new"}, {"n": 3})
     out = c.trajectory_dir
+    # 最后一次在 run-1/，不混进前几次的文件
     assert sorted(p.name for p in out.rglob("*") if p.is_file()) == ["meta.json", "stdout.txt"]
-    assert json.loads((out / "meta.json").read_text()) == {"n": 2}
+    assert json.loads((out / "meta.json").read_text()) == {"n": 3}
+    # 前几次按先后挪到 run-1.attempt-<k>/，不删：对账时还要它们的 meta.json
+    first, second = out.with_name("run-1.attempt-1"), out.with_name("run-1.attempt-2")
+    assert (first / "sessions/a/old.jsonl").read_bytes() == b"old"
+    assert json.loads((first / "meta.json").read_text()) == {"n": 1}
+    assert json.loads((second / "meta.json").read_text()) == {"n": 2}
+    assert sorted(p.name for p in out.parent.iterdir()) == [
+        "run-1", "run-1.attempt-1", "run-1.attempt-2"
+    ]  # fmt: skip
     with pytest.raises(harness.HarnessInfraError, match="outside"):
         harness.save(c, {"../escape.txt": b"x"}, {})
 
@@ -455,13 +465,23 @@ def test_dsh_adapter_saves_the_trajectory_before_an_infra_error(ctx):
     log = session(
         msg(1, 1, usage(i=5)), end("error", error={"code": "RATE_LIMIT", "message": "429"})
     )
-    with pytest.raises(harness.HarnessInfraError, match="RATE_LIMIT"):
+    with pytest.raises(harness.HarnessInfraError, match="RATE_LIMIT") as caught:
         asyncio.run(dsh_mod.dsh("code")(FakeSandbox(_dsh_run(log, code=1)), c))
     assert (c.trajectory_dir / "sessions/-work-/s1/session.v4.jsonl").exists()
-    # 钱已经花了：results/ 里重试的那一行不带它，记在轨迹里
+    # 钱已经花了：记在轨迹里，也跟着异常走（run_agent 把它带过 Inspect 的重试，记进 results/）
     meta = json.loads((c.trajectory_dir / "meta.json").read_text())
     assert meta["exit_reason"] == "infra_error" and "RATE_LIMIT" in meta["error"]
     assert meta["tokens"] == tokens(miss=5).model_dump() and meta["cost_usd"] > 0
+    spent = caught.value.spent
+    assert spent.tokens == tokens(miss=5) and spent.cost_usd == meta["cost_usd"]
+    assert (spent.turns, spent.tool_calls) == (meta["turns"], meta["tool_calls"])
+
+
+def test_infra_errors_before_settle_carry_no_spend(ctx):
+    """没起来、日志读不懂的：不知道花了多少，不带用量（results/ 里记 0，要从轨迹或账单对账）。"""
+    with pytest.raises(harness.HarnessInfraError) as caught:
+        asyncio.run(dsh_mod.dsh("minimal")(FakeSandbox(_dsh_run(b"not json\n")), ctx()))
+    assert caught.value.spent is None
 
 
 def test_dsh_adapter_with_an_unreadable_log_is_an_infra_error(ctx):

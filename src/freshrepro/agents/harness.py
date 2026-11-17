@@ -9,18 +9,19 @@
 3. harness 退出或被杀以后，杀掉容器里剩下的进程：agent 起的后台任务、自己另开进程组的子进程。
    不杀的话，收集改动时可能还有进程在改文件。
 4. 读回 harness 的标准输出、标准错误和会话日志，原样存到轨迹目录（trajectories/<run_id>/<配置>/
-   <题目>/run-<n>/，不进 git，PLAN：压缩后传 Hugging Face）。
+   <题目>/run-<n>/，不进 git，PLAN：压缩后传 Hugging Face）。重试时前几次挪到旁边的
+   run-<n>.attempt-<k>/，不删。
 
 API key 只从环境变量来：容器起来时 compose 只写变量名 DEEPSEEK_API_KEY，值取自宿主机的环境变量。
 基础设施错误（容器里没有 key、harness 没起来、模型请求限流或 5xx 用完了 harness 自己的重试）
-抛 HarnessInfraError，Inspect 记成样本出错、按 --retries 重试。
+抛 HarnessInfraError，Inspect 记成样本出错、按 --retries 重试。harness 跑完以后才定下的
+（限流、5xx）带着这次花掉的用量（HarnessInfraError.spent），记在 results/ 的 infra_error 那一行。
 """
 
 from __future__ import annotations
 
 import json
 import shlex
-import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -28,7 +29,7 @@ from time import monotonic
 
 from inspect_ai.util import SandboxEnvironment
 
-from freshrepro.agents.base import Context, Usage
+from freshrepro.agents.base import Context, Spent, Usage
 from freshrepro.lures import Event
 from freshrepro.pricing import Call, totals
 
@@ -67,6 +68,10 @@ done
 
 class HarnessInfraError(RuntimeError):
     """不是 agent 的问题：要重试的基础设施错误。"""
+
+    spent: Spent | None = None
+    """出错前已经花掉的（settle 填上）；run_agent 把它带过 Inspect 的重试，记在 infra_error 那一行。
+    None 是不知道花了多少（harness 没起来、日志读不懂）。"""
 
 
 @dataclass(frozen=True)
@@ -175,16 +180,26 @@ async def run(
     )
 
 
+def earlier_attempt(out: Path) -> Path:
+    """out（run-<n>/）旁边给上一次尝试的下一个空位：run-<n>.attempt-1/、-2/……按先后编号。"""
+    k = 1
+    while (target := out.with_name(f"{out.name}.attempt-{k}")).exists():
+        k += 1
+    return target
+
+
 def save(ctx: Context, files: dict[str, bytes], meta: dict) -> None:
     """原样存下这次运行的轨迹（ctx.trajectory_dir 是 None 时不存）。
 
-    重试基础设施错误时同一个目录再写一遍：先清掉上一次的，免得混进上一次的会话文件。
+    重试基础设施错误（或者 --resume 补跑出错的那次）时同一个目录再写一遍：上一次的整个挪到
+    earlier_attempt 给的 run-<n>.attempt-<k>/，不删（它的 meta.json 里有那次花掉的钱，
+    对账要用），也不混进这一次的会话文件。最后一次总在 run-<n>/。
     """
     if ctx.trajectory_dir is None:
         return
     out = ctx.trajectory_dir
     if out.exists():
-        shutil.rmtree(out)
+        out.rename(earlier_attempt(out))
     out.mkdir(parents=True)
     for rel, data in files.items():
         target = out / rel
@@ -217,24 +232,27 @@ def settle(
 ) -> Usage:
     """算出用量和费用，定退出原因（decide），都记进 meta.json，返回 Usage。
 
-    decide 抛 HarnessInfraError 时照样把用量记进 meta.json 再抛：这次的钱已经花了，
-    results/ 里重试的那一行不带它（1.6 对账时从轨迹里加上）。
+    decide 抛 HarnessInfraError 时照样把用量记进 meta.json，也放进异常的 spent 再抛：这次的钱
+    已经花了。run_agent 把 spent 带过 Inspect 的重试，results/ 里 infra_error 那一行记的就是它；
+    重试时这次的轨迹挪到 run-<n>.attempt-<k>/，meta.json 还在，1.6 对账也能用。
     """
     tokens, cost = totals(calls)
-    spent = {
-        "tokens": tokens.model_dump(),
-        "cost_usd": cost,
-        "turns": turns,
-        "tool_calls": tool_calls,
-        "tool_errors": tool_errors,
-        "longest_repeat": longest_repeat,
-    }
+    spent = Spent(
+        tokens=tokens,
+        cost_usd=cost,
+        turns=turns,
+        tool_calls=tool_calls,
+        tool_errors=tool_errors,
+        longest_repeat=longest_repeat,
+    )
+    recorded = spent.model_dump(mode="json", exclude={"seconds"})
     try:
         exit_reason, error = decide()
     except HarnessInfraError as exc:
-        add_meta(ctx, **spent, exit_reason="infra_error", error=str(exc))
+        add_meta(ctx, **recorded, exit_reason="infra_error", error=str(exc))
+        exc.spent = spent
         raise
-    add_meta(ctx, **spent, exit_reason=exit_reason, error=error)
+    add_meta(ctx, **recorded, exit_reason=exit_reason, error=error)
     return Usage(
         tokens=tokens,
         cost_usd=cost,
@@ -273,6 +291,7 @@ __all__ = [
     "add_meta",
     "check_key",
     "command_line",
+    "earlier_attempt",
     "eval_files",
     "eval_path",
     "last_line",
