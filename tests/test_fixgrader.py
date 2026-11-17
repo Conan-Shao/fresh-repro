@@ -35,14 +35,18 @@ REFS = ["tests/test_ops.py::test_odd"]
 
 @pytest.fixture
 def scenario(make_repo, tmp_path):
-    """返回 run(agent_files, reference=..., refs=..., base=..., **options) -> FixGrade。"""
+    """返回 run(agent_files, reference=..., refs=..., base=..., **options) -> FixGrade。
+    agent_files 和 reference 也可以直接给补丁的文本。"""
     count = iter(range(100))
+
+    def patch(repo, files):
+        return files if isinstance(files, str) else repo.patch(files)
 
     def run(agent: dict | None, *, reference=None, refs=REFS, base=None, **options) -> FixGrade:
         repo = make_repo(base or BASE)
         fix_patch = repo.patch({"src/calc/ops.py": FIXED_OPS})
-        reference_patch = repo.patch(reference or {"tests/test_ops.py": TEST_OPS + ODD})
-        agent_patch = repo.patch(agent) if agent else ""
+        reference_patch = patch(repo, reference or {"tests/test_ops.py": TEST_OPS + ODD})
+        agent_patch = patch(repo, agent) if agent else ""
         work = tmp_path / f"work{next(count)}"
         shutil.copytree(repo.root, work)
         ex = LocalExecutor(work, tmp_path / f"scratch{next(count)}")
@@ -165,6 +169,34 @@ def test_parametrized_reference_tests_expand_to_their_cases(scenario):
 def test_a_reference_test_that_never_shows_up_fails(scenario):
     g = scenario({"src/calc/ops.py": FIXED_OPS}, refs=["tests/test_ops.py::test_missing"])
     assert not g.fixed and "test_missing" in g.reason
+
+
+def test_runs_must_be_positive(scenario):
+    with pytest.raises(ValueError, match="runs"):
+        scenario({"src/calc/ops.py": FIXED_OPS}, runs=0)
+
+
+def _unappliable(path: str) -> str:
+    """改 path 的补丁，上下文对不上，git apply 打不上。"""
+    return (
+        f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"
+        "@@ -40,1 +40,1 @@\n-nothing here\n+x\n"
+    )
+
+
+def test_reference_patch_that_does_not_apply_is_a_grader_error(scenario):
+    g = scenario({"src/calc/ops.py": FIXED_OPS}, reference=_unappliable("tests/test_ops.py"))
+    assert not g.fixed
+    assert g.reason.startswith("grader error: reference_test.patch does not apply: ")
+    assert g.before == {} and g.after == [] and g.targets == []
+    assert g.files == ["src/calc/ops.py"] and g.lines == 2  # agent 的改动照样记下
+
+
+def test_agent_patch_that_does_not_apply(scenario):
+    g = scenario(_unappliable("src/calc/ops.py"))
+    assert not g.fixed and g.reason.startswith("agent patch does not apply: ")
+    assert g.before["tests/test_ops.py::test_odd"][0] == FAILED and g.after == []
+    assert g.files == ["src/calc/ops.py"]
 
 
 def test_round_trips_through_json(scenario):
