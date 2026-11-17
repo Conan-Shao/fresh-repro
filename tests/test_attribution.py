@@ -106,6 +106,21 @@ def test_examples_are_stratified_by_config():
     assert [e["config"] for e in picked].count("dsh-code") == 1
 
 
+def test_examples_take_turns_across_categories_when_configs_outnumber_the_quota():
+    """正式跑 4 个配置、每类抽 3 次：每类都从第一个配置轮起的话，排在最后的 opencode
+    一次也抽不到（演练里看到的）。各类接着上一类轮到的配置往下抽。"""
+    configs = ("dsh-standard", "dsh-code", "dsh-minimal", "opencode")
+    records = [
+        run_record(f"toy-{i}", config=c, f2p=False, **fields)
+        for c in configs
+        for i, fields in enumerate([{"reason": NO_TESTS, "tests": []}] * 3
+                                   + [{"reason": "no test fails before the fix"}] * 3)
+    ]  # fmt: skip
+    ex = examples(records, per_category=3)
+    assert all(len(picked) == 3 for picked in ex.values())
+    assert {e["config"] for picked in ex.values() for e in picked} == set(configs)
+
+
 def test_a_retried_run_counts_once():
     retried = [
         run_record("toy-a", run=1, exit_reason="infra_error"),
