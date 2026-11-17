@@ -231,7 +231,13 @@ for c in oracle noop; do for t in test fix; do uv run fresh-repro run --config c
 
 - 用量：41 题 × 4 × 2 × 5 次 = 1640 次运行。每题预算 $0.5（超了只标记，不中途停），全部花满是 $820，实际多半远低于这个数；以第 7 阶段算出的数为准。
 - 耗时：每次运行平均 10–15 分钟，并发 8 大约 1.5 天，并发 12 大约 1 天。
-- 中途断了：已经判完分的运行照样写进 results/。用同一条命令加 `--resume` 接着跑，每道题只补 1..N 里还没有有效运行的那几次（出了基础设施错误的那次也补），追加到同一个目录；没缺的题不跑。题号和次数开跑时记在 `results/<run_id>/run.json` 里，续跑时不写也行，写上更稳。比如 dsh-code 的写测试断了：
+- 中途断了：Ctrl-C、Inspect 自己出错停下时，已经判完分的运行照样写进 results/；机器重启、进程被 kill -9 时 results/ 里可能一行都没有，判完分的样本还在 Inspect 日志（`logs/<run_id>/*.eval`）里。两种都用同一条命令加 `--resume` 接着跑：
+  - 先把被强行杀掉的那次日志里判完分的样本补进 results/，打印 `recovered N graded runs from interrupted Inspect logs (...)`，这些不重跑。出错的、没判完分的样本不补；Inspect 判完分最多一分钟就写进日志，被杀前最后一分钟判完的可能没写进去
+  - 再每道题只补 1..N 里还没有有效运行的那几次（出了基础设施错误的那次也补），追加到同一个目录；没缺的题不跑
+  - 题号、次数、`--track` 开跑时记在 `results/<run_id>/run.json` 里，续跑时不写就按它（runs.jsonl 还没有也一样），写上更稳。写了的题号、次数按写的来，配置、`--track` 和它对不上就拒绝
+  - `results/<run_id>/` 里 run.json、runs.jsonl 都没有时 `--resume` 拒绝（多半是 run id 或 `--results-dir` 写错了），不会悄悄从头跑；反过来，已经有 run.json 时不加 `--resume` 也拒绝。同一个 run id 不要同时开两条命令
+
+  比如 dsh-code 的写测试断了：
 
 ```bash
 uv run fresh-repro run --config configs/dsh-code.yaml --track test --epochs $N --max-samples $P --retries 3 --run-id formal-dsh-code-test --resume $TEST_IDS
