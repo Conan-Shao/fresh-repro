@@ -164,6 +164,8 @@ def _not_fixed(**fix):
         ),  # fmt: skip
         ({"fixed": False, "reason": "no reference test to run", "targets": []}, "env"),
         ({"exit_reason": "infra_error"}, "env"),
+        # 判分器以后加了新的原因，上面哪条都不沾：归到其他，不硬塞进某一类
+        ({"fixed": False, "reason": "something new"}, "other"),
     ],
 )
 def test_fix_rules(kwargs, expected):

@@ -10,7 +10,7 @@
 
 | 阶段 | 做什么 | 谁 | 大概多久 | 费用 | 做完的标准 |
 | --- | --- | --- | --- | --- | --- |
-| 0 | 开机器、装环境、放 key | 本人 | 1 h | 云主机按量计费 | `docker run hello-world` 能跑，`uv run pytest` 全过 |
+| 0 | 开机器、装环境、放 key | 本人 | 1 h | 云主机按量计费 | `docker run hello-world` 能跑，`uv run pytest` 全过，`uv run fresh-repro doctor` 没有 FAIL |
 | 1 | 基础镜像、出网网络 | Claude | 0.5 h | — | `egress check`：api.deepseek.com 通，github.com 不通 |
 | 2 | 录 DSH、OpenCode 的真实轨迹（1.2、1.3、1.5） | Claude | 1–2 h | 不到 $1 | 三个预设和 OpenCode 各跑通一次，轨迹进 fixtures/ |
 | 3 | 建 55 个题目镜像（4.1，50 道真实题目加 5 道玩具题） | Claude | 1–3 h | — | 全部 `ok` |
@@ -58,6 +58,12 @@ export ANTHROPIC_API_KEY=...  # 第 10 阶段才用到
 
 4. 装 Claude Code，开 Remote Control（PLAN 0.3），然后在网页版这边接上这台机器。
 
+5. 查一遍环境：第 0 阶段做完时不该有 FAIL；todo 是后面阶段的事（基础镜像、出网网络在第 1 阶段，题目镜像在第 3 阶段，评委的 key 在第 10 阶段），WARN 是低于推荐配置或版本和 CI 不一样，能跑但要留意。key 只看设没设，不会打印出来。
+
+```bash
+uv run fresh-repro doctor
+```
+
 ## 1. 基础镜像和出网网络（1.5）
 
 步骤和要确认的事见 [1.5-agent-base.md](1.5-agent-base.md)。主线：
@@ -70,7 +76,7 @@ docker build -t fresh-repro/agent-base:v1 docker/agent-base
 uv run fresh-repro egress up && uv run fresh-repro egress check
 ```
 
-做完：把 `node:24-bookworm` 钉到摘要上（1.5 第 2 步），提交。
+做完：把 `node:24-bookworm` 钉到摘要上（1.5 第 2 步），提交。再跑一次 `uv run fresh-repro doctor`，基础镜像和出网网络应该是 ok。
 
 ## 2. 录真实轨迹（1.2、1.3、1.5 第 4 步）
 
