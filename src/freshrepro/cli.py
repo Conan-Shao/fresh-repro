@@ -763,9 +763,20 @@ def _judge(args: argparse.Namespace) -> int:
     try:
         if args.action in ("run", "sample") and not args.results:
             raise judge.JudgeError(f"judge {args.action}: give one or more results directories")
+        dirs = list(args.results)
+        if args.action in ("run", "sample"):
+            # 通配带进来的修 bug、诱饵变体目录：跳过并说明，别的目录照常判
+            for run_dir in args.results:
+                if why := judge.skip_reason(run_dir):
+                    print(f"skipping {run_dir}: {why}", file=sys.stderr)
+                    dirs.remove(run_dir)
+            if not dirs:
+                raise judge.JudgeError(
+                    f"judge {args.action}: nothing to judge, every results directory was skipped"
+                )
         if args.action == "run":
             failed = 0
-            for run_dir in args.results:
+            for run_dir in dirs:
                 report = judge.run_judge(
                     run_dir,
                     args.tasks_dir,
@@ -784,9 +795,9 @@ def _judge(args: argparse.Namespace) -> int:
             return 1 if failed else 0
         if args.action == "sample":
             picked = judge.sample_for_labeling(
-                args.results, args.tasks_dir, labels_dir=args.labels, n=args.n, seed=args.seed
+                dirs, args.tasks_dir, labels_dir=args.labels, n=args.n, seed=args.seed
             )
-            folder = args.labels or args.results[0] / judge.JUDGE_DIR
+            folder = args.labels or dirs[0] / judge.JUDGE_DIR
             print(f"{len(picked)} samples: label {folder / 'labels.md'} in {folder / 'labels.tsv'}")
             return 0
         if len(args.results) > 1:
