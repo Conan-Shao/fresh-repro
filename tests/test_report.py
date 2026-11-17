@@ -226,7 +226,7 @@ def test_report_md_links_each_figure_beside_its_table(tmp_path):
     # 图例是英文：每一组都写明对应上表的哪几类
     (note,) = [line for line in _section(md, "失败归因").splitlines() if line.startswith("图例")]
     assert "Fails after the fix = 修复后没全过" in note
-    assert "Did not reproduce = 只有弱复现 + 没复现（修复前就通过）" in note
+    assert "Did not reproduce = 只有弱复现 + 修复前超时 + 没复现（修复前就通过）" in note
     assert note.count(" = ") == 8
     for link in md.split("](")[1:]:
         assert (tmp_path / link.split(")")[0]).is_file()

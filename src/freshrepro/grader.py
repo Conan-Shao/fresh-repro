@@ -396,6 +396,7 @@ async def _mutation(
         "score": None,
         "survived": [],
         "unloaded": [],
+        "unparsed": [],
     }
     originals: dict[str, bytes] = {}
     candidates: list[mutation.Mutant] = []
@@ -405,10 +406,11 @@ async def _mutation(
         original = await s.ex.read(path)
         if original is None:
             continue
-        source = original.decode("utf-8")
         try:
+            source = original.decode("utf-8-sig")  # 带 BOM 的文件 Python 照样能导入
             spans = mutation.function_spans(source, lines)
-        except SyntaxError:
+        except (UnicodeDecodeError, SyntaxError):
+            out["unparsed"].append(path)  # 判分器的 Python 认不出的语法、不是 UTF-8：不变异
             continue
         if not spans:
             continue

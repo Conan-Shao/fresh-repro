@@ -93,6 +93,8 @@ class MutationRecord(BaseModel):
     survived: list[str]
     unloaded: list[str]
     """测试没从工作区加载的文件，没有变异。"""
+    unparsed: list[str] = []
+    """解析不了的文件（语法判分器的 Python 不认识、不是 UTF-8），没有变异。旧的结果里没有这一项。"""
 
     @model_validator(mode="after")
     def _consistent(self) -> MutationRecord:
