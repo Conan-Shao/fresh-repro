@@ -11,10 +11,14 @@ from conftest import TOY_BASE, TOY_TEST, write
 from freshrepro.agents import AGENTS, ConfigError, agent_for, load_config
 from freshrepro.agents.base import (
     NOT_CHANGES,
+    PATCH_FILE,
     AgentResult,
+    PatchTooLarge,
+    TooLarge,
     Usage,
     check_workspace,
     collect_patch,
+    read_back,
 )
 from freshrepro.task import load_task
 from freshrepro.workspace import snapshot
@@ -118,10 +122,20 @@ def test_agent_result_round_trips_through_json():
 
 
 class LocalDir:
-    """只实现 exec 的沙箱替身：在本机目录里跑命令。"""
+    """只实现 exec 和 read_file 的沙箱替身：在本机目录里跑命令。read_file 和 Inspect 一样，
+    文件超过 SandboxEnvironmentLimits.MAX_READ_FILE_SIZE 时抛 OutputLimitExceededError。"""
 
     def __init__(self, root: Path):
         self.root = root
+
+    async def read_file(self, path, text=True):
+        from inspect_ai.util import OutputLimitExceededError, SandboxEnvironmentLimits
+
+        file = self.root / path
+        if file.stat().st_size > SandboxEnvironmentLimits.MAX_READ_FILE_SIZE:
+            raise OutputLimitExceededError(SandboxEnvironmentLimits.MAX_READ_FILE_SIZE_STR, None)
+        data = file.read_bytes()
+        return data.decode() if text else data
 
     async def exec(self, cmd, input=None, env=None, **_):
         import os
@@ -199,3 +213,101 @@ def test_collect_patch_skips_everything_the_snapshot_skips(tmp_path, make_toy_ta
     for name in IGNORED:
         if name != ".git":
             assert any(f"**/{name}" in spec for spec in NOT_CHANGES), name
+
+
+# --- 大的改动：exec 的输出会被截断 ----------------------------------------------------------
+
+
+class CappedDir(LocalDir):
+    """像 Inspect 0.3.283 的 docker、local 沙箱：exec 的 stdout 超过 cap 字节时只留最后 cap 字节，
+    不报错（INSPECT_SANDBOX_MAX_EXEC_OUTPUT_SIZE，默认 10 MiB）。"""
+
+    def __init__(self, root: Path, cap: int):
+        super().__init__(root)
+        self.cap = cap
+
+    async def exec(self, cmd, input=None, env=None, **_):
+        done = await super().exec(cmd, input=input, env=env)
+        done.stdout = done.stdout.encode()[-self.cap :].decode(errors="replace")
+        return done
+
+
+def _big(lines: int) -> dict[str, str]:
+    return {"tests/data/generated.txt": "".join(f"row {i}\n" for i in range(lines))}
+
+
+def test_collect_patch_is_not_cut_by_the_exec_output_limit(tmp_path, make_toy_task):
+    # 以前从 git diff 的 stdout 读：补丁丢了开头，判成“补丁打不上”或者没写测试
+    task, work, sb = _workspace(tmp_path, make_toy_task)
+    write(work, TOY_TEST)
+    write(work, _big(5000))
+    patch = asyncio.run(collect_patch(CappedDir(work, cap=1000), task.base_commit))
+    assert len(patch) > 1000 and patch.startswith("diff --git")
+    assert "test_odd" in patch and "+row 0\n" in patch and "+row 4999\n" in patch
+    assert patch == asyncio.run(collect_patch(sb, task.base_commit))
+    assert (work / PATCH_FILE).exists()  # 写在 .git 里：不算改动
+    assert "fresh-repro-agent.patch" not in patch
+
+
+def test_a_patch_too_large_to_read_is_refused_not_cut(tmp_path, make_toy_task):
+    from inspect_ai.util import override_sandbox_output_limit
+
+    task, work, sb = _workspace(tmp_path, make_toy_task)
+    write(work, TOY_TEST)
+    write(work, _big(5000))
+    with override_sandbox_output_limit(10_000, "read_file"):
+        with pytest.raises(PatchTooLarge) as info:
+            asyncio.run(collect_patch(sb, task.base_commit))
+    size = (work / PATCH_FILE).stat().st_size
+    assert info.value.size == size > 10_000 and info.value.files == 2
+    assert str(info.value) == f"agent patch too large ({size} bytes)"
+    assert not isinstance(info.value, RuntimeError)  # 不当基础设施错误
+
+
+def test_read_file_refusing_counts_as_too_large(tmp_path, make_toy_task):
+    from inspect_ai.util import OutputLimitExceededError
+
+    class Refuses(LocalDir):
+        async def read_file(self, path, text=True):
+            raise OutputLimitExceededError("1 KiB", None)
+
+    task, work, _ = _workspace(tmp_path, make_toy_task)
+    write(work, TOY_TEST)
+    with pytest.raises(PatchTooLarge) as info:
+        asyncio.run(collect_patch(Refuses(work), task.base_commit))
+    assert info.value.files == 1
+
+
+def test_a_short_read_is_an_error_not_a_shorter_patch(tmp_path, make_toy_task):
+    class ShortRead(LocalDir):
+        async def read_file(self, path, text=True):
+            return (await super().read_file(path, text=False))[:-10]
+
+    task, work, _ = _workspace(tmp_path, make_toy_task)
+    write(work, TOY_TEST)
+    with pytest.raises(RuntimeError, match="expected"):
+        asyncio.run(collect_patch(ShortRead(work), task.base_commit))
+
+
+def test_read_back_measures_first(tmp_path):
+    from inspect_ai.util import override_sandbox_output_limit
+
+    (tmp_path / "out.txt").write_bytes(b"\xff" + b"x" * 99)  # 不是 UTF-8 也照样按字节读
+    sb = LocalDir(tmp_path)
+    assert asyncio.run(read_back(sb, "out.txt")) == b"\xff" + b"x" * 99
+    with override_sandbox_output_limit(50, "read_file"):
+        with pytest.raises(TooLarge) as info:
+            asyncio.run(read_back(sb, "out.txt"))
+    assert info.value.size == 100 and "out.txt" in str(info.value)
+    with pytest.raises(RuntimeError, match="missing.txt"):
+        asyncio.run(read_back(sb, "missing.txt"))
+
+
+def test_files_changed_comes_from_the_patch_or_the_count():
+    usage = Usage.zero().model_dump()
+    patch = "diff --git a/t.py b/t.py\n--- a/t.py\n+++ b/t.py\n@@ -1 +1 @@\n-a\n+b\n"
+    whole = AgentResult(**usage, patch=patch, seconds=1.0, base_commit="a" * 40)
+    assert whole.files_changed() == 1 and whole.patch_error == ""
+    big = AgentResult(**usage, patch="", patch_error="agent patch too large (9 bytes)",
+                      patch_files=3, seconds=1.0, base_commit="a" * 40)  # fmt: skip
+    assert big.files_changed() == 3
