@@ -178,6 +178,18 @@ SAMPLE_ERROR = {"message": "container died", "traceback": "", "traceback_ansi": 
 """as_killed 里给样本记上的错误（EvalError 的字段）。"""
 
 
+def spent_error(cost_usd: float, message: str = "API 429") -> dict:
+    """as_killed 里给样本记上的、带着出错前花掉的钱的错误（agents.base.AttemptError 的消息），
+    放进样本的 error 或 error_retries。"""
+    from freshrepro.agents.base import AttemptError, Spent
+    from freshrepro.results import Tokens
+
+    tokens = Tokens(input_cache_hit=1000, input_cache_miss=2000, output=50)
+    spent = Spent(tokens=tokens, cost_usd=cost_usd, turns=3, tool_calls=5, seconds=60.0)
+    text = AttemptError(ConnectionError(message), spent).message
+    return {"message": text, "traceback": "", "traceback_ansi": ""}
+
+
 # --- results/ 的一行：按需覆盖字段，经过和读文件时同样的校验 -----------------------
 
 

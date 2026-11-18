@@ -317,7 +317,7 @@ def test_run_resume_takes_the_track_from_run_json(make_toy_task, tmp_path, capsy
 
 
 def test_run_resume_recovers_graded_runs_from_a_killed_eval(make_toy_task, tmp_path, capsys):
-    from conftest import SAMPLE_ERROR, as_killed
+    from conftest import as_killed, spent_error
 
     from freshrepro.inspect_task import GRADE_KEY
     from freshrepro.results import load_results
@@ -333,8 +333,9 @@ def test_run_resume_recovers_graded_runs_from_a_killed_eval(make_toy_task, tmp_p
     (log,) = (tmp_path / "logs/r1").glob("*.eval")
 
     def killed(sample):
-        if sample["epoch"] == 2:  # 出错的样本（判分还在也不要）：重跑
-            sample["error"] = SAMPLE_ERROR
+        if sample["epoch"] == 2:  # 被限流到重试用完（判分还在也不要）：重跑，失败两次的钱补上
+            sample["error_retries"] = [spent_error(0.2)]
+            sample["error"] = spent_error(0.3)
         if sample["epoch"] == 3:  # 还没判完分：重跑
             del sample["store"][GRADE_KEY]
         return None if sample["epoch"] == 4 else sample  # 还没写进日志：重跑
@@ -343,18 +344,39 @@ def test_run_resume_recovers_graded_runs_from_a_killed_eval(make_toy_task, tmp_p
     capsys.readouterr()
     assert main([*base, "--resume"]) == 0
     out = capsys.readouterr().out
-    assert "recovered 1 graded run from interrupted Inspect logs (toy-calc: 1)" in out
+    assert (
+        "recovered 1 graded run (toy-calc: 1) and 2 failed attempts (toy-calc: 2; $0.5000 spent) "
+        "from interrupted Inspect logs" in out
+    )
     assert "resuming r1: 3 runs to go (toy-calc: 2, 3, 4)" in out
     rows = _rows(run_dir / "runs.jsonl")
-    assert [r["run"] for r in rows] == [1, 2, 3, 4]
-    assert all(r["exit_reason"] == "done" and r["grade"]["f2p"] for r in rows)
+    assert [(r["run"], r["exit_reason"]) for r in rows] == [
+        (1, "done"), (2, "infra_error"), (2, "infra_error"), (2, "done"), (3, "done"), (4, "done")
+    ]  # fmt: skip
+    assert [r["cost_usd"] for r in rows if r["exit_reason"] == "infra_error"] == [0.2, 0.3]
+    assert all(r["grade"]["f2p"] for r in rows if r["exit_reason"] == "done")
     assert [p["run"] for p in _rows(run_dir / "patches.jsonl")] == [1, 2, 3, 4]
     load_results(run_dir)  # 没有重复的行
-    # 再续一次：那份日志还在，但第 1 次已经在 results/ 里了，不会再写一遍
+    # 捞过的样本（第 1、2 次）记在 run.json 里
+    assert len(json.loads((run_dir / "run.json").read_text())["recovered"]) == 2
+    # 再续一次：那份日志还在，但捞过的样本不再捞，infra_error 的行也不会再写一遍
     assert main([*base, "--resume"]) == 0
     out = capsys.readouterr().out
     assert "nothing to resume" in out and "recovered" not in out
-    assert len(_rows(run_dir / "runs.jsonl")) == 4
+    assert len(_rows(run_dir / "runs.jsonl")) == 6
+    assert len(json.loads((run_dir / "run.json").read_text())["recovered"]) == 2
+
+
+def test_rows_to_write_are_summed_up():
+    """续跑补回、评测中断时交出来的行怎么报：有效的几次，失败的几次和它们花掉的钱。"""
+    from conftest import run_record
+
+    from freshrepro.cli import _summary
+
+    failed = run_record("toy-a", "dsh-code", 2, exit_reason="infra_error", cost_usd=0.25)
+    assert _summary([failed, failed]) == "2 failed attempts (toy-a: 2; $0.5000 spent)"
+    assert _summary([run_record("toy-a", "dsh-code", 1)]) == "1 graded run (toy-a: 1)"
+    assert _summary([]) == ""
 
 
 def test_run_unknown_task(make_toy_task, tmp_path, capsys):
