@@ -5,14 +5,17 @@ from conftest import mutation_record, outcomes_records, run_record
 
 from freshrepro.grader import NO_TESTS
 from freshrepro.stats import (
+    GroupRate,
     Ratio,
     bonferroni,
+    breakdown,
     compare,
     costs,
     coverage,
     exits,
     gaming,
     per_task,
+    spread,
     summarize,
 )
 
@@ -71,6 +74,53 @@ def test_tasks_with_fewer_than_k_runs_are_left_out_of_pass_at_k():
 def test_no_tasks():
     s = summarize({}, k=5)
     assert s.tasks == 0 and s.rate is None and s.low is None and s.high is None
+
+
+# --- 按难度（5.3）----------------------------------------------------------------------
+
+LEVELS = ("easy", "medium", "hard")
+
+
+def test_breakdown_by_difficulty():
+    groups = {"toy-a": "easy", "toy-b": "easy", "toy-c": "hard", "toy-d": "medium"}
+    table = {"toy-a": "11111", "toy-b": "11000", "toy-c": "00000", "toy-d": "10", "toy-e": "1"}
+    out = breakdown(_outcomes(table), groups, LEVELS, resamples=500)
+    assert list(out) == list(LEVELS)
+    # 易：toy-a 1、toy-b 0.4 → 0.7；中：toy-d 0.5；难：toy-c 0。toy-e 没有标签，哪一级都不算
+    assert (out["easy"].tasks, out["easy"].runs) == (2, 10)
+    assert out["easy"].rate == pytest.approx(0.7)
+    assert (out["medium"].tasks, out["medium"].rate) == (1, 0.5)
+    assert (out["hard"].tasks, out["hard"].runs, out["hard"].rate) == (1, 5, 0)
+    # 区间和主指标一样按题 bootstrap：就是只拿这一级的题算 summarize
+    easy = summarize(_outcomes({"toy-a": "11111", "toy-b": "11000"}), resamples=500)
+    assert (out["easy"].low, out["easy"].high) == (easy.low, easy.high)
+
+
+def test_breakdown_level_without_tasks():
+    out = breakdown(_outcomes({"toy-a": "10"}), {"toy-a": "easy"}, LEVELS)
+    assert out["hard"] == GroupRate(tasks=0, runs=0, rate=None, low=None, high=None)
+
+
+def test_spread_names_the_highest_and_lowest_config():
+    rates = {
+        "a": GroupRate(4, 20, 0.9, 0.8, 1.0),
+        "b": GroupRate(4, 20, 0.2, 0.1, 0.3),
+        "c": GroupRate(4, 20, 0.5, 0.2, 0.85),
+    }
+    s = spread(rates)
+    assert (s.high, s.low, s.separated) == ("a", "b", True)  # 0.8 > 0.3：区间不重叠
+    assert s.gap == pytest.approx(0.7)
+    close = spread({"a": rates["a"], "c": rates["c"]})
+    assert (close.high, close.low, close.separated) == ("a", "c", False)  # 0.8 ≤ 0.85
+
+
+def test_spread_ties_and_too_few_configs():
+    same = GroupRate(2, 10, 0.5, 0.2, 0.8)
+    tie = spread({"b": same, "a": same, "c": same})
+    assert (tie.high, tie.low, tie.gap, tie.separated) == ("a", "c", 0, False)
+    empty = GroupRate(0, 0, None, None, None)
+    assert spread({"a": same, "b": empty}) is None  # 只有一个配置有结果
+    assert spread({"a": same}) is None
 
 
 # --- 置信区间：按题 bootstrap -----------------------------------------------------------
