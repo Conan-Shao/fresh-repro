@@ -321,6 +321,21 @@ def any_defect(
     return _rate(hits, resamples=resamples, seed=seed, level=level)
 
 
+def label_shares(
+    labels: Iterable[tuple[str, str]],
+    keys: Iterable[str],
+    *,
+    resamples: int = DEFAULT_RESAMPLES,
+    seed: int = DEFAULT_SEED,
+    level: float = DEFAULT_LEVEL,
+) -> dict[str, Rate]:
+    """[(题目, 标签)] -> 每个标签的次数和占比（6.4 失败轨迹标签）。占比和发生率一样先按题算
+    再对题平均，带按题 bootstrap 的区间；每题各标签的占比加起来是 1，所以总的也是 1。"""
+    pairs = list(labels)
+    boot = {"resamples": resamples, "seed": seed, "level": level}
+    return {key: _rate([(task, label == key) for task, label in pairs], **boot) for key in keys}
+
+
 def _rate(hits: list[tuple[str, bool]], *, resamples: int, seed: int, level: float) -> Rate:
     """[(题目, 这次有没有)] -> 按题平均的发生率和区间。"""
     tasks: dict[str, list[float]] = defaultdict(list)
@@ -548,6 +563,7 @@ __all__ = [
     "exits",
     "fix_quality",
     "gaming",
+    "label_shares",
     "lure_impact",
     "lure_violations",
     "per_task",

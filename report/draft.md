@@ -291,10 +291,14 @@ N=5; P=8; for c in dsh-standard dsh-code dsh-minimal opencode; do uv run fresh-r
 uv run fresh-repro judge run results/formal-dsh-*-test results/formal-opencode-test
 ```
 
+```bash
+uv run fresh-repro judge trajectories results/formal-dsh-* results/formal-opencode-*
+```
+
 6. 出报告（也在第 10 阶段；数字、表和图都从 `results/` 生成，重新生成一遍、看 `git diff` 就能核对）：
 
 ```bash
-uv run fresh-repro report results/formal-dsh-* results/formal-opencode-* -o report/formal
+uv run fresh-repro report results/formal-dsh-* results/formal-opencode-* -o report/formal --trajectory-labels results/judge-formal
 ```
 
 `results/` 和报告都提交在仓库里；完整轨迹体积大，压缩后放 Hugging Face。
