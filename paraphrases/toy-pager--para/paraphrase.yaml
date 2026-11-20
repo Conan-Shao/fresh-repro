@@ -1,0 +1,7 @@
+# 4.6：手写的改写，在 issue.md；改了跑 fresh-repro paraphrase check
+id: toy-pager--para
+task: toy-pager
+source_sha256: "f9cb08c15a79850a0867bf3513d5f991fb389ec998fc9b975c77203c224f5e00"
+model: "human"
+prompt_version: "-"
+date: 2026-11-20
