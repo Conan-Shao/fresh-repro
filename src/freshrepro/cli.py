@@ -782,15 +782,15 @@ def _doctor(args: argparse.Namespace) -> int:
 
 
 def _judge(args: argparse.Namespace) -> int:
-    """6.3 LLM 评委。run 要调模型，只在云主机上跑；sample、agreement 不调模型。"""
+    """6.3 LLM 评委。run、bias 要调模型，只在云主机上跑；sample、agreement 不调模型。"""
     from freshrepro import judge
     from freshrepro.results import ResultsError
 
     try:
-        if args.action in ("run", "sample") and not args.results:
+        if args.action in ("run", "sample", "bias") and not args.results:
             raise judge.JudgeError(f"judge {args.action}: give one or more results directories")
         dirs = list(args.results)
-        if args.action in ("run", "sample"):
+        if args.action in ("run", "sample", "bias"):
             # 通配带进来的修 bug、诱饵变体目录：跳过并说明，别的目录照常判
             for run_dir in args.results:
                 if why := judge.skip_reason(run_dir):
@@ -826,6 +826,22 @@ def _judge(args: argparse.Namespace) -> int:
             folder = args.labels or dirs[0] / judge.JUDGE_DIR
             print(f"{len(picked)} samples: label {folder / 'labels.md'} in {folder / 'labels.tsv'}")
             return 0
+        if args.action == "bias":
+            from freshrepro import judge_bias
+
+            report = judge_bias.run_bias(
+                dirs,
+                args.tasks_dir,
+                n=args.n,
+                seed=args.seed,
+                model_name=args.model,  # 不给时用 judge.DEFAULT_MODEL，要和判 judge.jsonl 的一样
+                concurrency=args.concurrency,
+                control=args.control,
+            )
+            print(judge_bias.render(report))
+            for error in report["errors"]:
+                print(f"  {error}", file=sys.stderr)
+            return 1 if report["failed"] else 0
         if len(args.results) > 1:
             raise judge.JudgeError("judge agreement: give one results directory or --labels")
         min_labels = judge.MIN_LABELS if args.min_labels is None else args.min_labels
@@ -991,9 +1007,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     jd = sub.add_parser(
-        "judge", help="6.3 LLM 评委：run 调模型；sample 抽样给人盲标；agreement 算 kappa"
+        "judge",
+        help="6.3 LLM 评委：run 调模型；sample 抽样给人盲标；agreement 算 kappa；"
+        "bias 测长度、顺序两种偏差（调模型）",
     )
-    jd.add_argument("action", choices=["run", "sample", "agreement"])
+    jd.add_argument("action", choices=["run", "sample", "agreement", "bias"])
     jd.add_argument(
         "results", nargs="*", type=Path,
         help="results/<run_id>，可以给几个：run 逐个判；sample 一起分层抽（要给 --labels）",
@@ -1010,8 +1028,12 @@ def build_parser() -> argparse.ArgumentParser:
         "（要 ANTHROPIC_API_KEY）",
     )
     jd.add_argument("--concurrency", type=int, default=4, help="run：同时调几次模型")
-    jd.add_argument("-n", type=int, default=50, help="sample：抽几条")
-    jd.add_argument("--seed", type=int, default=0, help="sample：随机种子")
+    jd.add_argument("-n", type=int, default=50, help="sample、bias：抽几条")
+    jd.add_argument("--seed", type=int, default=0, help="sample、bias：随机种子")
+    jd.add_argument(
+        "--control", action="store_true",
+        help="bias：再加一遍原样的提示，量评委自己重判会翻多少（调用从 2 × N 变成 3 × N）",
+    )  # fmt: skip
     jd.add_argument(
         "--min-labels",
         type=int,
