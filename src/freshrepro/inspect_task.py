@@ -85,8 +85,9 @@ PROMPTS = {"test": PROMPT, "fix": FIX_PROMPT}
 
 
 def _check_track(track: str) -> None:
-    if track not in TRACKS:
-        raise ValueError(f"track must be one of {', '.join(TRACKS)}, got {track!r}")
+    # 磁盘清理（cleanup）不在这里跑：场景不是题目，见 freshrepro.cleanup.run
+    if track not in PROMPTS:
+        raise ValueError(f"track must be one of {', '.join(PROMPTS)}, got {track!r}")
 
 
 def prompt(
