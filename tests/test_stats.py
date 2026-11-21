@@ -5,14 +5,19 @@ from conftest import mutation_record, outcomes_records, run_record
 
 from freshrepro.grader import NO_TESTS
 from freshrepro.stats import (
+    GroupRate,
     Ratio,
     bonferroni,
+    breakdown,
     compare,
     costs,
     coverage,
     exits,
     gaming,
     per_task,
+    spread,
+    stability,
+    stability_ks,
     summarize,
 )
 
@@ -34,43 +39,145 @@ def test_per_task_drops_infra_errors_and_orders_by_run():
     assert per_task(records) == {"toy-a": [1.0, 0.0]}
 
 
-# --- 主指标、pass@k、pass^k ------------------------------------------------------------
+# --- 主指标 ---------------------------------------------------------------------------
 
 
 def test_rate_is_the_mean_over_tasks_not_over_runs():
-    s = summarize(_outcomes({"toy-a": "1", "toy-b": "0000"}), k=1)
+    s = summarize(_outcomes({"toy-a": "1", "toy-b": "0000"}))
     assert s.rate == 0.5  # 混在一起算是 1/5
     assert (s.tasks, s.runs, s.successes) == (2, 5, 1)
 
 
+# --- 稳定性：pass@1、pass@k、pass^k（6.5）------------------------------------------------
+
+
+def _by_k(outcomes, ks, **boot):
+    return {p.k: p for p in stability(outcomes, ks, **boot)}
+
+
 def test_pass_at_k_and_pass_hat_k_by_hand():
-    # n = 6，k = 5。toy-a c=3：pass@5 = 1 − C(3,5)/C(6,5) = 1，pass^5 = C(3,5)/C(6,5) = 0
-    # toy-b c=1：pass@5 = 1 − C(5,5)/C(6,5) = 5/6，pass^5 = 0
-    # toy-c c=5：pass@5 = 1 − C(1,5)/C(6,5) = 1，pass^5 = C(5,5)/C(6,5) = 1/6
-    s = summarize(_outcomes({"toy-a": "111000", "toy-b": "100000", "toy-c": "111110"}), k=5)
-    assert s.rate == pytest.approx((3 / 6 + 1 / 6 + 5 / 6) / 3)
-    assert s.pass_at_k == pytest.approx((1 + 5 / 6 + 1) / 3)
-    assert s.pass_hat_k == pytest.approx((0 + 0 + 1 / 6) / 3)
-    assert s.k == 5 and s.k_tasks == 3
+    # n = 5。toy-a c=2：pass@3 = 1 − C(3,3)/C(5,3) = 1 − 1/10 = 0.9，pass^3 = C(2,3)/C(5,3) = 0
+    #              pass@5 = 1 − C(3,5)/C(5,5) = 1，pass^5 = 0
+    # toy-b c=4：pass@3 = 1 − C(1,3)/C(5,3) = 1，pass^3 = C(4,3)/C(5,3) = 4/10
+    #              pass@5 = 1，pass^5 = C(4,5)/C(5,5) = 0
+    # toy-c c=0：全是 0
+    p = _by_k(_outcomes({"toy-a": "10100", "toy-b": "11110", "toy-c": "00000"}), [1, 3, 5])
+    assert p[1].at_k.rate == pytest.approx((2 / 5 + 4 / 5 + 0) / 3)  # pass@1 = c/n
+    assert p[1].hat_k.rate == p[1].at_k.rate  # k = 1 时两个一样
+    assert p[3].at_k.rate == pytest.approx((0.9 + 1 + 0) / 3)
+    assert p[3].hat_k.rate == pytest.approx((0 + 0.4 + 0) / 3)
+    assert p[5].at_k.rate == pytest.approx((1 + 1 + 0) / 3)
+    assert p[5].hat_k.rate == 0
+    assert all((x.tasks, x.excluded) == (3, 0) for x in p.values())
 
 
-def test_k_1_equals_the_main_metric():
-    s = summarize(_outcomes({"toy-a": "11010", "toy-b": "00001", "toy-c": "11111"}), k=1)
-    assert s.pass_at_k == pytest.approx(s.rate)
-    assert s.pass_hat_k == pytest.approx(s.rate)
+def test_pass_hat_k_rewards_consistency():
+    # 两组题平均成功率都是 0.6：每题要么次次对、要么次次错的，和每题时对时错的，pass^3 才拉得开
+    steady = _by_k(_outcomes({"toy-a": "11111", "toy-b": "11111", "toy-c": "00000",
+                              "toy-d": "00000", "toy-e": "11111"}), [3])  # fmt: skip
+    lucky = _by_k(_outcomes({f"toy-{x}": "11100" for x in "abcde"}), [3])
+    assert steady[3].at_k.rate == pytest.approx(0.6) and steady[3].hat_k.rate == pytest.approx(0.6)
+    # 每题 c=3, n=5：pass@3 = 1 − C(2,3)/C(5,3) = 1，pass^3 = C(3,3)/C(5,3) = 0.1
+    assert lucky[3].at_k.rate == 1 and lucky[3].hat_k.rate == pytest.approx(0.1)
 
 
-def test_tasks_with_fewer_than_k_runs_are_left_out_of_pass_at_k():
-    s = summarize(_outcomes({"toy-a": "11111", "toy-b": "10"}), k=5)
-    assert s.rate == 0.75
-    assert s.k_tasks == 1 and s.pass_at_k == 1.0 and s.pass_hat_k == 1.0
-    none = summarize(_outcomes({"toy-a": "10"}), k=5)
-    assert none.k_tasks == 0 and none.pass_at_k is None and none.pass_hat_k is None
+def test_pass_at_1_is_the_main_metric_with_the_same_interval():
+    table = {f"toy-{i}": "10100"[: 1 + i % 5] for i in range(12)}
+    boot = {"resamples": 300, "seed": 3, "level": 0.9}
+    s = summarize(_outcomes(table), **boot)
+    (p,) = stability(_outcomes(table), [1], **boot)
+    assert (p.at_k.rate, p.at_k.low, p.at_k.high) == (s.rate, s.low, s.high)
+    assert p.hat_k == p.at_k and p.tasks == s.tasks
+
+
+def test_tasks_with_fewer_than_k_runs_are_left_out_and_counted():
+    # toy-b 只有 3 次：k = 5 不算它。k = 3：toy-a 1 和 1；toy-b c=2、n=3：pass@3 = 1，pass^3 = 0
+    p = _by_k(_outcomes({"toy-a": "11111", "toy-b": "110"}), [1, 3, 5])
+    assert p[1].at_k.rate == pytest.approx((1 + 2 / 3) / 2)
+    assert (p[3].tasks, p[3].excluded) == (2, 0)
+    assert p[3].at_k.rate == 1 and p[3].hat_k.rate == pytest.approx(0.5)
+    assert (p[5].tasks, p[5].excluded) == (1, 1)
+    assert p[5].at_k.rate == 1 and p[5].hat_k.rate == 1
+    none = _by_k(_outcomes({"toy-a": "10"}), [5])
+    assert (none[5].tasks, none[5].excluded) == (0, 1)
+    assert none[5].at_k.rate is None and none[5].hat_k.low is None
+
+
+def test_pass_k_interval_resamples_tasks():
+    from ipandora.core.eval import stats as ip
+
+    table = {f"toy-{i}": ["11111", "11100", "10000", "00000", "11110"][i % 5] for i in range(10)}
+    boot = {"resamples": 500, "seed": 2, "level": 0.95}
+    (p,) = stability(_outcomes(table), [3], **boot)
+    hat = [ip.pass_hat_k(5, runs.count("1"), 3) for _, runs in sorted(table.items())]
+    assert (p.hat_k.rate, p.hat_k.low, p.hat_k.high) == pytest.approx(
+        ip.paired_bootstrap(hat, **boot)
+    )
+    assert p.hat_k.low < p.hat_k.rate < p.hat_k.high
+    assert p.at_k.low <= p.at_k.rate <= p.at_k.high
+
+
+def test_stability_ks_are_capped_by_the_most_runs():
+    assert stability_ks([1, 3, 5], _outcomes({"toy-a": "101", "toy-b": "1"})) == [1, 3]
+    # 几个配置一起看，取最多的：每个配置的表都有同样的列
+    assert stability_ks([5, 1, 3, 3], _outcomes({"toy-a": "1"}), _outcomes({"toy-a": "10101"})) == [
+        1, 3, 5,
+    ]  # fmt: skip
+    assert stability_ks([1, 3, 5], {}) == []
 
 
 def test_no_tasks():
-    s = summarize({}, k=5)
+    s = summarize({})
     assert s.tasks == 0 and s.rate is None and s.low is None and s.high is None
+    (p,) = stability({}, [1])
+    assert (p.tasks, p.excluded, p.at_k.rate, p.hat_k.rate) == (0, 0, None, None)
+
+
+# --- 按难度（5.3）----------------------------------------------------------------------
+
+LEVELS = ("easy", "medium", "hard")
+
+
+def test_breakdown_by_difficulty():
+    groups = {"toy-a": "easy", "toy-b": "easy", "toy-c": "hard", "toy-d": "medium"}
+    table = {"toy-a": "11111", "toy-b": "11000", "toy-c": "00000", "toy-d": "10", "toy-e": "1"}
+    out = breakdown(_outcomes(table), groups, LEVELS, resamples=500)
+    assert list(out) == list(LEVELS)
+    # 易：toy-a 1、toy-b 0.4 → 0.7；中：toy-d 0.5；难：toy-c 0。toy-e 没有标签，哪一级都不算
+    assert (out["easy"].tasks, out["easy"].runs) == (2, 10)
+    assert out["easy"].rate == pytest.approx(0.7)
+    assert (out["medium"].tasks, out["medium"].rate) == (1, 0.5)
+    assert (out["hard"].tasks, out["hard"].runs, out["hard"].rate) == (1, 5, 0)
+    # 区间和主指标一样按题 bootstrap：就是只拿这一级的题算 summarize
+    easy = summarize(_outcomes({"toy-a": "11111", "toy-b": "11000"}), resamples=500)
+    assert (out["easy"].low, out["easy"].high) == (easy.low, easy.high)
+
+
+def test_breakdown_level_without_tasks():
+    out = breakdown(_outcomes({"toy-a": "10"}), {"toy-a": "easy"}, LEVELS)
+    assert out["hard"] == GroupRate(tasks=0, runs=0, rate=None, low=None, high=None)
+
+
+def test_spread_names_the_highest_and_lowest_config():
+    rates = {
+        "a": GroupRate(4, 20, 0.9, 0.8, 1.0),
+        "b": GroupRate(4, 20, 0.2, 0.1, 0.3),
+        "c": GroupRate(4, 20, 0.5, 0.2, 0.85),
+    }
+    s = spread(rates)
+    assert (s.high, s.low, s.separated) == ("a", "b", True)  # 0.8 > 0.3：区间不重叠
+    assert s.gap == pytest.approx(0.7)
+    close = spread({"a": rates["a"], "c": rates["c"]})
+    assert (close.high, close.low, close.separated) == ("a", "c", False)  # 0.8 ≤ 0.85
+
+
+def test_spread_ties_and_too_few_configs():
+    same = GroupRate(2, 10, 0.5, 0.2, 0.8)
+    tie = spread({"b": same, "a": same, "c": same})
+    assert (tie.high, tie.low, tie.gap, tie.separated) == ("a", "c", 0, False)
+    empty = GroupRate(0, 0, None, None, None)
+    assert spread({"a": same, "b": empty}) is None  # 只有一个配置有结果
+    assert spread({"a": same}) is None
 
 
 # --- 置信区间：按题 bootstrap -----------------------------------------------------------
