@@ -38,4 +38,6 @@ uv run fresh-repro report results/<run_id> -o report/<run_id>
 | `judge/labels.md`、`judge/labels.tsv`（几个结果目录一起抽时在 `--labels` 给的目录里，比如 `results/judge-formal/`） | 抽给人盲标的样本：只有编号、issue 和测试；人在 labels.tsv 的 human 一列填三档之一 |
 | `judge/labels-key.tsv` | 编号对应哪次运行、来自哪个结果目录（盲标时别看） |
 | `judge/agreement.json` | 人和评委的一致率、Cohen's kappa、混淆矩阵；kappa ≥ 0.6 才能把评委结果写进结论 |
+| `judge/trajectories.jsonl` | 6.4 失败轨迹标签：评委看轨迹给每次失败的有效运行（两项都有，不含诱饵变体）打的标签，一次运行一行：`track`、`task`、`config`、`run`、`primary`（规划错误 wrong_plan、调错工具 wrong_tool、幻觉 hallucination、死循环 loop、过早结束 early_stop、环境问题 environment、其他 other 之一，回答解析不出来或模型拒答的是 null）、`secondary`（次要标签，没有是 null）、`reason`、`raw`（解析不出来时的原文）、`stop_reason`（拒答是 content_filter）、`prompt_version`（提示版本号，换了提示的会重标，同一次运行以最后一行为准）、`prompt_sha256`（评委看到的整个提示）、`events`、`omitted`（轨迹里几个事件、摘要省掉了几个）、评委模型、token。`fresh-repro judge trajectories` 写，规则见 `freshrepro/trajectory_labels.py` |
+| `judge/trajectory-labels.md`、`judge/trajectory-labels.tsv`、`judge/trajectory-labels-key.tsv`、`judge/trajectory-agreement.json`（几个结果目录一起抽时在 `--labels` 给的目录里） | 失败轨迹标签的盲标：给人看的样本（要做什么、判分结果、issue、轨迹摘要、最后一段话，没有配置和评委的标签）、人填的主要标签、编号对应哪次运行（盲标时别看）、人和评委的一致性。和评委判定（6.3）的盲标文件不重名，可以放同一个目录 |
 

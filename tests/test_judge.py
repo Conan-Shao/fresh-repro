@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from conftest import TEST_PATCH, make_judged_results, make_results, mock_model, run_data, run_record
-from inspect_ai.model import ModelOutput
+from inspect_ai.model import GenerateConfig, ModelOutput
 
 from freshrepro.judge import (
     JUDGE_DIR,
@@ -281,20 +281,22 @@ def test_runs_without_a_verdict_are_never_sampled(tmp_path):
 
 
 class FlakyModel:
-    """第二次调用抛错，其余回 partial。"""
+    """第二次调用抛错，其余回 partial。名字、生成参数和 mock_model 一样：评委版本相同，
+    换成 mock_model 补判时不算换了评委。"""
 
     def __init__(self):
         self.calls = 0
+        self.config = GenerateConfig()
 
     def __str__(self):
-        return "mockllm/flaky"
+        return "mockllm/model"
 
     async def generate(self, prompt):
         self.calls += 1
         if self.calls == 2:
             raise RuntimeError("529 overloaded")
         answer = '{"verdict": "partial", "reason": "r"}'
-        return ModelOutput.from_content(model="mockllm/flaky", content=answer)
+        return ModelOutput.from_content(model="mockllm/model", content=answer)
 
 
 def test_a_failed_call_keeps_the_other_verdicts(tmp_path):
@@ -597,3 +599,120 @@ def test_cli_judge_skips_fix_and_lure_dirs(tmp_path, monkeypatch, capsys):
     # 全被跳过：说清楚，不当成判完了
     assert main(["judge", "run", str(fix_dir), "--tasks-dir", str(tasks)]) == 2
     assert "nothing to judge" in capsys.readouterr().err
+
+
+# --- 评委版本（11.20）：提示、生成参数、模型的指纹，写进 judge.jsonl 每行，不混着用 -----------
+
+
+def test_judge_version_fingerprints_prompt_settings_and_model(monkeypatch):
+    import freshrepro.judge as judge_mod
+    from freshrepro.judge import DEFAULT_MODEL, JUDGE_CONFIG, judge_version
+
+    v = judge_version()
+    assert len(v) == 12 and all(c in "0123456789abcdef" for c in v)
+    assert judge_version(DEFAULT_MODEL, JUDGE_CONFIG) == v  # 默认就是 Opus 5.5 和它的生成参数
+    assert judge_version() == v  # 不随调用变
+    assert judge_version("anthropic/claude-sonnet-5-5") != v
+    assert judge_version(config=GenerateConfig(max_tokens=8000, reasoning_effort="medium")) != v
+    assert judge_version(max_chars=10_000) != v  # 截断长度改了，评委看到的就不一样
+    monkeypatch.setattr(judge_mod, "PROMPT", judge_mod.PROMPT.replace("one sentence", "a sentence"))
+    assert judge_version() != v
+
+
+class OpusLike:
+    """名字和生成参数和真的评委一样，回答固定。"""
+
+    def __init__(self):
+        from freshrepro.judge import JUDGE_CONFIG
+
+        self.config = JUDGE_CONFIG
+
+    def __str__(self):
+        return "anthropic/claude-opus-5-5"
+
+    async def generate(self, prompt):
+        answer = '{"verdict": "on_target", "reason": "r"}'
+        return ModelOutput.from_content(model="claude-opus-5-5", content=answer)
+
+
+def test_every_row_records_the_judge_version(tmp_path):
+    from freshrepro.judge import judge_version
+
+    run_dir, tasks = _three(tmp_path)
+    run_judge(run_dir, tasks, model=mock_model('{"verdict": "on_target", "reason": "x"}', "?"))
+    expected = judge_version("mockllm/model", GenerateConfig())
+    assert {r["version"] for r in _rows(run_dir)} == {expected}  # no_tests 那行也记
+    # 真的评委：版本就是 frozen.yaml 里记的那个（judge_version() 的默认值）
+    other, tasks = make_results(tmp_path, [run_record("aa-1", "dsh-code", 1)], run_id="r2")
+    run_judge(other, tasks, model=OpusLike())
+    assert [r["version"] for r in _rows(other)] == [judge_version()]
+
+
+def _set_version(run_dir, version):
+    """judge.jsonl 每行的版本改成 version；None 是去掉这一项（加版本号以前判的）。"""
+    path = run_dir / JUDGE_DIR / "judge.jsonl"
+    rows = [{k: v for k, v in r.items() if k != "version"} for r in _rows(run_dir)]
+    if version is not None:
+        rows = [{**r, "version": version} for r in rows]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return path.read_text()
+
+
+def test_run_judge_refuses_to_mix_judge_versions(tmp_path):
+    records = [run_record(f"aa-{i}", "dsh-code", 1) for i in range(1, 4)]
+    run_dir, tasks = make_results(tmp_path, records)
+    run_judge(run_dir, tasks, model=FlakyModel(), concurrency=1)  # 判了 2 次，1 次出错
+    before = _set_version(run_dir, "0123456789ab")  # 当成改提示以前判的
+    with pytest.raises(JudgeError) as info:
+        run_judge(run_dir, tasks, model=mock_model('{"verdict": "on_target", "reason": "x"}'))
+    text = str(info.value)
+    assert "0123456789ab" in text and "judge.jsonl" in text and "move" in text
+    assert (run_dir / JUDGE_DIR / "judge.jsonl").read_text() == before  # 没动、没调模型
+
+
+def test_rows_from_before_versions_count_as_another_version(tmp_path):
+    records = [run_record("aa-1", "dsh-code", 1), run_record("aa-2", "dsh-code", 1)]
+    run_dir, tasks = make_results(tmp_path, records)
+    run_judge(run_dir, tasks, model=mock_model('{"verdict": "on_target", "reason": "x"}', "?"))
+    _set_version(run_dir, None)
+    with pytest.raises(JudgeError, match="no version"):
+        run_judge(run_dir, tasks, model=mock_model())
+
+
+def test_agreement_records_the_judge_version(tmp_path):
+    from freshrepro.judge import judge_version
+
+    run_dir = make_judged_results(tmp_path)
+    picked = sample_for_labeling(run_dir, tmp_path / "tasks", n=6, seed=0)
+    judge = {(r["task"], r["config"], r["run"]): r["verdict"] for r in _rows(run_dir)}
+    _label(run_dir, [judge[(p["task"], p["config"], p["run"])] for p in picked])
+    result = agreement(run_dir, min_labels=6)
+    assert result["judge_version"] == judge_version("mockllm/model", GenerateConfig())
+    assert result["judge_model"] == "mockllm/model"
+    saved = json.loads((run_dir / JUDGE_DIR / "agreement.json").read_text())
+    assert (saved["judge_version"], saved["judge_model"]) == (result["judge_version"],
+                                                              "mockllm/model")  # fmt: skip
+
+
+def test_labels_across_judge_versions_are_refused(tmp_path):
+    dirs, tasks = _per_config_dirs(tmp_path)
+    labels = tmp_path / "L"
+    sample_for_labeling(dirs, tasks, labels_dir=labels, n=8, seed=0)
+    _set_version(dirs[1], "0123456789ab")  # 抽完以后第二个目录换了评委重判
+    with pytest.raises(JudgeError, match="0123456789ab"):
+        agreement(labels_dir=labels)
+    # 抽样时就混着的，抽之前就拒绝：不然人标完才发现白标了
+    with pytest.raises(JudgeError, match="judge versions"):
+        sample_for_labeling(dirs, tasks, labels_dir=tmp_path / "L2", n=8, seed=0)
+
+
+def test_cli_agreement_prints_the_judge_version(tmp_path, capsys):
+    from freshrepro.cli import main
+
+    run_dir = make_judged_results(tmp_path)
+    picked = sample_for_labeling(run_dir, tmp_path / "tasks", n=4, seed=0)
+    judge = {(r["task"], r["config"], r["run"]): r["verdict"] for r in _rows(run_dir)}
+    _label(run_dir, [judge[(p["task"], p["config"], p["run"])] for p in picked])
+    assert main(["judge", "agreement", str(run_dir), "--min-labels", "4"]) == 0
+    version = _rows(run_dir)[0]["version"]
+    assert f"judge version {version} (mockllm/model)" in capsys.readouterr().out
