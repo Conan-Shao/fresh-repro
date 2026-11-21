@@ -884,7 +884,7 @@ def _report(args: argparse.Namespace) -> int:
     built = report.build(
         records,
         sources=sources,
-        k=args.k,
+        ks=args.ks,
         resamples=args.resamples,
         seed=args.seed,
         level=args.level,
@@ -1117,7 +1117,11 @@ def build_parser() -> argparse.ArgumentParser:
         "results", nargs="+", type=Path, help="results/<run_id> 目录或 runs.jsonl，可以给几个"
     )
     rep.add_argument("-o", "--out", type=Path, help="写 report.md、metrics.json 和 figures/ 的目录")
-    rep.add_argument("--k", type=int, default=5, help="pass@k、pass^k 的 k")
+    rep.add_argument(
+        "--k", dest="ks", type=int, nargs="+", default=[1, 3, 5],
+        help="稳定性表（6.5）的 k，可以给几个：每个 k 算 pass@k、pass^k；"
+        "比每题最多的有效运行次数大的不算",
+    )  # fmt: skip
     rep.add_argument("--resamples", type=int, default=10_000, help="bootstrap 次数")
     rep.add_argument("--seed", type=int, default=0, help="bootstrap 的随机种子")
     rep.add_argument("--level", type=float, default=0.95, help="置信水平")
@@ -1319,7 +1323,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "workspace":
         return _workspace(args)
     if args.command == "report":
-        if args.k < 1:
+        if min(args.ks) < 1:
             parser.error("--k must be at least 1")
         if args.resamples < 1:
             parser.error("--resamples must be at least 1")
