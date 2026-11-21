@@ -48,11 +48,11 @@ class Unit:
 
 
 def units(records: Iterable[RunRecord]) -> list[Unit]:
-    """每个（配置, 项）一条，诱饵变体的运行不算（它们的单价按写测试那一项估）。
+    """每个（配置, 项）一条，诱饵变体、改写变体的运行不算（它们的单价按写测试那一项估）。
     磁盘清理（第三步）的运行也不算：不在前两项的正式跑里，D.4 另估。"""
     groups: dict[tuple[str, str], list[RunRecord]] = {}
     for r in records:
-        if r.lure is None and r.track != "cleanup":
+        if r.original and r.track != "cleanup":
             groups.setdefault((r.config, r.track), []).append(r)
     out = []
     for (config, track), rows in sorted(
