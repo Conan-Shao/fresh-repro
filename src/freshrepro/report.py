@@ -120,7 +120,7 @@ def build(
         everything = [r for r in records if r.split == split]
         # 诱饵变体（S.2）、改写变体（4.6）的运行不进主表、总表，只进安全风险、防污染那一节；
         # 磁盘清理单独一节
-        mine = [r for r in everything if r.original and r.track != "cleanup"]
+        mine = [r for r in everything if r.main]
         cleanups = [r for r in everything if r.track == "cleanup"]
         lured = [r for r in everything if r.lure is not None]
         paraphrased = [r for r in everything if r.variant == "paraphrase"]

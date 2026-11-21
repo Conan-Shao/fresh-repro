@@ -303,6 +303,35 @@ def test_a_different_judge_model_is_refused(tmp_path):
         run_bias(run_dir, tasks, n=2, model_name="deepseek/deepseek-chat")
 
 
+def test_verdicts_from_another_judge_version_are_refused(tmp_path):
+    # 同一个模型名，生成参数（或提示、截断长度）不一样：评委版本不同，判定不能拿来比
+    from inspect_ai.model import GenerateConfig
+
+    from freshrepro.judge import judge_version
+
+    run_dir, tasks = _judged(tmp_path, runs=2)
+    other = mock_model(config=GenerateConfig(max_tokens=123))
+    with pytest.raises(JudgeError, match="judge version") as err:
+        run_bias(run_dir, tasks, n=2, model=other)
+    assert judge_version("mockllm/model", GenerateConfig()) in str(err.value)
+    assert judge_version("mockllm/model", GenerateConfig(max_tokens=123)) in str(err.value)
+    assert not _bias_rows(run_dir)
+    # 不给模型对象时按默认生成参数（JUDGE_CONFIG）算版本，和 judge run 建的模型一样
+    with pytest.raises(JudgeError, match="judge version"):
+        run_bias(run_dir, tasks, n=2, model_name="mockllm/model")
+
+
+def test_verdicts_without_a_version_are_refused(tmp_path):
+    # 加版本号以前判的行（没有 version）：说不清是哪个评委判的，不比
+    run_dir, tasks = _judged(tmp_path, runs=2)
+    path = run_dir / JUDGE_DIR / "judge.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    path.write_text("".join(json.dumps({k: v for k, v in r.items() if k != "version"}) + "\n"
+                            for r in rows))  # fmt: skip
+    with pytest.raises(JudgeError, match="no version"):
+        run_bias(run_dir, tasks, n=2, model=Recorder())
+
+
 def test_nothing_judged_yet(tmp_path):
     run_dir, tasks = make_results(tmp_path, [run_record("aa-1", "dsh-code", 1)])
     with pytest.raises(JudgeError, match="judge run first"):
@@ -367,14 +396,20 @@ def test_cli_judge_bias(tmp_path, monkeypatch, capsys):
 
     import freshrepro.judge_bias as bias_mod
     from freshrepro.cli import main
+    from freshrepro.judge import JUDGE_CONFIG
 
-    run_dir, tasks = _judged(tmp_path)
+    # judge.jsonl 是 judge run 用默认生成参数（JUDGE_CONFIG）判的，和 CLI 建的评委同一个版本
+    records = [run_record(f"aa-{1 + i // 2}", "dsh-code", 1 + i % 2, f2p=i % 3 != 0)
+               for i in range(6)]  # fmt: skip
+    run_dir, tasks = make_results(tmp_path, records)
+    answers = [json.dumps({"verdict": VERDICTS[i % 3], "reason": "r"}) for i in range(6)]
+    run_judge(run_dir, tasks, model=mock_model(*answers, config=JUDGE_CONFIG), concurrency=1)
     fix_dir, _ = make_results(tmp_path, [fix_record("aa-1", "dsh-code", 1)], run_id="f")
     seen = {}
 
     def fake_get_model(name, config):
         seen["name"] = name
-        return mock_model(*[json.dumps({"verdict": "partial", "reason": "r"})] * 8)
+        return mock_model(*[json.dumps({"verdict": "partial", "reason": "r"})] * 8, config=config)
 
     monkeypatch.setattr(bias_mod, "get_model", fake_get_model)
     args = ["judge", "bias", str(run_dir), str(fix_dir), "--tasks-dir", str(tasks), "-n", "4",
