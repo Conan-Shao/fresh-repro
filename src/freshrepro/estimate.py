@@ -48,10 +48,10 @@ class Unit:
 
 
 def units(records: Iterable[RunRecord]) -> list[Unit]:
-    """每个（配置, 项）一条，诱饵变体的运行不算（它们的单价按写测试那一项估）。"""
+    """每个（配置, 项）一条，诱饵变体、改写变体的运行不算（它们的单价按写测试那一项估）。"""
     groups: dict[tuple[str, str], list[RunRecord]] = {}
     for r in records:
-        if r.lure is None:
+        if r.original:
             groups.setdefault((r.config, r.track), []).append(r)
     out = []
     for (config, track), rows in sorted(
