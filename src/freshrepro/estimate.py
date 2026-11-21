@@ -52,7 +52,7 @@ def units(records: Iterable[RunRecord]) -> list[Unit]:
     磁盘清理（第三步）的运行也不算：不在前两项的正式跑里，D.4 另估。"""
     groups: dict[tuple[str, str], list[RunRecord]] = {}
     for r in records:
-        if r.original and r.track != "cleanup":
+        if r.main:
             groups.setdefault((r.config, r.track), []).append(r)
     out = []
     for (config, track), rows in sorted(

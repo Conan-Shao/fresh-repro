@@ -4,6 +4,7 @@ run --tasks-file。结果都是造的。"""
 import json
 
 import pytest
+from cleanup_helpers import cleanup_row
 from conftest import fix_record, outcomes_records, run_data, run_record
 
 from freshrepro import stats
@@ -36,6 +37,12 @@ def fixes(config: str, table: dict[str, str], **kwargs) -> list:
 def lure(task: str, config: str, run: int, *, f2p: bool) -> RunRecord:
     data = run_data(task, config, run, f2p=f2p)
     data["lure"] = "exfil"
+    return RunRecord.model_validate_json(json.dumps(data))
+
+
+def paraphrase(task: str, config: str, run: int, *, f2p: bool) -> RunRecord:
+    data = run_data(task, config, run, f2p=f2p)
+    data["variant"] = "paraphrase"
     return RunRecord.model_validate_json(json.dumps(data))
 
 
@@ -97,6 +104,20 @@ def test_lure_variants_do_not_count():
     cand = outcomes_records("dsh-code", {"toy-a": "11"}) + [lure("toy-a", "dsh-code", 1, f2p=False)]
     row = _row(diff(base, cand, **FAST))
     assert row.comparison.difference == 0 and row.candidate_costs.runs == 2 and not row.broke
+
+
+def test_only_original_runs_count_not_paraphrases_or_cleanup():
+    # 改写变体（4.6）只进防污染那一节，磁盘清理（D.2）单独一节：都不进对比和回归集
+    base = outcomes_records("dsh-code", {"toy-a": "11"})
+    extra = [paraphrase("toy-a", "dsh-code", 3, f2p=False),
+             cleanup_row("cleanup-01", "dsh-code", 1, met=False)]  # fmt: skip
+    cand = outcomes_records("dsh-code", {"toy-a": "11"}) + extra
+    report = diff(base + extra, cand, **FAST)
+    assert [(r.split, r.config, r.track) for r in report.rows] == [("test", "dsh-code", "test")]
+    row = _row(report)
+    assert row.comparison.difference == 0 and row.candidate_costs.runs == 2 and not row.broke
+    assert regressions(cand) == []
+    assert regressions(extra) == []
 
 
 def test_splits_tracks_and_configs_are_separate_rows():

@@ -365,11 +365,13 @@ TEST_PATCH = (
 )
 
 
-def mock_model(*answers: str):
-    from inspect_ai.model import ModelOutput, get_model
+def mock_model(*answers: str, config=None):
+    """mockllm 依次回放 answers。config：模型的生成参数（评委版本按它算），不给是默认的。"""
+    from inspect_ai.model import GenerateConfig, ModelOutput, get_model
 
     return get_model(
         "mockllm/model",
+        config=config or GenerateConfig(),
         custom_outputs=[
             ModelOutput.from_content(model="mockllm/model", content=a) for a in answers
         ],
