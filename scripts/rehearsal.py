@@ -924,7 +924,19 @@ def cli(*args: str) -> list[str]:
     return [sys.executable, "-m", "freshrepro.cli", *map(str, args)]
 
 
+API_KEYS = ("DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY")
+"""被测 agent 和评委的 key。演练不调模型，开始时从环境里拿掉。"""
+
+
+def hide_keys() -> None:
+    """从环境里拿掉 API_KEYS（子进程也看不到）：云主机上 key 都设好了，哪条路漏了替身，
+    也只会因为没有 key 报错，不会真调模型、花钱。"""
+    for key in API_KEYS:
+        os.environ.pop(key, None)
+
+
 def rehearse(args: argparse.Namespace) -> int:
+    hide_keys()
     out = args.out.resolve()
     if out.exists() and any(out.iterdir()):
         print(f"{out} is not empty", file=sys.stderr)

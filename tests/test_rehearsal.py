@@ -182,6 +182,16 @@ def test_fake_judge_has_the_real_judge_version():
     assert {x for x in labels if x} <= set(LABELS) and len(set(labels)) > 3
 
 
+def test_the_api_keys_are_hidden_from_the_rehearsal(monkeypatch):
+    # 演练不调模型：key 从环境里拿掉（子进程也看不到），哪条路漏了替身也只会报错、不会花钱
+    import os
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "x")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "y")
+    rehearsal.hide_keys()
+    assert "DEEPSEEK_API_KEY" not in os.environ and "ANTHROPIC_API_KEY" not in os.environ
+
+
 def test_fake_human_labels_agree_as_often_as_asked():
     judged = ["on_target"] * 6 + ["partial"] * 3 + ["off_target"]
     human = rehearsal.agreeing(judged, ("on_target", "partial", "off_target"), 0.8,
