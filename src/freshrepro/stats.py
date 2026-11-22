@@ -25,6 +25,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import get_args
 
 from ipandora.core.eval import stats as ip
@@ -70,6 +71,15 @@ def per_task(records: Iterable[RunRecord]) -> dict[str, list[float]]:
     return {task: [x for _, x in sorted(runs)] for task, runs in sorted(out.items())}
 
 
+@lru_cache(maxsize=4096)
+def _bootstrap(
+    fn, rates: tuple[float, ...], resamples: int, seed: int, level: float
+) -> tuple[float, float, float]:
+    """ip.paired_bootstrap 的结果只看这几样输入，同样的输入只算一次：报告里主指标、pass@1、pass^1
+    是同一组数（5.5 演练查出来的重复）。fn 也是键的一部分，测试里换了函数不会拿到旧的结果。"""
+    return fn(list(rates), resamples=resamples, seed=seed, level=level)
+
+
 def _task_mean(
     tasks: dict[str, list[float]], *, resamples: int, seed: int, level: float
 ) -> tuple[float | None, float | None, float | None]:
@@ -82,7 +92,7 @@ def _task_mean(
         return None, None, None
     if all(r == rates[0] for r in rates):
         return rates[0], rates[0], rates[0]
-    return ip.paired_bootstrap(rates, resamples=resamples, seed=seed, level=level)
+    return _bootstrap(ip.paired_bootstrap, tuple(rates), resamples, seed, level)
 
 
 # --- 主指标 -----------------------------------------------------------------------------
