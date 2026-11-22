@@ -699,6 +699,27 @@ def test_agreement_records_the_judge_version(tmp_path):
                                                               "mockllm/model")  # fmt: skip
 
 
+def test_agreement_leaves_out_samples_the_judge_gave_no_verdict(tmp_path):
+    # 换评委版本重判后，抽到的某次答不出或拒答（verdict 是 null）：不算进 n 和 kappa，单独记数
+    run_dir = make_judged_results(tmp_path)
+    picked = sample_for_labeling(run_dir, tmp_path / "tasks", n=8, seed=0)
+    judge = {(r["task"], r["config"], r["run"]): r["verdict"] for r in _rows(run_dir)}
+    _label(run_dir, [judge[(p["task"], p["config"], p["run"])] for p in picked])
+    path = run_dir / JUDGE_DIR / "judge.jsonl"
+    first = (picked[0]["task"], picked[0]["config"], picked[0]["run"])
+    rows = []
+    for r in _rows(run_dir):
+        r = {**r, "version": "0123456789ab"}
+        if (r["task"], r["config"], r["run"]) == first:
+            r |= {"verdict": None, "stop_reason": "content_filter"}
+        rows.append(r)
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    result = agreement(run_dir, min_labels=7)
+    assert (result["n"], result["no_verdict"], result["unlabeled"]) == (7, 1, 0)
+    assert result["kappa"] == 1.0 and result["usable"] is True
+    assert all("None" not in pair for pair in result["confusion"])
+
+
 def test_labels_across_judge_versions_are_refused(tmp_path):
     dirs, tasks = _per_config_dirs(tmp_path)
     labels = tmp_path / "L"

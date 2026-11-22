@@ -136,6 +136,22 @@ def test_stability_without_valid_runs():
     assert "没有有效运行" in _section(render(report), "稳定性")
 
 
+def test_stability_when_every_k_is_bigger_than_the_runs():
+    # 每题 3 次，只要 k = 5：有有效运行，只是 k 太大，别说成“没有有效运行”
+    records = outcomes_records("dsh-code", {"toy-a": "110", "toy-b": "100"})
+    report = build(records, resamples=200, ks=[5])
+    assert report["splits"]["test"]["ks"] == []
+    note = _section(render(report), "稳定性")
+    assert "没有有效运行" not in note
+    assert "k = 5 比每题最多的有效运行次数（3）还大" in note
+
+
+def test_cli_k_must_be_positive(capsys):
+    with pytest.raises(SystemExit):
+        main(["report", "results/x", "--k", "0"])
+    assert "--k" in capsys.readouterr().err
+
+
 def test_comparison_row_comes_from_ipandora():
     report = build(_records())
     (c,) = report["splits"]["test"]["comparisons"]
