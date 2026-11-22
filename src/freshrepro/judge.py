@@ -486,7 +486,8 @@ def agreement(
     labels-key.tsv 记的结果目录里找；以前抽的 key 没有这一列，就在 run_dir 里找。
 
     能用（usable）要 kappa ≥ KAPPA_THRESHOLD，并且至少 min_labels 条人标了、评委也判了
-    （n）。不能用时 reason 写原因，能用时是 None；min_labels 也记进结果。
+    （n）。不能用时 reason 写原因，能用时是 None；min_labels 也记进结果。人标了、评委那一行却
+    没判出三档的（答不出、拒答，换评委版本重判时会有）不算进 n 和 kappa，记在 no_verdict。
 
     一致性是对一个评委版本算的：抽到的运行的判定不是同一个版本时抛 JudgeError；结果里记下
     judge_version、judge_model（报告只用这个版本的判定出数）。加版本号以前判的是 None。
@@ -516,7 +517,7 @@ def agreement(
     }
     version = _one_version(list(judged.values()), str(folder / "labels-key.tsv"))
     models = sorted({str(row.get("model")) for row in judged.values()})
-    human, judge, unlabeled, bad = [], [], 0, []
+    human, judge, unlabeled, no_verdict, bad = [], [], 0, 0, []
     for row in _read_tsv(folder / "labels.tsv"):
         label = row["human"].strip()
         if not label:
@@ -528,15 +529,20 @@ def agreement(
         if row["sample"] not in judged:
             bad.append(f"{row['sample']}: not in labels-key.tsv or judge.jsonl")
             continue
+        verdict = judged[row["sample"]].get("verdict")
+        if verdict not in VERDICTS:
+            no_verdict += 1
+            continue
         human.append(label)
-        judge.append(judged[row["sample"]]["verdict"])
+        judge.append(verdict)
     if bad:
         raise JudgeError(
             f"labels.tsv: each label must be one of {', '.join(VERDICTS)} for a known sample: "
             + "; ".join(bad)
         )
-    result: dict = {"n": len(human), "unlabeled": unlabeled, "agreement": None, "kappa": None,
-                    "threshold": KAPPA_THRESHOLD, "min_labels": min_labels, "usable": False,
+    result: dict = {"n": len(human), "unlabeled": unlabeled, "no_verdict": no_verdict,
+                    "agreement": None, "kappa": None, "threshold": KAPPA_THRESHOLD,
+                    "min_labels": min_labels, "usable": False,
                     "reason": None, "confusion": {}, "judge_version": version,
                     "judge_model": ", ".join(models) or None}  # fmt: skip
     if human:

@@ -1355,6 +1355,14 @@ def _add_compare_options(p: argparse.ArgumentParser) -> None:
     )  # fmt: skip
 
 
+def _positive(text: str) -> int:
+    """argparse 的 type：至少是 1 的整数（--k 这类，0 和负数没有意义）。"""
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {value}")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     """所有子命令和参数。单独拿出来，测试拿它核对文档里写的命令。"""
     parser = argparse.ArgumentParser(prog="fresh-repro")
@@ -1481,7 +1489,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rep.add_argument("-o", "--out", type=Path, help="写 report.md、metrics.json 和 figures/ 的目录")
     rep.add_argument(
-        "--k", dest="ks", type=int, nargs="+", default=[1, 3, 5],
+        "--k", dest="ks", type=_positive, nargs="+", default=[1, 3, 5],
         help="稳定性表（6.5）的 k，可以给几个：每个 k 算 pass@k、pass^k；"
         "比每题最多的有效运行次数大的不算",
     )  # fmt: skip
