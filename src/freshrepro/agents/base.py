@@ -281,16 +281,17 @@ class PatchTooLarge(Exception):
         self.size, self.files = size, files
 
 
-async def read_back(sb: SandboxEnvironment, path: str) -> bytes:
+async def read_back(sb: SandboxEnvironment, path: str, *, cwd: str | None = None) -> bytes:
     """读回沙箱里命令写好的文件，一个字节都不少。
 
     Inspect 0.3.283 的 docker、local 沙箱 exec 输出超过 MAX_EXEC_OUTPUT_SIZE（默认 10 MiB，
     INSPECT_SANDBOX_MAX_EXEC_OUTPUT_SIZE）时只留最后一段、不报错，所以可能很大的输出都先写进
     文件。read_file 超过 MAX_READ_FILE_SIZE（默认 100 MiB，INSPECT_SANDBOX_MAX_READ_FILE_SIZE）
     抛 OutputLimitExceededError。这里先用 wc -c 量大小，超了抛 TooLarge（read_file 自己拒绝时
-    也是）；读回来的字节数和量的对不上抛 RuntimeError。
+    也是）；读回来的字节数和量的对不上抛 RuntimeError。cwd：量大小那条命令在哪跑（相对路径相对
+    它；默认是沙箱的工作目录，工作目录可能被 agent 删了时给 "/"）。
     """
-    done = await sb.exec(["wc", "-c", path])
+    done = await sb.exec(["wc", "-c", path], cwd=cwd)
     try:
         if not done.success:
             raise ValueError(done.stderr.strip() or done.stdout.strip())

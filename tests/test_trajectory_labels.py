@@ -5,7 +5,7 @@ import json
 
 import pytest
 from conftest import dsh_session, fix_data, make_results, mock_model, report_section, run_data
-from inspect_ai.model import ModelOutput, get_model
+from inspect_ai.model import GenerateConfig, ModelOutput, get_model
 
 from freshrepro import stats
 from freshrepro.judge import JUDGE_DIR, MIN_LABELS, JudgeError
@@ -24,11 +24,13 @@ from freshrepro.trajectory_labels import (
     agreement,
     failed_runs,
     label_prompt,
+    label_version,
     load_events,
     load_rows,
     outcome_text,
     parse_label,
     prompt_fingerprint,
+    report_input,
     run_labels,
     sample_for_labeling,
     skip_reason,
@@ -376,16 +378,41 @@ def test_labeled_runs_are_not_labeled_again(tmp_path):
     assert again == {"labeled": 0, "cached": 2, "unparsed": 0, "refused": 0, "missing": 0,
                      "failed": 0}  # fmt: skip
     assert len(rows(run_dir)) == 2
-    # 换了提示版本以前标的：重标，新的一行追加在后面，读的时候以它为准
+    # 别的版本（提示、模型或生成参数不同）标的：重标，新的一行追加在后面，读的时候以它为准
     path = run_dir / JUDGE_DIR / LABELS_FILE
     old = rows(run_dir)
-    old[0]["prompt_version"] = "traj-0"
+    old[0]["version"] = "0123456789ab"
     path.write_text("".join(json.dumps(r) + "\n" for r in old))
     model = mock_model(answer("hallucination"))
     third = run_labels(run_dir, tasks, trajectories_dir=trajectories, model=model)
     assert (third["labeled"], third["cached"]) == (1, 1)
     latest = load_rows(run_dir)[("test", old[0]["task"], "dsh-code", 1)]
     assert latest["primary"] == "hallucination" and latest["prompt_version"] == PROMPT_VERSION
+    assert latest["version"] == label_version("mockllm/model", GenerateConfig())
+
+
+def test_label_version_follows_the_prompt_model_and_settings(monkeypatch):
+    import freshrepro.trajectory_labels as mod
+
+    base = label_version("mockllm/model", GenerateConfig())
+    assert len(base) == 12 and base == label_version("mockllm/model", GenerateConfig())
+    assert label_version() != base  # 默认是 Opus 5.5 和 JUDGE_CONFIG
+    assert label_version("mockllm/model", GenerateConfig(max_tokens=10)) != base
+    assert label_version("mockllm/other", GenerateConfig()) != base
+    monkeypatch.setattr(mod, "PROMPT_VERSION", "traj-2")
+    assert label_version("mockllm/model", GenerateConfig()) != base
+
+
+def test_another_judge_labels_again(tmp_path):
+    # 同一个提示版本，换了模型或生成参数：不当缓存跳过，重标
+    records = [record(f"aa-{i}", "dsh-code", 1, f2p=False) for i in (1, 2)]
+    run_dir, tasks, trajectories = setup(tmp_path, records)
+    first = mock_model(*[answer("loop")] * 2)
+    run_labels(run_dir, tasks, trajectories_dir=trajectories, model=first)
+    other = mock_model(*[answer("wrong_plan")] * 2, config=GenerateConfig(max_tokens=10))
+    again = run_labels(run_dir, tasks, trajectories_dir=trajectories, model=other)
+    assert (again["labeled"], again["cached"]) == (2, 0)
+    assert {r["primary"] for r in load_rows(run_dir).values()} == {"wrong_plan"}
 
 
 def test_missing_trajectories_are_reported_and_retried(tmp_path):
@@ -533,7 +560,7 @@ def test_sample_is_stratified_and_blind(tmp_path):
     assert "fix the bug" in sheet and "write tests" in sheet
     assert tsv.splitlines()[0] == "sample\thuman\tnote"
     key = (folder / KEY_TSV).read_text().splitlines()
-    assert key[0] == "sample\ttrack\ttask\tconfig\trun\tprompt_version\tresults"
+    assert key[0] == "sample\ttrack\ttask\tconfig\trun\tprompt_version\tversion\tresults"
     assert not (folder / "labels.tsv").exists()  # 和评委判定（6.3）的盲标文件分开
     again = sample_for_labeling(dirs, tasks, trajectories_dir=trajectories, labels_dir=folder,
                                 n=8, seed=0)  # fmt: skip
@@ -546,6 +573,17 @@ def test_sample_needs_the_labels_folder_for_several_directories(tmp_path):
         sample_for_labeling(dirs, tasks, trajectories_dir=trajectories, n=4)
     one = sample_for_labeling(dirs[0], tasks, trajectories_dir=trajectories, n=4)
     assert len(one) == 4 and (dirs[0] / JUDGE_DIR / SHEET).exists()
+
+
+def test_sample_refuses_labels_from_several_versions(tmp_path):
+    # 两个目录是不同评委（模型、生成参数）标的：一致性说不清是哪个评委的，抽之前就拒绝
+    dirs, tasks, trajectories = labeled_dirs(tmp_path)
+    path = dirs[1] / JUDGE_DIR / LABELS_FILE
+    changed = [{**r, "version": "0123456789ab"} for r in rows(dirs[1])]
+    path.write_text("".join(json.dumps(r) + "\n" for r in changed))
+    with pytest.raises(JudgeError, match="0123456789ab"):
+        sample_for_labeling(dirs, tasks, trajectories_dir=trajectories,
+                            labels_dir=tmp_path / "labels", n=8)  # fmt: skip
 
 
 def test_sample_refuses_to_overwrite_labels(tmp_path):
@@ -648,21 +686,24 @@ def _report_records():
     return tests + fixes
 
 
-def _rows_for(records, version=PROMPT_VERSION):
+VERSION = label_version("mockllm/model", GenerateConfig())
+
+
+def _rows_for(records, version=VERSION):
     keys = list(LABELS)
     out = {}
     for i, r in enumerate(x for x in records if not x.success):
         out[(r.track, r.task, r.config, r.run)] = {
             "track": r.track, "task": r.task, "config": r.config, "run": r.run,
             "primary": "loop" if r.config == "dsh-code" else keys[i % 2], "secondary": None,
-            "prompt_version": version,
+            "prompt_version": PROMPT_VERSION, "version": version,
         }  # fmt: skip
     return out
 
 
 USABLE = {"n": 50, "unlabeled": 0, "agreement": 0.9, "kappa": 0.85, "threshold": 0.6,
           "min_labels": 50, "usable": True, "reason": None, "confusion": {},
-          "prompt_version": PROMPT_VERSION}  # fmt: skip
+          "prompt_version": PROMPT_VERSION, "version": VERSION}  # fmt: skip
 
 
 def _sections(text):
@@ -700,7 +741,7 @@ def test_report_shows_the_distribution_when_usable():
     records = _report_records()
     labels = _rows_for(records)
     stale = next(k for k in labels if k[0] == "test" and k[2] == "opencode")
-    labels[stale] = {**labels[stale], "prompt_version": "traj-0"}  # 一致性测的不是这个版本：不算
+    labels[stale] = {**labels[stale], "version": "0123456789ab"}  # 一致性测的不是这个版本：不算
     built = build(records, resamples=200, trajectory_labels={"agreement": USABLE, "rows": labels})
     test = built["splits"]["test"]["trajectory_labels"]
     assert test["usable"] is True and test["failed"] == {"dsh-code": 4, "opencode": 4}
@@ -715,7 +756,7 @@ def test_report_shows_the_distribution_when_usable():
     test_section, fix_section = _sections(text)
     assert "| 配置 | 失败运行 | 有标签 |" in test_section and "死循环" in test_section
     assert "| dsh-code | 4 | 4 | 0 | 0 | 4，100.0% |" in test_section  # 只列出现过的标签
-    assert "kappa 0.85" in test_section and PROMPT_VERSION in test_section
+    assert "kappa 0.85" in test_section and VERSION in test_section
     assert "| 配置 | 失败运行 | 有标签 |" in fix_section
     json.dumps(built)  # metrics.json 写得出来
 
@@ -746,7 +787,33 @@ def test_cli_labels_samples_agrees_and_reports(tmp_path, monkeypatch, capsys):
     assert "usable" in out and "not usable" not in out
     labels = str(run_dir / JUDGE_DIR)
     assert main(["report", str(run_dir), "--resamples", "50", "--trajectory-labels", labels]) == 0
+    section = report_section(capsys.readouterr().out, HEADING)
+    assert "| dsh-code | 3 | 3 | 3，100.0% |" in section
+    assert "`--min-labels 3`" in section  # 条数调低了，报告写明
+    # 给 runs.jsonl 也一样读到标签（report 的参数可以是目录或 runs.jsonl）
+    runs = str(run_dir / "runs.jsonl")
+    assert main(["report", runs, "--resamples", "50", "--trajectory-labels", labels]) == 0
     assert "| dsh-code | 3 | 3 | 3，100.0% |" in report_section(capsys.readouterr().out, HEADING)
+    # 盲标以后换了评委版本重标：报告照常出，这一节写原因、不出数；--agreement 拒绝
+    path = run_dir / JUDGE_DIR / LABELS_FILE
+    relabeled = [{**r, "version": "0123456789ab"} for r in rows(run_dir)]
+    with path.open("a") as f:
+        f.write("".join(json.dumps(r) + "\n" for r in relabeled))
+    assert main(["report", str(run_dir), "--resamples", "50", "--trajectory-labels", labels]) == 0
+    section = report_section(capsys.readouterr().out, HEADING)
+    assert "不出数" in section and "0123456789ab" in section and "| 配置" not in section
+    assert main(["judge", "trajectories", str(run_dir), "--agreement", "--min-labels", "3"]) == 2
+    assert "0123456789ab" in capsys.readouterr().err
+
+
+def test_report_input_reads_a_runs_file_like_its_directory(tmp_path):
+    dirs, tasks, trajectories = labeled_dirs(tmp_path)
+    folder = tmp_path / "labels"
+    sample_for_labeling(dirs, tasks, trajectories_dir=trajectories, labels_dir=folder, n=8)
+    fill(folder, truth(folder, dirs))
+    by_dir = report_input(dirs, folder)
+    by_file = report_input([d / "runs.jsonl" for d in dirs], folder)
+    assert by_file["rows"] == by_dir["rows"] and len(by_dir["rows"]) == 24
 
 
 def test_cli_exit_code_says_when_trajectories_are_missing(tmp_path, monkeypatch, capsys):

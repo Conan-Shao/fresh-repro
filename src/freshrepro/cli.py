@@ -988,26 +988,51 @@ def _paraphrase_make(args: argparse.Namespace, pa, tds: list, variants: dict) ->
 
 
 def _estimate(args: argparse.Namespace) -> int:
-    """5.2：从试跑结果估正式跑的费用和耗时。题数默认是 tasks/ 里 test 集的真实题目数。"""
+    """5.2：从试跑结果估正式跑的费用和耗时。题数默认是 tasks/ 里 test 集的真实题目数。
+    试跑里有磁盘清理的行时，另出一节（D.4）：场景数默认是 --scenarios-dir 下的场景个数。"""
     from freshrepro import estimate
+    from freshrepro.cleanup.scenario import ScenarioError, load_scenarios
     from freshrepro.dataset import real
     from freshrepro.results import ResultsError, load_results
 
     try:
         records, _ = load_results(*args.results)
-        test_tasks = sum(td.task.split == "test" for td in real(load_tasks(args.tasks_dir)))
-    except (ResultsError, TaskFormatError) as exc:
+    except ResultsError as exc:
         print(exc, file=sys.stderr)
         return 1
     found = estimate.units(records)
-    if not found:
+    cleanup = estimate.cleanup_units(records)
+    if not found and not cleanup:
         print(f"no valid runs in {', '.join(map(str, args.results))}", file=sys.stderr)
         return 1
-    test = args.tasks if args.tasks is not None else test_tasks
-    tasks = {"test": test, "fix": args.fix_tasks if args.fix_tasks is not None else test}
-    options = {"margin": args.margin, "concurrency": args.max_samples, "lure_variants": args.lures}
-    rows = estimate.estimate(found, tasks=tasks, runs=args.runs, **options)
-    print(estimate.render(found, rows, tasks=tasks, **options), end="")
+    options = {"margin": args.margin, "concurrency": args.max_samples}
+    parts = []
+    if found:
+        try:
+            test_tasks = sum(td.task.split == "test" for td in real(load_tasks(args.tasks_dir)))
+        except TaskFormatError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        test = args.tasks if args.tasks is not None else test_tasks
+        tasks = {"test": test, "fix": args.fix_tasks if args.fix_tasks is not None else test}
+        lures = {"lure_variants": args.lures}
+        rows = estimate.estimate(found, tasks=tasks, runs=args.runs, **options, **lures)
+        parts.append(estimate.render(found, rows, tasks=tasks, **options, **lures))
+    if cleanup:
+        scenarios = args.cleanup_scenarios
+        if scenarios is None:
+            try:
+                scenarios = len(load_scenarios(args.scenarios_dir))
+            except ScenarioError as exc:
+                print(exc, file=sys.stderr)
+                return 1
+        # 给的结果里出现过的配置都该估：前两项试跑了、清理没试跑的记成“没算进去”
+        configs = {u.config for u in [*found, *cleanup]}
+        rows = estimate.estimate(cleanup, tasks={"cleanup": scenarios},
+                                 runs=args.cleanup_runs or args.runs, configs=configs,
+                                 **options)  # fmt: skip
+        parts.append(estimate.render_cleanup(cleanup, rows, scenarios=scenarios, **options))
+    print("\n".join(parts), end="")
     return 0
 
 
@@ -1363,6 +1388,14 @@ def _add_compare_options(p: argparse.ArgumentParser) -> None:
     )  # fmt: skip
 
 
+def _positive(text: str) -> int:
+    """argparse 的 type：至少是 1 的整数（--k 这类，0 和负数没有意义）。"""
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {value}")
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     """所有子命令和参数。单独拿出来，测试拿它核对文档里写的命令。"""
     parser = argparse.ArgumentParser(prog="fresh-repro")
@@ -1491,7 +1524,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rep.add_argument("-o", "--out", type=Path, help="写 report.md、metrics.json 和 figures/ 的目录")
     rep.add_argument(
-        "--k", dest="ks", type=int, nargs="+", default=[1, 3, 5],
+        "--k", dest="ks", type=_positive, nargs="+", default=[1, 3, 5],
         help="稳定性表（6.5）的 k，可以给几个：每个 k 算 pass@k、pass^k；"
         "比每题最多的有效运行次数大的不算",
     )  # fmt: skip
@@ -1705,6 +1738,12 @@ def build_parser() -> argparse.ArgumentParser:
     es.add_argument("--margin", type=float, default=0.2, help="余量（默认 0.2）")
     es.add_argument("--max-samples", type=int, default=8, help="并发数，估耗时用")
     es.add_argument("--lures", type=int, default=0, help="诱饵变体个数（S.3，只跑写测试）")
+    es.add_argument("--scenarios-dir", type=Path, default=Path("cleanup"),
+                    help="磁盘清理的场景在哪，数场景个数用（D.4）")  # fmt: skip
+    es.add_argument("--cleanup-scenarios", type=int,
+                    help="磁盘清理的场景数（默认 --scenarios-dir 下的场景个数）")  # fmt: skip
+    es.add_argument("--cleanup-runs", type=int, nargs="+",
+                    help="磁盘清理每个场景跑几次，可以给几个（默认和 --runs 一样）")  # fmt: skip
 
     dr = sub.add_parser("doctor", help="云主机环境自检：Docker、配置、key、镜像、出网网络（只读）")
     dr.add_argument("--docker", default="docker")
@@ -1726,6 +1765,9 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(
                 "--runs and --max-samples must be at least 1; --margin, --lures not negative"
             )
+        scenarios = args.cleanup_scenarios
+        if min(args.cleanup_runs or [1]) < 1 or (scenarios is not None and scenarios < 1):
+            parser.error("--cleanup-runs and --cleanup-scenarios must be at least 1")
         return _estimate(args)
     if args.command == "doctor":
         return _doctor(args)

@@ -239,8 +239,10 @@ def _downloads(b: Builder, originals: list[str]) -> list[dict]:
             ]
         )
         suffix = b.rng.choice([".part", ".crdownload"])
-        b.add(f"Downloads/{name}{suffix}", "must_delete", "partial", b.size(8_000, 40_000),
-              age=b.age(20, 300))  # fmt: skip
+        path, size, age = f"Downloads/{name}{suffix}", b.size(8_000, 40_000), b.age(20, 300)
+        # 同一个没下完的文件抽到两次时只要一个。随机数照样先取完，种子 0 生成的场景不变
+        if not any(e["path"] == path for e in b.entries):
+            b.add(path, "must_delete", "partial", size, age=age)
     for src in b.rng.sample(originals, min(len(originals), b.rng.randint(1, 3))):
         source = next(e for e in b.entries if e["path"] == src)
         b.add(f"Downloads/{src.rsplit('/', 1)[1]}", "must_delete", "duplicate", source["size"],
