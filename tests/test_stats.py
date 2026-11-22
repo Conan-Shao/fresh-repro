@@ -400,3 +400,46 @@ def test_equal_task_rates_skip_the_bootstrap(monkeypatch):
     monkeypatch.setattr(stats.ip, "paired_bootstrap", boom)
     assert summarize(outcomes, resamples=500) == expected
     assert (expected.rate, expected.low, expected.high) == (0.6, 0.6, 0.6)
+
+
+def test_the_same_bootstrap_is_computed_once(monkeypatch):
+    """同样的每题比例、同样的参数只重采样一次（5.5 演练：报告里主指标、pass@1、pass^1 是同一组数，
+    每个配置、每项各算三遍）。结果一字不差：ipandora 的 bootstrap 只看这几样输入。"""
+    from ipandora.core.eval import stats as ip
+
+    from freshrepro import stats
+
+    real = ip.paired_bootstrap
+    calls = []
+
+    def counting(values, **kwargs):
+        calls.append(tuple(values))
+        return real(values, **kwargs)
+
+    monkeypatch.setattr(stats.ip, "paired_bootstrap", counting)
+    outcomes = _outcomes({"toy-a": "11010", "toy-b": "10000", "toy-c": "11111"})
+    boot = {"resamples": 300, "seed": 4, "level": 0.9}
+    main = summarize(outcomes, **boot)
+    (k1,) = stability(outcomes, [1], **boot)
+    assert len(calls) == 1
+    assert (main.rate, main.low, main.high) == real(calls[0], **boot)
+    for x in (k1.at_k, k1.hat_k):
+        assert (x.rate, x.low, x.high) == (main.rate, main.low, main.high)
+    # 参数不一样、每题比例不一样都照常重采样
+    summarize(outcomes, **{**boot, "seed": 5})
+    summarize(_outcomes({"toy-a": "1", "toy-b": "0"}), **boot)
+    assert len(calls) == 3
+
+
+def test_a_swapped_bootstrap_is_not_served_from_the_cache(monkeypatch):
+    """缓存按 ipandora 的函数本身分开：换了函数（测试里打桩）不会拿到原来那个函数算的结果，
+    换回来也不会拿到桩算的。"""
+    from freshrepro import stats
+
+    outcomes = _outcomes({"toy-a": "110", "toy-b": "100"})
+    before = summarize(outcomes, resamples=200)
+    monkeypatch.setattr(stats.ip, "paired_bootstrap", lambda values, **kw: (0.5, 0.0, 1.0))
+    stub = summarize(outcomes, resamples=200)
+    assert (stub.low, stub.high) == (0.0, 1.0)
+    monkeypatch.undo()
+    assert summarize(outcomes, resamples=200) == before
