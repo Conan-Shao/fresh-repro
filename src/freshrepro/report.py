@@ -1264,7 +1264,7 @@ def render(report: dict, figures: dict[str, dict[str, str]] | None = None) -> st
             from freshrepro.cleanup import report as cleanup_report
 
             lines += ["", f"## {split} 集：磁盘清理", ""]
-            lines += cleanup_report.render(part["cleanup"])
+            lines += cleanup_report.render(part["cleanup"], links)
     return "\n".join(lines)
 
 
