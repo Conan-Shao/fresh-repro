@@ -14,6 +14,9 @@ ipandora 的 paired_bootstrap、hierarchical_bootstrap 是纯 Python：正式规
 - bisect_left：照 CPython 的二分查找一步步走，数组因为舍入不单调时结果也一样
 - 排序用稳定排序，和 sorted 一样（-0.0 和 0.0 相等，保持原来的先后）
 
+numpy 是 matplotlib 带进来的间接依赖，版本锁在 uv.lock 里。没在 pyproject.toml 里单独写：
+IntelliPandora 现在是私有仓库，CI 改了依赖就拉不到它（11.23），等能拉了再补上。
+
 tests/test_bootstrap.py 拿 ipandora 现算的结果逐位核对（换了 Python 版本，跑这个文件就知道还对
 不对）。报告用不到的输入（int、nan、inf、0/1 以外的分数、重采样次数不是正数）直接交给 ipandora 算。
 """
