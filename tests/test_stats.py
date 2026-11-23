@@ -392,31 +392,29 @@ def test_equal_task_rates_skip_the_bootstrap(monkeypatch):
     from freshrepro import stats
 
     outcomes = {"toy-a": [1.0, 0.0, 1.0, 0.0, 1.0], "toy-b": [1.0, 1.0, 0.0, 0.0, 1.0]}
-    expected = summarize(outcomes, resamples=500)  # 两题都是 0.6，照常走 ipandora
+    expected = summarize(outcomes, resamples=500)  # 两题都是 0.6，照常走 bootstrap
 
     def boom(*args, **kwargs):
         raise AssertionError("no resampling needed when every task has the same rate")
 
-    monkeypatch.setattr(stats.ip, "paired_bootstrap", boom)
+    monkeypatch.setattr(stats.bootstrap, "paired_bootstrap", boom)
     assert summarize(outcomes, resamples=500) == expected
     assert (expected.rate, expected.low, expected.high) == (0.6, 0.6, 0.6)
 
 
 def test_the_same_bootstrap_is_computed_once(monkeypatch):
     """同样的每题比例、同样的参数只重采样一次（5.5 演练：报告里主指标、pass@1、pass^1 是同一组数，
-    每个配置、每项各算三遍）。结果一字不差：ipandora 的 bootstrap 只看这几样输入。"""
-    from ipandora.core.eval import stats as ip
+    每个配置、每项各算三遍）。结果一字不差：bootstrap 只看这几样输入。"""
+    from freshrepro import bootstrap, stats
 
-    from freshrepro import stats
-
-    real = ip.paired_bootstrap
+    real = bootstrap.paired_bootstrap
     calls = []
 
     def counting(values, **kwargs):
         calls.append(tuple(values))
         return real(values, **kwargs)
 
-    monkeypatch.setattr(stats.ip, "paired_bootstrap", counting)
+    monkeypatch.setattr(stats.bootstrap, "paired_bootstrap", counting)
     outcomes = _outcomes({"toy-a": "11010", "toy-b": "10000", "toy-c": "11111"})
     boot = {"resamples": 300, "seed": 4, "level": 0.9}
     main = summarize(outcomes, **boot)
@@ -432,13 +430,13 @@ def test_the_same_bootstrap_is_computed_once(monkeypatch):
 
 
 def test_a_swapped_bootstrap_is_not_served_from_the_cache(monkeypatch):
-    """缓存按 ipandora 的函数本身分开：换了函数（测试里打桩）不会拿到原来那个函数算的结果，
+    """缓存按 bootstrap 的函数本身分开：换了函数（测试里打桩）不会拿到原来那个函数算的结果，
     换回来也不会拿到桩算的。"""
     from freshrepro import stats
 
     outcomes = _outcomes({"toy-a": "110", "toy-b": "100"})
     before = summarize(outcomes, resamples=200)
-    monkeypatch.setattr(stats.ip, "paired_bootstrap", lambda values, **kw: (0.5, 0.0, 1.0))
+    monkeypatch.setattr(stats.bootstrap, "paired_bootstrap", lambda values, **kw: (0.5, 0.0, 1.0))
     stub = summarize(outcomes, resamples=200)
     assert (stub.low, stub.high) == (0.0, 1.0)
     monkeypatch.undo()

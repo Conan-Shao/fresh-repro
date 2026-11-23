@@ -823,6 +823,7 @@ dependencies = [
     { name = "inspect-ai" },
     { name = "intellipandora", extra = ["inspect"] },
     { name = "matplotlib" },
+    { name = "numpy" },
     { name = "pydantic" },
     { name = "pyyaml" },
 ]
@@ -839,6 +840,7 @@ requires-dist = [
     { name = "inspect-ai", specifier = "==0.3.283" },
     { name = "intellipandora", extras = ["inspect"], git = "https://github.com/Conan-Shao/IntelliPandora?rev=6ebb710964974b1699c0ac2b3bde6761704e86da" },
     { name = "matplotlib", specifier = ">=3.9" },
+    { name = "numpy", specifier = ">=2.0" },
     { name = "pydantic", specifier = ">=2.11,<3" },
     { name = "pyyaml", specifier = ">=6.0.3" },
 ]
