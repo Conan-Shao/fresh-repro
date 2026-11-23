@@ -9,7 +9,7 @@
   差多少、区间重不重叠（spread）
 - 稳定性（6.5）：每题 n 次里成功 c 次，按无偏估计算 pass@1 = c/n、pass@k、pass^k，再对题目
   取平均、按题 bootstrap 给区间；n < k 的题这个 k 不算，记下几题
-- 配置之间：按题配对，题和题内的运行都重采样（IntelliPandora 的 stats.compare）；
+- 配置之间：按题配对，题和题内的运行都重采样（IntelliPandora 的 stats.compare 的做法）；
   几对比较做 Bonferroni 校正
 - 刷绿指标（写测试）、回归和改测试（修 bug）、成本、退出原因：按运行算，写明分母
 - 行为缺陷（freshrepro.behavior 的规则）：发生率和主指标一样先按题算再平均、带区间；
@@ -17,7 +17,9 @@
 - 变体对能力的影响（诱饵 S.3、改写 4.6）：同一批题上变体和原题的 F→P，按题配对的差，
   区间只重采样题目（lure_impact、paraphrase_impact）
 
-bootstrap、pass@k、配置间比较都调 ipandora.core.eval.stats，这里只负责分组和取平均。
+pass@k、pass^k 调 ipandora.core.eval.stats。bootstrap 区间和配置间比较用 freshrepro.bootstrap：
+numpy 算，结果和 ipandora 的 paired_bootstrap、hierarchical_bootstrap、compare 逐位相同
+（tests/test_bootstrap.py 核对），只是快。这里只负责分组和取平均。
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from typing import get_args
 
 from ipandora.core.eval import stats as ip
 
+from freshrepro import bootstrap
 from freshrepro.behavior import DEFECTS, defects
 from freshrepro.fixgrader import NO_FIX
 from freshrepro.results import EXIT_REASONS, LureKind, RunRecord
@@ -75,8 +78,9 @@ def per_task(records: Iterable[RunRecord]) -> dict[str, list[float]]:
 def _bootstrap(
     fn, rates: tuple[float, ...], resamples: int, seed: int, level: float
 ) -> tuple[float, float, float]:
-    """ip.paired_bootstrap 的结果只看这几样输入，同样的输入只算一次：报告里主指标、pass@1、pass^1
-    是同一组数（5.5 演练查出来的重复）。fn 也是键的一部分，测试里换了函数不会拿到旧的结果。"""
+    """bootstrap.paired_bootstrap 的结果只看这几样输入，同样的输入只算一次：报告里主指标、pass@1、
+    pass^1 是同一组数（5.5 演练查出来的重复）。fn 也是键的一部分，测试里换了函数不会拿到旧的
+    结果。"""
     return fn(list(rates), resamples=resamples, seed=seed, level=level)
 
 
@@ -92,7 +96,7 @@ def _task_mean(
         return None, None, None
     if all(r == rates[0] for r in rates):
         return rates[0], rates[0], rates[0]
-    return _bootstrap(ip.paired_bootstrap, tuple(rates), resamples, seed, level)
+    return _bootstrap(bootstrap.paired_bootstrap, tuple(rates), resamples, seed, level)
 
 
 # --- 主指标 -----------------------------------------------------------------------------
@@ -306,7 +310,9 @@ def compare(
     level: float = DEFAULT_LEVEL,
 ) -> Comparison:
     """按题配对比较两个配置。区间跨 0（含碰到 0）就是“没有可靠差异”。"""
-    out = ip.compare(base_outcomes, now_outcomes, resamples=resamples, seed=seed, level=level)
+    out = bootstrap.compare(
+        base_outcomes, now_outcomes, resamples=resamples, seed=seed, level=level
+    )
     verdict = out["verdict"]
     conclusion = {
         ip.BETTER: f"{now} 高于 {base}",

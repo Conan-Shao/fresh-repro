@@ -1219,16 +1219,17 @@ def _report(args: argparse.Namespace) -> int:
         print(f"no runs in {', '.join(map(str, args.results))}", file=sys.stderr)
         return 1
     labels = None
+    # 评委那两节只导入 judge_core、trajectory_core：judge、trajectory_labels 会拉上 Inspect
+    from freshrepro.judge_core import JudgeError, report_input
+
     if args.trajectory_labels:
-        from freshrepro import trajectory_labels
-        from freshrepro.judge import JudgeError
+        from freshrepro import trajectory_core
 
         try:
-            labels = trajectory_labels.report_input(args.results, args.trajectory_labels)
+            labels = trajectory_core.report_input(args.results, args.trajectory_labels)
         except (JudgeError, OSError) as exc:
             print(f"trajectory labels: {exc}", file=sys.stderr)
             return 1
-    from freshrepro.judge import report_input
 
     try:
         # 评委的判定和盲标目录的 agreement.json（6.3）；都没有时没有“评委判定”一节
