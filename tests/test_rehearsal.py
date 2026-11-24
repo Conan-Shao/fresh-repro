@@ -166,7 +166,7 @@ def test_fake_judge_has_the_real_judge_version(monkeypatch):
     # 演练照常按评委设置建模型，只换掉 get_model：名字、生成参数和真评委一样
     monkeypatch.setattr(judge_mod, "get_model", rehearsal.fake_get_model(None, seed=0))
     model = get_judge()
-    assert str(model) == "anthropic/claude-opus-5-5" and _model_version(model) == judge_version()
+    assert str(model) == "google/vertex/gemini-4-argon" and _model_version(model) == judge_version()
     outputs = [asyncio.run(model.generate(f"prompt {i}")) for i in range(200)]
     verdicts = [parse_verdict(o.completion)[0] for o in outputs]
     assert set(VERDICTS) <= set(verdicts)

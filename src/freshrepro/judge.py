@@ -14,9 +14,9 @@
 - 评委的模型和生成参数在 configs/judge.yaml（freshrepro.judge_spec），换评委只改它；--judge-config
   指另一份，--model 只换模型名，换了要在报告里写明。评委不用 DeepSeek 的模型（PLAN：避免给自家
   打高分），模型名里带 deepseek 的直接拒绝。key、项目 ID 只放云主机的环境变量里，要哪些看 doctor
-- 思考也算进 max_tokens，给小了判定会被截断（Opus 5.5 给到 16000）；不设 temperature（新的
-  Claude 模型不接受）。同一次运行判过就不再判，靠 judge.jsonl 复现。换了评委先跑 judge ping：
-  判一道固定的小题，看判不判得出三档
+- 思考也算进 max_tokens，给小了判定会被截断（Gemini 4 Argon 给到 32768）；不设 temperature
+  （Gemini 4 不认自定的值，新的 Claude 模型不接受）。同一次运行判过就不再判，靠 judge.jsonl
+  复现。换了评委先跑 judge ping：判一道固定的小题，看判不判得出三档
 - 没写测试的运行不调模型，记成 no_tests；评委回答解析不出来的记 verdict = null，原文留着；
   模型拒答（stop_reason 是 content_filter）也记 null，另外计数。拒答不换别的模型重判：
   评委要固定一个模型，和人标的一致性才说得清

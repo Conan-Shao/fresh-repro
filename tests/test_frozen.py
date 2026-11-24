@@ -192,11 +192,11 @@ def test_the_agent_base_image_installs_the_frozen_versions():
 
 def test_judge_model_is_frozen_too():
     frozen = load_frozen(FROZEN)
-    assert frozen.evaluation.judge_model == "anthropic/claude-opus-5-5"
+    assert frozen.evaluation.judge_model == "google/vertex/gemini-4-argon"
     changed = _with(frozen, "evaluation", judge_model="anthropic/claude-sonnet-5-5")
     errors, _ = check(changed, ROOT)
     assert any(
-        "evaluation.judge_model: configs/judge.yaml uses 'anthropic/claude-opus-5-5', "
+        "evaluation.judge_model: configs/judge.yaml uses 'google/vertex/gemini-4-argon', "
         "frozen says 'anthropic/claude-sonnet-5-5'" in e
         for e in errors
     )
@@ -211,7 +211,7 @@ def test_changing_the_judge_settings_needs_frozen_yaml_updated(tmp_path, monkeyp
     frozen = load_frozen(FROZEN)
     other = tmp_path / "judge.yaml"
     other.write_text((ROOT / "configs" / "judge.yaml").read_text().replace(
-        "anthropic/claude-opus-5-5", "google/vertex/gemini-x"))  # fmt: skip
+        "google/vertex/gemini-4-argon", "google/vertex/gemini-x"))  # fmt: skip
     monkeypatch.setattr(frozen_mod, "JUDGE_FILE", other)  # 绝对路径：root / 它就是它
     errors, _ = check(frozen, ROOT)
     judge_errors = [e for e in errors if e.startswith("evaluation.judge_")]
@@ -271,7 +271,7 @@ def test_settings_list_the_model_configs_and_grading():
     assert "| opencode | opencode-ai@1.19.5 | — | configs/opencode/opencode.jsonc " in text
     assert "`OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX=256000`" in text
     assert "| 每题跑几次 | 还没定（5.2） |" in text
-    assert "| LLM 评委 | anthropic/claude-opus-5-5 |" in text
+    assert "| LLM 评委 | google/vertex/gemini-4-argon |" in text
     version = load_frozen(FROZEN).evaluation.judge_version
     assert f"| 评委版本 | {version}（评委提示、生成参数和模型的指纹） |" in text
     data = load_frozen(FROZEN).dataset  # 题数、指纹跟着题目变，从 frozen.yaml 取

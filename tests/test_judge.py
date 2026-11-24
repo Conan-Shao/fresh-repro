@@ -376,12 +376,26 @@ def test_a_fix_only_run_says_why_it_is_not_judged(tmp_path):
         run_judge(run_dir, tasks, model=mock_model())
 
 
-# --- 评委的设置在 configs/judge.yaml（judge_spec）；现在是 Claude Opus 5.5（11.10 本人定）-------
+# --- 评委的设置在 configs/judge.yaml（judge_spec）；现在是 Gemini 4 Argon（11.24 本人定）--------
 
 
 def test_the_judge_comes_from_configs_judge_yaml():
-    assert load().model == "anthropic/claude-opus-5-5"
+    assert load().model == "google/vertex/gemini-4-argon"  # 11.24 本人定
     check_model(load().model)
+
+
+def test_gemini_thinks_by_level_not_by_budget(monkeypatch):
+    # Gemini 4 只认思考档位（LOW / MEDIUM / HIGH），给思考预算会直接报 400：Inspect 要把
+    # reasoning_effort 换成档位。只建客户端（凭据用到时才取），不发请求
+    from freshrepro.judge import get_judge
+
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "p")
+    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "global")
+    model = get_judge(load())
+    assert str(model) == "google/vertex/gemini-4-argon"
+    thinking = model.api.chat_thinking_config(model.config)
+    assert str(thinking.thinking_level).endswith("MEDIUM") and thinking.thinking_budget is None
+    assert model.config.max_tokens == 32768 and model.config.temperature is None
 
 
 def test_the_claude_provider_loads_without_calling_it():
@@ -403,12 +417,12 @@ def test_generate_config_leaves_room_for_thinking(tmp_path, monkeypatch):
         return mock_model('{"verdict": "on_target", "reason": "x"}', "?")
 
     monkeypatch.setattr(judge_mod, "get_model", fake_get_model)
-    run_judge(run_dir, tasks)  # 不给设置：用 configs/judge.yaml 的 Claude Opus 5.5
+    run_judge(run_dir, tasks)  # 不给设置：用 configs/judge.yaml 的评委
     config = seen["config"]
-    assert seen["name"] == "anthropic/claude-opus-5-5"
-    # Opus 5.5 一直在思考，思考也算在 max_tokens 里：给小了回答会被截断
+    assert seen["name"] == "google/vertex/gemini-4-argon"
+    # 评委一直在思考，思考也算在 max_tokens 里：给小了回答会被截断
     assert config.max_tokens >= 16_000 and config.reasoning_effort == "medium"
-    assert config.temperature is None  # 新的 Claude 模型不接受 temperature
+    assert config.temperature is None  # Gemini 4 不认自定的 temperature，新的 Claude 不接受
     assert not config.fallback_models  # 评委固定一个模型，拒答不换别的模型重判
 
 
@@ -439,7 +453,7 @@ def test_cli_judge_run_defaults_to_claude_opus(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(judge_mod, "get_model", fake_get_model)
     assert main(["judge", "run", str(run_dir), "--tasks-dir", str(tasks)]) == 0
-    assert seen["name"] == "anthropic/claude-opus-5-5"  # 不给 --judge-config：configs/judge.yaml
+    assert seen["name"] == "google/vertex/gemini-4-argon"  # 不给 --judge-config：configs/judge.yaml
     # 行里记的版本按设置算，就是 frozen.yaml 记的那个
     assert {r["version"] for r in _rows(run_dir)} == {judge_version()}
     assert "judged 1 (unparsed 0, refused 0)" in capsys.readouterr().out
@@ -647,9 +661,13 @@ def test_the_version_from_the_settings_is_the_version_of_the_model_they_build(mo
     # judge.jsonl 每行记的（run_judge 按设置算）和直接给模型对象算的要一样
     from freshrepro.judge import _model_version, get_judge
 
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-real-key")  # 只建客户端，不发请求
-    spec = load()
-    assert _model_version(get_judge(spec)) == judge_version(spec)
+    # 只建客户端，不发请求：Vertex 上的 Gemini（默认）和 Anthropic API 上的 Claude（备选）
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "p")
+    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "global")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-real-key")
+    claude = Path(__file__).resolve().parent.parent / "configs" / "judge-claude.yaml"
+    for spec in (load(), load(claude)):
+        assert _model_version(get_judge(spec)) == judge_version(spec)
     odd = JudgeSpec(model="mockllm/model", generate={"temperature": 1, "max_tokens": 7},
                     runtime=Runtime(max_retries=2, timeout=60))  # fmt: skip
     model = get_judge(odd)
@@ -804,7 +822,7 @@ def test_ping_says_when_the_verdict_is_unexpected(tmp_path, monkeypatch, capsys)
 
 
 class OpusLike:
-    """名字和生成参数和真的评委一样，回答固定。"""
+    """名字和生成参数和真的评委（configs/judge.yaml）一样，回答固定。"""
 
     def __init__(self):
         from freshrepro.judge import generate_config
@@ -812,11 +830,11 @@ class OpusLike:
         self.config = generate_config(load())
 
     def __str__(self):
-        return "anthropic/claude-opus-5-5"
+        return load().model
 
     async def generate(self, prompt):
         answer = '{"verdict": "on_target", "reason": "r"}'
-        return ModelOutput.from_content(model="claude-opus-5-5", content=answer)
+        return ModelOutput.from_content(model="gemini-4-argon", content=answer)
 
 
 def test_every_row_records_the_judge_version(tmp_path):

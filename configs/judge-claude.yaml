@@ -1,0 +1,15 @@
+# 备选评委：Anthropic API 上的 Claude Opus 5.5（11.10 定的评委，11.24 换成了 Vertex 上的 Gemini，见
+# configs/judge.yaml）。用它：命令行加 --judge-config configs/judge-claude.yaml，要 ANTHROPIC_API_KEY。
+# 它的评委版本和 configs/judge.yaml 的不一样：判出来的 judge.jsonl 不能和 Gemini 判的混在一个文件里，
+# 正式用它要先把 frozen.yaml 的 evaluation.judge_model / judge_version 改成它的（需要重跑评委那一步）。
+# 各项的意思见 configs/judge.yaml 和 configs/README.md“评委”一节。
+
+model: anthropic/claude-opus-5-5  # Inspect 的写法
+generate:  # 不设 temperature（新的 Claude 模型不接受）
+  max_tokens: 16000  # 思考也算在里面，给小了判定会被截断
+  reasoning_effort: medium  # Inspect 换成 Claude 的 effort
+model_args: {}
+runtime:
+  concurrency: 4
+  max_retries: null
+  timeout: null
