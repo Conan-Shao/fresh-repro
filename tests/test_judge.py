@@ -697,6 +697,14 @@ def test_run_judge_follows_the_given_settings(tmp_path, monkeypatch):
     assert sizes == [2, 1]
 
 
+def test_concurrency_comes_from_the_caller_or_the_settings():
+    from freshrepro.judge import _concurrency
+
+    spec = JudgeSpec(model="mockllm/model", runtime=Runtime(concurrency=3))
+    assert (_concurrency(None, spec), _concurrency(2, spec), _concurrency(None, None)) == (3, 2, 4)
+    assert _concurrency(0, spec) == 1  # 给了 0 也不当成没给：至少 1
+
+
 def test_cli_judge_takes_another_settings_file_and_a_model_override(tmp_path, monkeypatch, capsys):
     import freshrepro.judge as judge_mod
     from freshrepro.cli import main

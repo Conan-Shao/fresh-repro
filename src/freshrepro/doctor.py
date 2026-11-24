@@ -104,9 +104,11 @@ def _judge_checks(
 ) -> list[Check]:
     """评委（configs/judge.yaml）要的包、环境变量、凭据。"""
     from freshrepro import judge_spec
+    from freshrepro.judge import generate_config
 
     try:
         spec = judge_spec.load(judge_file)
+        generate_config(spec)  # generate 里写错的键 Inspect 的 GenerateConfig 才查得出来
     except judge_spec.JudgeSpecError as exc:
         return [Check("judge", "fail", str(exc).splitlines()[0])]
     try:

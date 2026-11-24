@@ -224,3 +224,7 @@ def test_an_unknown_provider_or_a_broken_file_is_reported(ready, tmp_path):
     checks = by_name(doctor.run_checks(**_judge(ready, tmp_path, "model: gpt-x\n")))
     assert checks["judge"].status == "fail" and "provider/model" in checks["judge"].detail
     assert doctor.exit_code(list(checks.values())) == 1
+    # generate 里写错的键：Inspect 的 GenerateConfig 才查得出来，doctor 也要报在评委这一项
+    typo = "model: anthropic/claude-opus-5-5\ngenerate:\n  max_tokenz: 16000\n"
+    checks = by_name(doctor.run_checks(**_judge(ready, tmp_path, typo)))
+    assert checks["judge"].status == "fail" and "max_tokenz" in checks["judge"].detail

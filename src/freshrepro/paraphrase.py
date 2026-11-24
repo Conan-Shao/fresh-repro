@@ -614,18 +614,14 @@ def make(
     runtime.concurrency。key 从环境变量读（要哪些看 doctor）。检查没过完的改写照样写（本人可以
     手改），问题列在 Made.problems 里；一次都没改写出来的不写。某题调用出错只记下来，别的照常改写。
     """
-    if model is None:
-        # 只在真要改写时导入：挑题、检查不用拉上 Inspect
-        from freshrepro.judge import get_judge, resolve
+    # 只在真要改写时导入：挑题、检查不用拉上 Inspect
+    from freshrepro.judge import _build, _concurrency
 
-        if model_name:
-            check_model(model_name)
-        spec = resolve(spec, model_name)
-        model = get_judge(spec)
-    check_model(str(model))
-    if concurrency is None:
-        concurrency = spec.runtime.concurrency if spec is not None else 4
-    sem = asyncio.Semaphore(max(concurrency, 1))
+    for name in (model_name, None if model is None else str(model)):
+        if name:
+            check_model(name)  # DeepSeek 的模型：报的是改写的原因
+    model, spec = _build(model, spec, model_name)  # 和评委一样建模型、取设置
+    sem = asyncio.Semaphore(_concurrency(concurrency, spec))
 
     async def one(td: TaskDir) -> Made:
         try:

@@ -306,8 +306,10 @@ def _build(model, spec, model_name) -> tuple[Model, JudgeSpec | None]:
 
 
 def _concurrency(concurrency: int | None, spec: JudgeSpec | None) -> int:
-    """同时调几次：给了就用给的（--concurrency），不然是设置的 runtime.concurrency。"""
-    return concurrency or (spec.runtime if spec else judge_spec.Runtime()).concurrency
+    """同时调几次：给了就用给的（--concurrency，至少 1），不然是设置的 runtime.concurrency。"""
+    if concurrency is not None:
+        return max(concurrency, 1)
+    return (spec.runtime if spec else judge_spec.Runtime()).concurrency
 
 
 def run_judge(
