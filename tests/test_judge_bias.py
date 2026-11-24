@@ -308,17 +308,24 @@ def test_verdicts_from_another_judge_version_are_refused(tmp_path):
     from inspect_ai.model import GenerateConfig
 
     from freshrepro.judge import judge_version
+    from freshrepro.judge_spec import JudgeSpec, load
 
     run_dir, tasks = _judged(tmp_path, runs=2)
     other = mock_model(config=GenerateConfig(max_tokens=123))
     with pytest.raises(JudgeError, match="judge version") as err:
         run_bias(run_dir, tasks, n=2, model=other)
-    assert judge_version("mockllm/model", GenerateConfig()) in str(err.value)
-    assert judge_version("mockllm/model", GenerateConfig(max_tokens=123)) in str(err.value)
+    mock = JudgeSpec(model="mockllm/model")
+    assert judge_version(mock) in str(err.value)
+    assert judge_version(JudgeSpec(model="mockllm/model", generate={"max_tokens": 123})) in str(
+        err.value
+    )
     assert not _bias_rows(run_dir)
-    # 不给模型对象时按默认生成参数（JUDGE_CONFIG）算版本，和 judge run 建的模型一样
+    # 不给模型对象时按评委设置（configs/judge.yaml 的生成参数）算版本，和 judge run 建的一样
     with pytest.raises(JudgeError, match="judge version"):
         run_bias(run_dir, tasks, n=2, model_name="mockllm/model")
+    assert judge_version(load().with_model("mockllm/model")) != judge_version(mock)
+    # 设置和判 judge.jsonl 的一样：版本对得上（这一步不建模型，抽到的都判过时也不调）
+    run_bias(run_dir, tasks, n=0, spec=mock)
 
 
 def test_verdicts_without_a_version_are_refused(tmp_path):
@@ -394,27 +401,29 @@ def test_render_says_what_the_numbers_mean(tmp_path):
 def test_cli_judge_bias(tmp_path, monkeypatch, capsys):
     from conftest import fix_record
 
-    import freshrepro.judge_bias as bias_mod
+    import freshrepro.judge as judge_mod
     from freshrepro.cli import main
-    from freshrepro.judge import JUDGE_CONFIG
+    from freshrepro.judge import generate_config
+    from freshrepro.judge_spec import load
 
-    # judge.jsonl 是 judge run 用默认生成参数（JUDGE_CONFIG）判的，和 CLI 建的评委同一个版本
+    # judge.jsonl 是 judge run 用评委设置的生成参数判的，和 CLI 建的评委同一个版本
     records = [run_record(f"aa-{1 + i // 2}", "dsh-code", 1 + i % 2, f2p=i % 3 != 0)
                for i in range(6)]  # fmt: skip
     run_dir, tasks = make_results(tmp_path, records)
     answers = [json.dumps({"verdict": VERDICTS[i % 3], "reason": "r"}) for i in range(6)]
-    run_judge(run_dir, tasks, model=mock_model(*answers, config=JUDGE_CONFIG), concurrency=1)
+    config = generate_config(load())
+    run_judge(run_dir, tasks, model=mock_model(*answers, config=config), concurrency=1)
     fix_dir, _ = make_results(tmp_path, [fix_record("aa-1", "dsh-code", 1)], run_id="f")
     seen = {}
 
-    def fake_get_model(name, config):
+    def fake_get_model(name, config, **model_args):
         seen["name"] = name
         return mock_model(*[json.dumps({"verdict": "partial", "reason": "r"})] * 8, config=config)
 
-    monkeypatch.setattr(bias_mod, "get_model", fake_get_model)
+    monkeypatch.setattr(judge_mod, "get_model", fake_get_model)
     args = ["judge", "bias", str(run_dir), str(fix_dir), "--tasks-dir", str(tasks), "-n", "4",
             "--seed", "3"]  # fmt: skip
-    # judge.jsonl 是 mockllm 判的：默认的 Opus 5.5 和它对不上，拒绝
+    # judge.jsonl 是 mockllm 判的：configs/judge.yaml 的 Opus 5.5 和它对不上，拒绝
     assert main(args) == 2
     assert "mockllm/model" in capsys.readouterr().err
     assert main([*args, "--model", "mockllm/model"]) == 0
