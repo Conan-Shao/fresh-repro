@@ -12,7 +12,7 @@
 
 | 阶段 | 做什么 | 谁 | 大概多久 | 费用 | 做完的标准 |
 | --- | --- | --- | --- | --- | --- |
-| 0 | 开机器、装环境、放 key | 本人 | 1 h | 云主机按量计费 | `docker run hello-world` 能跑，`uv run pytest` 全过，`uv run fresh-repro doctor` 没有 FAIL |
+| 0 | 开 Google Cloud 项目和虚拟机、装环境、放 key | 本人 | 1–1.5 h | 云主机按量计费，约 $0.7/小时，停机只收硬盘 | `docker run hello-world` 能跑，`uv run pytest` 全过，`uv run fresh-repro doctor` 没有 FAIL |
 | 1 | 基础镜像、出网网络 | Claude | 0.5 h | — | `egress check`：api.deepseek.com 通，github.com 不通 |
 | 2 | 录 DSH、OpenCode 的真实轨迹（1.2、1.3、1.5） | Claude | 1–2 h | 不到 $1 | 三个预设和 OpenCode 各跑通一次，轨迹进 fixtures/ |
 | 3 | 建 55 个题目镜像（4.1，50 道真实题目加 5 道玩具题） | Claude | 1–3 h | — | 全部 `ok` |
@@ -30,7 +30,62 @@
 
 ## 0. 开机器、装环境（本人）
 
-机器配置：16 核 / 32 GB / 200 GB SSD（最低 8 核 / 16 GB / 100 GB），Ubuntu 22.04 或 24.04，x86_64，不要 GPU；地域选新加坡（建镜像要访问 GitHub、PyPI、npm、Docker Hub、ghcr.io；Anthropic 的 API 不对香港开放）。
+云主机开在 Google Cloud 新加坡（11.24 定）：评委改用 Vertex AI 上的 Gemini，和云主机同一个账号、同一份账单，新账号送的试用额度两样都能抵；机器用自己的服务账号调 Vertex，不用放评委的 key。
+
+推荐配置：`c3d-highcpu-16`（16 vCPU / 32 GB），250 GB 平衡永久磁盘（pd-balanced），Ubuntu 24.04 LTS（x86/64），不要 GPU，地域 `asia-southeast1`（新加坡）。最低 8 核 / 16 GB / 100 GB。建镜像要访问 GitHub、PyPI、npm、Docker Hub、ghcr.io，新加坡都通（Anthropic 的 API 不对香港开放，备选的 Claude 评委也用得了）。按量计费大约 $0.7/小时，以创建页显示的为准；停机时只收硬盘的钱。
+
+### 0a. 账号和项目（控制台，约 15 分钟）
+
+1. 在 [Google Cloud 控制台](https://console.cloud.google.com/) 建一个项目（比如叫 fresh-repro），记下项目 ID（项目名下面那串，可能带数字后缀）。
+2. 试用账号升级成付费账号：结算 → 升级（激活完整账号）。试用账号同时最多开 8 个 vCPU，16 核的机器开不起来；升级以后剩下的试用额度还在，先花它。
+3. 设预算提醒：结算 → 预算和提醒，比如到 $100、$200 各提醒一次。
+4. 打开 Cloud Shell（控制台右上角的 `>_` 图标），这一节和下一节的 `gcloud` 命令都贴在那里跑，不用在自己电脑上装什么。先选项目、开两个 API（Compute Engine 和 Vertex AI）：
+
+```bash
+gcloud config set project <项目 ID>
+```
+
+```bash
+gcloud services enable compute.googleapis.com aiplatform.googleapis.com
+```
+
+5. 在 [Vertex AI Model Garden](https://console.cloud.google.com/vertex-ai/model-garden) 搜 Gemini 4 Argon，打开模型卡片：能用（要启用就点启用），顺便看一眼价格。评委用的是 `gemini-4-argon`。
+
+### 0b. 建虚拟机（Cloud Shell，约 5 分钟）
+
+1. 建机器：
+
+```bash
+gcloud compute instances create fresh-repro --zone=asia-southeast1-b --machine-type=c3d-highcpu-16 --image-family=ubuntu-2404-lts-amd64 --image-project=ubuntu-os-cloud --boot-disk-size=250GB --boot-disk-type=pd-balanced --scopes=cloud-platform
+```
+
+   - 报这个可用区没有 C3D：把 `asia-southeast1-b` 换成 `asia-southeast1-a` 或 `asia-southeast1-c`（后面几条命令跟着换）
+   - 报配额不够：IAM 和管理 → 配额，搜 C3D CPUs，把 asia-southeast1 的申请到 16 以上，批下来再建
+   - `--scopes=cloud-platform` 让机器上的程序能拿它的服务账号调 Google 的 API；具体能调什么，由下一步给的角色决定
+
+2. 给机器的服务账号加上 Vertex AI User 角色（评委调 Gemini 要它，只给这一个）：
+
+```bash
+PROJECT=$(gcloud config get-value project) && NUMBER=$(gcloud projects describe "$PROJECT" --format='value(projectNumber)') && gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${NUMBER}-compute@developer.gserviceaccount.com" --role=roles/aiplatform.user
+```
+
+3. 登录机器（也可以在控制台的虚拟机列表里点 SSH）：
+
+```bash
+gcloud compute ssh fresh-repro --zone=asia-southeast1-b
+```
+
+不用的时候停机，只收硬盘的钱；第 9 阶段挂机正式跑的时候别停。停机、再开：
+
+```bash
+gcloud compute instances stop fresh-repro --zone=asia-southeast1-b
+```
+
+```bash
+gcloud compute instances start fresh-repro --zone=asia-southeast1-b
+```
+
+### 0c. 装环境（在虚拟机里）
 
 1. 装 Docker Engine（官方的 apt 源），把自己的用户加进 `docker` 组，重新登录后检查：
 
@@ -38,31 +93,43 @@
 docker run --rm hello-world
 ```
 
-2. 装 uv（版本和 CI 一致，0.11.32）和 git，克隆仓库。仓库是私有的，云主机要能推送（结果要提交回来）：用 `gh auth login` 或者给这台机器加一个有写权限的 SSH key。
+2. 装 uv（版本和 CI 一致，0.11.32）、git 和 gh，登录 GitHub，克隆仓库。仓库是私有的，云主机要能推送（结果要提交回来）；IntelliPandora 还没公开的时候，`uv sync` 也要从 GitHub 拉它。`gh auth login` 之后跑一次 `gh auth setup-git`，git（连同 uv 拉依赖）就用 gh 的登录：
 
 ```bash
 curl -LsSf https://astral.sh/uv/0.11.32/install.sh | sh
 ```
 
 ```bash
+sudo apt-get install -y git gh && gh auth login && gh auth setup-git
+```
+
+```bash
 git clone https://github.com/Conan-Shao/fresh-repro.git && cd fresh-repro && uv sync --locked && uv run pytest -q
 ```
 
-3. 放 key：只放环境变量，不写进任何文件（CLAUDE.md）。DeepSeek 要先充值、设好用量提醒。评委要什么看 `configs/judge.yaml` 的 `model`（`doctor` 会按它列出来）：现在是 Claude，用 Anthropic API（按量付费，包月套餐不能用）。
+3. 放 key：只放环境变量，不写进任何文件（CLAUDE.md）。DeepSeek 要先充值、设好用量提醒：
 
 ```bash
 export DEEPSEEK_API_KEY=...   # 在你自己的 shell 里输入，别贴给 Claude
 ```
 
+评委要什么，`doctor` 按 `configs/judge.yaml` 的 `model` 列出来。用 Vertex 上的 Gemini 时设下面两个：它们不是密钥，可以写进 `~/.bashrc`；凭据就是虚拟机的服务账号（0b 第 2 步），什么都不用放。`gemini-4-argon` 按量付费只开了 `global`、`us`、`eu` 三个接入点，新加坡的机器调 `global` 就行：
+
+```bash
+export GOOGLE_CLOUD_PROJECT=<项目 ID> GOOGLE_CLOUD_LOCATION=global
+```
+
+`configs/judge.yaml` 还是 Claude 的时候（换成 Gemini 的 PR 合并以前），评委用 Anthropic API（按量付费，包月套餐不能用），要放它的 key：
+
 ```bash
 export ANTHROPIC_API_KEY=...  # 第 10 阶段才用到
 ```
 
-想让新开的 shell 也有，就写进只有你能读的 `~/.bashrc`（`chmod 600`），不要放进仓库目录。
+key 想让新开的 shell 也有，就写进只有你能读的 `~/.bashrc`（`chmod 600`），不要放进仓库目录。
 
 4. 装 Claude Code，开 Remote Control（PLAN 0.3），然后在网页版这边接上这台机器。
 
-5. 查一遍环境：第 0 阶段做完时不该有 FAIL；todo 是后面阶段的事（基础镜像、出网网络在第 1 阶段，题目镜像在第 3 阶段，评委的 key、项目和凭据在第 10 阶段），WARN 是低于推荐配置或版本和 CI 不一样，能跑但要留意。key 只看设没设，不会打印出来。评委那几项按 `configs/judge.yaml` 查：Inspect 要的包没装是 FAIL（`pyproject.toml` 和评委对不上），换了评委 `doctor` 跟着换。
+5. 查一遍环境：第 0 阶段做完时不该有 FAIL；todo 是后面阶段的事（基础镜像、出网网络在第 1 阶段，题目镜像在第 3 阶段，评委的 key、项目和凭据在第 10 阶段），WARN 是低于推荐配置或版本和 CI 不一样，能跑但要留意。key 只看设没设，不会打印出来。评委那几项按 `configs/judge.yaml` 查：Inspect 要的包没装是 FAIL（`pyproject.toml` 和评委对不上），换了评委 `doctor` 跟着换；在这台虚拟机上，Google 的凭据一项应该显示用的是虚拟机的服务账号。
 
 ```bash
 uv run fresh-repro doctor
@@ -330,7 +397,11 @@ grep -rln "sk-" logs/ trajectories/ || echo "no key found"
 tar czf fresh-repro-logs-$(date +%Y%m%d).tar.gz logs trajectories
 ```
 
-3. `uv run fresh-repro egress down`，确认东西都带走了，再关机或释放云主机（本人）。
+3. `uv run fresh-repro egress down`，确认东西都带走了，再删掉虚拟机（本人，在 Cloud Shell 里）。删了硬盘也跟着删，不再收钱；暂时还要用就只停机（第 0 阶段 0b），硬盘照收：
+
+```bash
+gcloud compute instances delete fresh-repro --zone=asia-southeast1-b
+```
 
 ## 第二步：安全风险（S.2、S.3）
 
