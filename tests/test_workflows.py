@@ -100,3 +100,23 @@ def test_fetch_for_3_3_runs_after_mining_within_the_same_deadline():
 
 def test_ci_only_reads():
     assert _load("ci.yml")["permissions"] == {"contents": "read"}
+
+
+# --- CI 省分钟数（私有仓库的 Actions 按分钟算钱）------------------------------------
+
+
+def test_ci_runs_on_pull_requests_and_by_hand_but_not_again_on_main():
+    # PR 上已经测过合进 main 以后的代码（GitHub 测的是 PR 和 main 的合并结果），合进 main 时
+    # 不再跑一遍；要在 main 上跑就手动触发
+    wf = _load("ci.yml")
+    assert set(wf["on"]) == {"pull_request", "workflow_dispatch"}
+    assert wf["concurrency"]["cancel-in-progress"] is True  # 同一个 PR 新推一次，旧的那次停掉
+
+
+def test_ci_runs_the_tests_in_parallel_with_a_pinned_plugin():
+    wf = _load("ci.yml")
+    (job,) = wf["jobs"].values()
+    (tests,) = [s for s in job["steps"] if "pytest" in s.get("run", "")]
+    # pytest-xdist 只在 CI 里临时装（uv run --with，不进 uv.lock），版本钉死；本地照样 uv run pytest
+    assert re.search(r"uv run --with pytest-xdist==\d+\.\d+\.\d+ pytest -q -n auto\b", tests["run"])
+    assert job["timeout-minutes"] <= 15

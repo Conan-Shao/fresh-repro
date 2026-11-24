@@ -1,10 +1,16 @@
-# 每个 PR 和推到 main 时跑：按锁文件装依赖、ruff、全部单测。只跑单测，不调任何模型。
+# 每个 PR 上跑：按锁文件装依赖、ruff、全部单测。只跑单测，不调任何模型。
+#
+# 私有仓库的 Actions 按分钟算钱，所以：
+# - 合进 main 时不再跑一遍：PR 上测的已经是 PR 合进 main 以后的代码。合并前 main 又动过（别的 PR
+#   先合了），先把 main 合进分支再推（PR 上会重跑），或者在 Actions 页手动对 main 跑一次（Run workflow）
+# - 单测分到几个进程并行跑（pytest-xdist，-n auto 按机器的核数）。它只在这里临时装，不进 uv.lock：
+#   改 uv.lock 会让缓存失效，CI 要重新从 GitHub 拉私有的 IntelliPandora，拉不下来。本地照样 uv run pytest
+# - 同一个 PR 新推一次，还在跑的旧的那次停掉
 name: CI
 
 on:
   pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,7 +22,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -29,5 +35,5 @@ jobs:
         run: uv run ruff check .
       - name: Format
         run: uv run ruff format --check .
-      - name: Tests
-        run: uv run pytest -q
+      - name: Tests (in parallel)
+        run: uv run --with pytest-xdist==3.8.0 pytest -q -n auto
