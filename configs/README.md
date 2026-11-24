@@ -64,6 +64,7 @@ LLM 评委的模型和生成参数。评委（`judge run`、`judge bias`、`judg
 | `generate` | Inspect 的 `GenerateConfig`：`max_tokens`（思考也算在里面）、`reasoning_effort`（各家通用的写法，Inspect 换成 Claude 的 effort、Gemini 的 thinking level）等。写错的键报错 | 算 |
 | `model_args` | 原样传给 Inspect 的 `get_model`，比如 Gemini 的 `safety_settings`。不能放 key | 算 |
 | `runtime` | `concurrency`（同时调几次，命令行 `--concurrency` 优先）、`max_retries`、`timeout`（秒）：只管怎么调，不影响回答 | 不算 |
+| `price` | 每百万 token 的美元价：`input`、`output`（思考按输出算）。`fresh-repro estimate` 估评委的钱用，不写就不估；以服务商的价格页为准 | 不算 |
 
 key 和项目 ID 不写在这里，只放环境变量；这个评委要哪些（包、环境变量、Google 的默认凭据），`fresh-repro doctor` 按 `model` 列出来。
 

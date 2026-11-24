@@ -39,6 +39,7 @@ def test_the_shipped_config_is_the_default_file():
     # 思考也算在 max_tokens 里，给小了判定会被截断；不设 temperature（新的 Claude 模型不接受）
     assert spec.generate == {"max_tokens": 16000, "reasoning_effort": "medium"}
     assert spec.model_args == {} and spec.runtime.concurrency == 4
+    assert (spec.price.input, spec.price.output) == (4.0, 20.0)  # estimate 估评委的钱用
 
 
 def test_every_judge_config_in_configs_loads():
@@ -59,6 +60,8 @@ def test_a_minimal_config_only_needs_the_model(tmp_path):
         (GOOD.replace("max_retries", "retries"), "retries"),
         (GOOD.replace("concurrency: 4", "concurrency: 0"), "concurrency"),
         (GOOD.replace("timeout: null", "timeout: 0"), "timeout"),
+        (GOOD + "price:\n  input: -1\n  output: 20\n", "price.input"),
+        (GOOD + "price:\n  input: 4\n  outptu: 20\n", "outptu"),
         (GOOD.replace("anthropic/claude-opus-5-5", "claude-opus-5-5"), "provider/model"),
         (GOOD.replace("anthropic/claude-opus-5-5", "''"), "provider/model"),
         (GOOD.replace("anthropic/claude-opus-5-5", "openai-api/ds/DeepSeek-V4"), "DeepSeek"),
