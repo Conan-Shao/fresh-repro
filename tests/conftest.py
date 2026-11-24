@@ -378,6 +378,14 @@ def mock_model(*answers: str, config=None):
     )
 
 
+def mock_judge_config(tmp_path, model="mockllm/model", extra=""):
+    """一份评委设置（configs/judge.yaml 的格式），模型是 mockllm：命令行加 --judge-config 指它，
+    评委版本就和 mock_model() 判的一样（模型名、默认生成参数）。"""
+    path = tmp_path / f"judge-{model.replace('/', '-')}.yaml"
+    path.write_text(f"model: {model}\n{extra}")
+    return path
+
+
 def make_results(tmp_path, records, patches=None, run_id="r1"):
     import json
 

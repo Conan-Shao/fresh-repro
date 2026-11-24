@@ -3,17 +3,22 @@
 一条命令把跑评测要的东西查一遍，缺什么列出来。每一项四种结果：
 
 - ok：好了
-- todo：后面的阶段才做（比如第 1 阶段建基础镜像、第 3 阶段建题目镜像、第 10 阶段才要评委的 key），
-  不算问题
+- todo：后面的阶段才做（比如第 1 阶段建基础镜像、第 3 阶段建题目镜像、第 10 阶段才要评委的 key、
+  项目和凭据），不算问题
 - warn：能跑，但低于推荐的配置（16 核 / 32 GB / 120 GB 空闲盘），或者版本和 CI 不一样
 - fail：第 0 阶段就该好的没好（Docker 不通、DeepSeek 的 key 没设、低于最低配置、
   frozen.yaml 和实际配置对不上）。有 fail 时退出码是 1
 
-key 只看设没设，不打印、不检查值。只读不写：不建镜像、不起网络。
+评委按 configs/judge.yaml 查（freshrepro.judge_spec.needs）：Inspect 这个服务商要的包没装是 fail
+（pyproject.toml 和评委对不上），环境变量、Google 的默认凭据（Vertex）没有是 todo。换了评委
+doctor 跟着换。
+
+key 只看设没设，不打印、不检查值。只读不写：不建镜像、不起网络，也不调评委（judge ping 才调）。
 """
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -58,6 +63,78 @@ def _disk_free(path: str) -> int:
     return shutil.disk_usage(path).free
 
 
+def _has_module(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):  # 父包都没装（找 google.genai 时 google 不在）
+        return False
+
+
+def _on_gce() -> bool:
+    """是不是 Google Compute Engine 的虚拟机：看 DMI 的产品名，不联网。"""
+    try:
+        return "Google" in Path("/sys/class/dmi/id/product_name").read_text()
+    except OSError:
+        return False
+
+
+def _google_credentials(env: Mapping[str, str], on_gce: Callable[[], bool]) -> Check:
+    """Vertex 用的 Google 默认凭据（ADC）找不找得到；不联网、不读凭据的内容。"""
+    name = "Google credentials"
+    if env.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip():
+        return Check(name, "ok", "GOOGLE_APPLICATION_CREDENTIALS is set")
+    if env.get("CLOUDSDK_CONFIG"):
+        gcloud = Path(env["CLOUDSDK_CONFIG"])
+    else:
+        gcloud = Path(env.get("HOME") or Path.home()) / ".config" / "gcloud"
+    if (gcloud / "application_default_credentials.json").is_file():
+        return Check(name, "ok", "from gcloud auth application-default login")
+    if on_gce():
+        return Check(name, "ok", "the VM's service account (it needs the Vertex AI User role)")
+    return Check(name, "todo", "none found; on the cloud host the VM's service account is used "
+                 "(stage 10)")  # fmt: skip
+
+
+def _judge_checks(
+    judge_file: Path,
+    root: Path,
+    env: Mapping[str, str],
+    has_module: Callable[[str], bool],
+    on_gce: Callable[[], bool],
+) -> list[Check]:
+    """评委（configs/judge.yaml）要的包、环境变量、凭据。"""
+    from freshrepro import judge_spec
+
+    try:
+        spec = judge_spec.load(judge_file)
+    except judge_spec.JudgeSpecError as exc:
+        return [Check("judge", "fail", str(exc).splitlines()[0])]
+    try:
+        shown = judge_file.resolve().relative_to(root.resolve())
+    except ValueError:
+        shown = judge_file
+    out = [Check("judge", "ok", f"{spec.model} ({shown})")]
+    need = judge_spec.needs(spec, dict(env))
+    if need is None:
+        out.append(Check("judge credentials", "warn", f"doctor does not know what the "
+                         f"{spec.provider} provider needs: see Inspect's docs"))  # fmt: skip
+        return out
+    if has_module(need.module):
+        out.append(Check("judge package", "ok", need.package))
+    else:
+        out.append(Check("judge package", "fail", f"{need.package} is not installed; the judge "
+                         "needs it: add it to pyproject.toml"))  # fmt: skip
+    for group in need.env:
+        name = " or ".join(group)
+        if any(env.get(var, "").strip() for var in group):
+            out.append(Check(name, "ok", "set"))
+        else:
+            out.append(Check(name, "todo", "not set; the judge needs it in stage 10"))
+    if need.adc:
+        out.append(_google_credentials(env, on_gce))
+    return out
+
+
 def _frozen_problems(root: Path) -> tuple[list[str], list[str]]:
     """(错误, 提醒)：fresh-repro frozen check 的结果。"""
     from freshrepro.frozen import check, load_frozen
@@ -91,6 +168,9 @@ def run_checks(
     disk_free: Callable[[str], int] = _disk_free,
     cpus: Callable[[], int | None] = os.cpu_count,
     memory: Callable[[], int] = _memory,
+    judge_file: Path | None = None,
+    has_module: Callable[[str], bool] = _has_module,
+    on_gce: Callable[[], bool] = _on_gce,
 ) -> list[Check]:
     """全部检查，按 runbook 的顺序。参数都是为了测试能换成假的。"""
     from freshrepro.frozen import FrozenError, load_frozen
@@ -151,9 +231,8 @@ def run_checks(
     deepseek = env.get("DEEPSEEK_API_KEY", "").strip()
     out.append(Check("DEEPSEEK_API_KEY", "ok", "set") if deepseek else Check(
         "DEEPSEEK_API_KEY", "fail", "not set: export it in your own shell (stage 0)"))  # fmt: skip
-    anthropic = env.get("ANTHROPIC_API_KEY", "").strip()
-    out.append(Check("ANTHROPIC_API_KEY", "ok", "set") if anthropic else Check(
-        "ANTHROPIC_API_KEY", "todo", "not set; the judge needs it in stage 10"))  # fmt: skip
+    judge_file = judge_file or root / "configs" / "judge.yaml"
+    out += _judge_checks(judge_file, root, env, has_module, on_gce)
 
     try:
         errors, warnings = _frozen_problems(root)

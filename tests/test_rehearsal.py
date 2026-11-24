@@ -158,27 +158,24 @@ def test_fake_trajectories_read_back(tmp_path, config):
     assert summarize(events).final
 
 
-def test_fake_judge_has_the_real_judge_version():
-    from freshrepro.judge import (
-        DEFAULT_MODEL,
-        JUDGE_CONFIG,
-        VERDICTS,
-        _model_version,
-        judge_version,
-        parse_verdict,
-    )
-    from freshrepro.trajectory_labels import LABELS, parse_label
+def test_fake_judge_has_the_real_judge_version(monkeypatch):
+    import freshrepro.judge as judge_mod
+    from freshrepro.judge import VERDICTS, _model_version, get_judge, judge_version, parse_verdict
+    from freshrepro.trajectory_labels import LABELS, PROMPT, parse_label
 
-    get = rehearsal.fake_get_model(rehearsal.verdict_reply, seed=0)
-    model = get(DEFAULT_MODEL, config=JUDGE_CONFIG)
-    assert str(model) == DEFAULT_MODEL and _model_version(model) == judge_version()
+    # 演练照常按评委设置建模型，只换掉 get_model：名字、生成参数和真评委一样
+    monkeypatch.setattr(judge_mod, "get_model", rehearsal.fake_get_model(None, seed=0))
+    model = get_judge()
+    assert str(model) == "anthropic/claude-opus-5-5" and _model_version(model) == judge_version()
     outputs = [asyncio.run(model.generate(f"prompt {i}")) for i in range(200)]
     verdicts = [parse_verdict(o.completion)[0] for o in outputs]
     assert set(VERDICTS) <= set(verdicts)
     assert asyncio.run(model.generate("prompt 7")).completion == outputs[7].completion
     assert all(o.usage.input_tokens > 0 for o in outputs)
-    labeler = rehearsal.fake_get_model(rehearsal.label_reply, seed=0)(DEFAULT_MODEL)
-    labels = [parse_label(asyncio.run(labeler.generate(f"p{i}")).completion)[0] for i in range(200)]
+    # 轨迹标签的提示给标签（评委、轨迹标注都从 get_judge 建，替身按提示分）
+    head = PROMPT.split("\n", 1)[0]
+    labels = [parse_label(asyncio.run(model.generate(f"{head}\np{i}")).completion)[0]
+              for i in range(200)]  # fmt: skip
     assert {x for x in labels if x} <= set(LABELS) and len(set(labels)) > 3
 
 
@@ -188,8 +185,9 @@ def test_the_api_keys_are_hidden_from_the_rehearsal(monkeypatch):
 
     monkeypatch.setenv("DEEPSEEK_API_KEY", "x")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "y")
+    monkeypatch.setenv("GOOGLE_API_KEY", "z")  # 评委换成 Gemini 也一样
     rehearsal.hide_keys()
-    assert "DEEPSEEK_API_KEY" not in os.environ and "ANTHROPIC_API_KEY" not in os.environ
+    assert not {"DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY"} & set(os.environ)
 
 
 def test_fake_human_labels_agree_as_often_as_asked():

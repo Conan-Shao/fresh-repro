@@ -157,3 +157,70 @@ def test_unreadable_config_or_tasks_are_reported_not_raised(ready, tmp_path):
     (tmp_path / "configs" / "frozen.yaml").write_text("frozen: [broken\n")
     checks = by_name(doctor.run_checks(**ready))
     assert checks["frozen.yaml"].status == "fail" and checks["uv"].status == "ok"
+
+
+# --- 评委（configs/judge.yaml）：按服务商查要什么，换评委 doctor 跟着换 --------------------
+
+
+def _judge(ready, tmp_path, text, **extra):
+    path = tmp_path / "judge.yaml"
+    path.write_text(text)
+    return {**ready, "judge_file": path, **extra}
+
+
+def test_the_judge_comes_from_configs_judge_yaml(ready):
+    checks = by_name(doctor.run_checks(**ready))
+    assert checks["judge"].status == "ok"
+    assert checks["judge"].detail.startswith("anthropic/claude-opus-5-5 (configs/judge.yaml)")
+    assert checks["judge package"].detail == "anthropic"  # Inspect 的 Claude 要它
+
+
+def test_a_gemini_judge_on_vertex_needs_project_location_and_credentials(ready, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    args = _judge(ready, tmp_path, "model: google/vertex/gemini-x\n",
+                  has_module=lambda name: False, on_gce=lambda: False)  # fmt: skip
+    args["env"] = {**args["env"], "HOME": str(home)}
+    checks = by_name(doctor.run_checks(**args))
+    assert "ANTHROPIC_API_KEY" not in checks  # 换了评委，不再要 Claude 的 key
+    # 包没装是 fail：pyproject.toml 和评委对不上，到第 10 阶段才发现就晚了
+    assert checks["judge package"].status == "fail"
+    assert "google-genai" in checks["judge package"].detail
+    assert checks["GOOGLE_CLOUD_PROJECT"].status == "todo"
+    assert checks["GOOGLE_CLOUD_LOCATION"].status == "todo"
+    assert checks["Google credentials"].status == "todo"
+    # 云主机上：包装了、两个变量设了，用虚拟机的服务账号（不用 key 文件）
+    args |= {"has_module": lambda name: name == "google.genai", "on_gce": lambda: True}
+    args["env"] |= {"GOOGLE_CLOUD_PROJECT": "p", "GOOGLE_CLOUD_LOCATION": "global"}
+    checks = by_name(doctor.run_checks(**args))
+    names = ("judge package", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "Google credentials")
+    assert {checks[n].status for n in names} == {"ok"}
+    assert "service account" in checks["Google credentials"].detail
+    # 自己的机器上 gcloud auth application-default login 留下的凭据也行
+    adc = home / ".config" / "gcloud" / "application_default_credentials.json"
+    adc.parent.mkdir(parents=True)
+    adc.write_text("{}")
+    args["on_gce"] = lambda: False
+    checks = by_name(doctor.run_checks(**args))
+    assert checks["Google credentials"].status == "ok"
+    assert "application-default" in checks["Google credentials"].detail
+
+
+def test_alternative_variables_are_one_check(ready, tmp_path):
+    args = _judge(ready, tmp_path, "model: google/gemini-x\n", has_module=lambda name: True)
+    checks = by_name(doctor.run_checks(**args))
+    assert checks["GOOGLE_API_KEY or GEMINI_API_KEY"].status == "todo"
+    args["env"] = {**args["env"], "GEMINI_API_KEY": "secret-value"}
+    checks = by_name(doctor.run_checks(**args))
+    assert checks["GOOGLE_API_KEY or GEMINI_API_KEY"].status == "ok"
+    assert "secret-value" not in "".join(c.detail for c in checks.values())  # 不打印值
+    assert "Google credentials" not in checks  # AI Studio 用 key，不用默认凭据
+
+
+def test_an_unknown_provider_or_a_broken_file_is_reported(ready, tmp_path):
+    checks = by_name(doctor.run_checks(**_judge(ready, tmp_path, "model: openai/gpt-x\n")))
+    assert checks["judge credentials"].status == "warn"
+    assert "openai" in checks["judge credentials"].detail
+    checks = by_name(doctor.run_checks(**_judge(ready, tmp_path, "model: gpt-x\n")))
+    assert checks["judge"].status == "fail" and "provider/model" in checks["judge"].detail
+    assert doctor.exit_code(list(checks.values())) == 1

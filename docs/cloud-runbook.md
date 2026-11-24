@@ -30,7 +30,7 @@
 
 ## 0. 开机器、装环境（本人）
 
-机器配置：16 核 / 32 GB / 200 GB SSD（最低 8 核 / 16 GB / 100 GB），Ubuntu 22.04 或 24.04，x86_64，不要 GPU；地域选香港或新加坡（建镜像要访问 GitHub、PyPI、npm、Docker Hub、ghcr.io）。
+机器配置：16 核 / 32 GB / 200 GB SSD（最低 8 核 / 16 GB / 100 GB），Ubuntu 22.04 或 24.04，x86_64，不要 GPU；地域选新加坡（建镜像要访问 GitHub、PyPI、npm、Docker Hub、ghcr.io；Anthropic 的 API 不对香港开放）。
 
 1. 装 Docker Engine（官方的 apt 源），把自己的用户加进 `docker` 组，重新登录后检查：
 
@@ -48,7 +48,7 @@ curl -LsSf https://astral.sh/uv/0.11.32/install.sh | sh
 git clone https://github.com/Conan-Shao/fresh-repro.git && cd fresh-repro && uv sync --locked && uv run pytest -q
 ```
 
-3. 放 key：只放环境变量，不写进任何文件（CLAUDE.md）。DeepSeek 要先充值、设好用量提醒；评委用的是 Anthropic API（按量付费，包月套餐不能用）。
+3. 放 key：只放环境变量，不写进任何文件（CLAUDE.md）。DeepSeek 要先充值、设好用量提醒。评委要什么看 `configs/judge.yaml` 的 `model`（`doctor` 会按它列出来）：现在是 Claude，用 Anthropic API（按量付费，包月套餐不能用）。
 
 ```bash
 export DEEPSEEK_API_KEY=...   # 在你自己的 shell 里输入，别贴给 Claude
@@ -62,7 +62,7 @@ export ANTHROPIC_API_KEY=...  # 第 10 阶段才用到
 
 4. 装 Claude Code，开 Remote Control（PLAN 0.3），然后在网页版这边接上这台机器。
 
-5. 查一遍环境：第 0 阶段做完时不该有 FAIL；todo 是后面阶段的事（基础镜像、出网网络在第 1 阶段，题目镜像在第 3 阶段，评委的 key 在第 10 阶段），WARN 是低于推荐配置或版本和 CI 不一样，能跑但要留意。key 只看设没设，不会打印出来。
+5. 查一遍环境：第 0 阶段做完时不该有 FAIL；todo 是后面阶段的事（基础镜像、出网网络在第 1 阶段，题目镜像在第 3 阶段，评委的 key、项目和凭据在第 10 阶段），WARN 是低于推荐配置或版本和 CI 不一样，能跑但要留意。key 只看设没设，不会打印出来。评委那几项按 `configs/judge.yaml` 查：Inspect 要的包没装是 FAIL（`pyproject.toml` 和评委对不上），换了评委 `doctor` 跟着换。
 
 ```bash
 uv run fresh-repro doctor
@@ -249,13 +249,19 @@ uv run fresh-repro run --config configs/dsh-code.yaml --track test --epochs $N -
 
 ## 10. 评委、盲标、出报告（6.3、6.2、6.4）
 
-1. 评委（Claude Opus 5.5，要 `ANTHROPIC_API_KEY`），四个写测试的结果目录逐个判；中途出错的，再跑同一条命令会补上：
+1. 评委的模型和生成参数在 `configs/judge.yaml`（现在是 Claude Opus 5.5，要 `ANTHROPIC_API_KEY`；换评委只改这个文件，见 [configs/README.md](../configs/README.md)“评委”一节）。先判一道固定的小题，看 key 设对没有、判不判得出三档（调一次模型；判不出时退出码 1，把回答原文打出来）：
+
+```bash
+uv run fresh-repro judge ping
+```
+
+再把四个写测试的结果目录逐个判；中途出错的，再跑同一条命令会补上。限流的话把 `configs/judge.yaml` 的 `runtime.concurrency` 调小（或者加 `--concurrency`），它不算进评委版本：
 
 ```bash
 uv run fresh-repro judge run results/formal-dsh-*-test results/formal-opencode-test
 ```
 
-`judge.jsonl` 每行记评委版本（`version`，评委提示、截断长度、模型、生成参数的指纹），应该和 `configs/frozen.yaml` 的 `evaluation.judge_version` 一样（`frozen check` 查代码和它对不对得上）。一个 `judge.jsonl` 里只放一个版本：里面已经有别的版本判的行（含加版本号以前、没有 `version` 的行）时 `judge run` 拒绝，不调模型、不动文件。真要换版本重判，先把旧的 `judge.jsonl` 挪开（改名留着，盲标和一致性可能还在引用它），再跑；盲标要对新版本重新算一致性。
+`judge.jsonl` 每行记评委版本（`version`，评委提示、截断长度、模型、生成参数的指纹），应该和 `configs/frozen.yaml` 的 `evaluation.judge_version` 一样（`frozen check` 查 `configs/judge.yaml` 和它对不对得上）。一个 `judge.jsonl` 里只放一个版本：里面已经有别的版本判的行（含加版本号以前、没有 `version` 的行）时 `judge run` 拒绝，不调模型、不动文件。真要换版本重判，先把旧的 `judge.jsonl` 挪开（改名留着，盲标和一致性可能还在引用它），再跑；盲标要对新版本重新算一致性。
 
 2. 抽样给本人盲标：四个写测试的结果目录一起，按（配置, F→P）分层抽 50 条，盲标文件写到 `--labels` 给的目录。本人在 `labels.tsv` 里填三档，不看评委结果：
 
@@ -271,7 +277,7 @@ uv run fresh-repro judge agreement --labels results/judge-formal
 
 输出和 `agreement.json` 里还记着评委版本（`judge_version`）。抽到的运行不是同一个评委版本判的时，`judge sample`、`judge agreement` 都拒绝。
 
-3. 失败轨迹标签（6.4）：评委（同一个 Claude Opus 5.5）看每次失败运行的轨迹，打一个主要标签（规划错误、调错工具、幻觉、死循环、过早结束、环境问题、其他），可以再加一个次要的；和规则的失败归因互补，规则只看判分结果。两项都标，所以八个结果目录都给（对照组没有轨迹，不给）。轨迹从 `trajectories/<run_id>/` 读（第 9 阶段 `fresh-repro run` 写的，`--trajectories-dir` 能改），重试过的只读最后一次（`run-<n>/`，不读 `run-<n>.attempt-<k>/`）。标签写进各自的 `results/<run_id>/judge/trajectories.jsonl`，每行带提示版本号和标签版本（提示、模型、生成参数的指纹，换了评委会重标，一致性和报告只用一个版本的标签）；中途出错的、轨迹缺了的，再跑同一条命令会补上，已经标过的不再标：
+3. 失败轨迹标签（6.4）：评委（同一份 `configs/judge.yaml`）看每次失败运行的轨迹，打一个主要标签（规划错误、调错工具、幻觉、死循环、过早结束、环境问题、其他），可以再加一个次要的；和规则的失败归因互补，规则只看判分结果。两项都标，所以八个结果目录都给（对照组没有轨迹，不给）。轨迹从 `trajectories/<run_id>/` 读（第 9 阶段 `fresh-repro run` 写的，`--trajectories-dir` 能改），重试过的只读最后一次（`run-<n>/`，不读 `run-<n>.attempt-<k>/`）。标签写进各自的 `results/<run_id>/judge/trajectories.jsonl`，每行带提示版本号和标签版本（提示、模型、生成参数的指纹，换了评委会重标，一致性和报告只用一个版本的标签）；中途出错的、轨迹缺了的，再跑同一条命令会补上，已经标过的不再标：
 
 ```bash
 uv run fresh-repro judge trajectories results/formal-dsh-* results/formal-opencode-*
@@ -454,7 +460,7 @@ N=5; P=8; for c in dsh-standard dsh-code dsh-minimal opencode; do uv run fresh-r
 
 写测试那一项正式跑完以后、第 11 阶段关机前。挑题、检查规则、抽查要看什么、结果怎么读见 [4.6-paraphrase.md](4.6-paraphrase.md)。
 
-1. 挑的题是不是最新的（显示 out of date 就加 `--write` 重挑，提交），然后调模型改写（要 `ANTHROPIC_API_KEY`），再检查，要求 0 problems：
+1. 挑的题是不是最新的（显示 out of date 就加 `--write` 重挑，提交），然后调模型改写（和评委同一份 `configs/judge.yaml`，key 也一样），再检查，要求 0 problems：
 
 ```bash
 uv run fresh-repro paraphrase pick && uv run fresh-repro paraphrase make && uv run fresh-repro paraphrase check

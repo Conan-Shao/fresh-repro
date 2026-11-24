@@ -60,9 +60,6 @@ DEFAULT_N = 10
 """挑几题（PLAN 4.6：挑 10 题）。"""
 MIN_PROSE = 200
 """正文（代码块以外）至少几个字符才挑：太短的 issue 没什么可改写。"""
-DEFAULT_MODEL = "anthropic/claude-opus-5-5"
-"""改写用的模型，和 6.3 的评委同一个（judge.DEFAULT_MODEL，单测核对）。不导入 judge：挑题、检查
-不用拉上 Inspect。被测的 agent 都用 DeepSeek，改写不用 DeepSeek 的模型（check_model）。"""
 DEFAULT_ATTEMPTS = 3
 LENGTH_BAND = (0.7, 1.4)
 LENGTH_SLACK = 80
@@ -518,14 +515,6 @@ def check_model(name: str) -> None:
         )
 
 
-def generate_config():
-    """和评委一样（judge.JUDGE_CONFIG）：Opus 5.5 一直在思考，思考也算进 max_tokens；
-    新的 Claude 模型不接受 temperature，不设。"""
-    from inspect_ai.model import GenerateConfig
-
-    return GenerateConfig(max_tokens=16_000, reasoning_effort="medium")
-
-
 @dataclass(frozen=True)
 class Made:
     """一题改写的结果。"""
@@ -612,24 +601,30 @@ def make(
     root: str | Path,
     *,
     model=None,
+    spec=None,
     model_name: str | None = None,
     attempts: int = DEFAULT_ATTEMPTS,
-    concurrency: int = 4,
+    concurrency: int | None = None,
     today: dt.date | None = None,
 ) -> list[Made]:
     """每道题调模型改写（rewrite），写进 root/<题目>--para/。调模型，只在云主机上跑。
 
-    model、model_name 都不给时用 DEFAULT_MODEL（要 ANTHROPIC_API_KEY）。检查没过完的改写照样写
-    （本人可以手改），问题列在 Made.problems 里；一次都没改写出来的不写。某题调用出错只记下来，
-    别的照常改写。
+    改写和 6.3 的评委用同一份设置：model 不给时按 spec（judge_spec.JudgeSpec，不给是
+    configs/judge.yaml）建模型（judge.get_judge），model_name 只换模型名；concurrency 不给用设置的
+    runtime.concurrency。key 从环境变量读（要哪些看 doctor）。检查没过完的改写照样写（本人可以
+    手改），问题列在 Made.problems 里；一次都没改写出来的不写。某题调用出错只记下来，别的照常改写。
     """
     if model is None:
-        from inspect_ai.model import get_model
+        # 只在真要改写时导入：挑题、检查不用拉上 Inspect
+        from freshrepro.judge import get_judge, resolve
 
-        model_name = model_name or DEFAULT_MODEL
-        check_model(model_name)
-        model = get_model(model_name, config=generate_config())
+        if model_name:
+            check_model(model_name)
+        spec = resolve(spec, model_name)
+        model = get_judge(spec)
     check_model(str(model))
+    if concurrency is None:
+        concurrency = spec.runtime.concurrency if spec is not None else 4
     sem = asyncio.Semaphore(max(concurrency, 1))
 
     async def one(td: TaskDir) -> Made:
@@ -651,7 +646,6 @@ def make(
 
 __all__ = [
     "DEFAULT_ATTEMPTS",
-    "DEFAULT_MODEL",
     "DEFAULT_N",
     "HUMAN",
     "LENGTH_BAND",

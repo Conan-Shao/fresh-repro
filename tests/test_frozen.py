@@ -196,10 +196,39 @@ def test_judge_model_is_frozen_too():
     changed = _with(frozen, "evaluation", judge_model="anthropic/claude-sonnet-5-5")
     errors, _ = check(changed, ROOT)
     assert any(
-        "evaluation.judge_model: the judge uses 'anthropic/claude-opus-5-5', "
+        "evaluation.judge_model: configs/judge.yaml uses 'anthropic/claude-opus-5-5', "
         "frozen says 'anthropic/claude-sonnet-5-5'" in e
         for e in errors
     )
+
+
+def test_changing_the_judge_settings_needs_frozen_yaml_updated(tmp_path, monkeypatch):
+    # 换评委只改 configs/judge.yaml：frozen check 报两项对不上，照提示改 frozen.yaml（需要重跑）
+    import freshrepro.frozen as frozen_mod
+    from freshrepro.judge import judge_version
+    from freshrepro.judge_spec import load as load_spec
+
+    frozen = load_frozen(FROZEN)
+    other = tmp_path / "judge.yaml"
+    other.write_text((ROOT / "configs" / "judge.yaml").read_text().replace(
+        "anthropic/claude-opus-5-5", "google/vertex/gemini-x"))  # fmt: skip
+    monkeypatch.setattr(frozen_mod, "JUDGE_FILE", other)  # 绝对路径：root / 它就是它
+    errors, _ = check(frozen, ROOT)
+    judge_errors = [e for e in errors if e.startswith("evaluation.judge_")]
+    assert len(judge_errors) == 2
+    assert "uses 'google/vertex/gemini-x'" in judge_errors[0]
+    assert judge_version(load_spec(other)) in judge_errors[1]
+    fixed = _with(frozen, "evaluation", judge_model="google/vertex/gemini-x",
+                  judge_version=judge_version(load_spec(other)))  # fmt: skip
+    assert not [e for e in check(fixed, ROOT)[0] if e.startswith("evaluation.judge_")]
+    # runtime 不算进版本：只调并发、重试，frozen.yaml 不用改
+    other.write_text((ROOT / "configs" / "judge.yaml").read_text().replace(
+        "concurrency: 4", "concurrency: 1"))  # fmt: skip
+    assert not [e for e in check(frozen, ROOT)[0] if e.startswith("evaluation.judge_")]
+    # 写坏了照样报出来，不抛
+    other.write_text("model: gpt-x\n")
+    (error,) = [e for e in check(frozen, ROOT)[0] if e.startswith("evaluation.judge_")]
+    assert "provider/model" in error and str(other) in error
 
 
 def test_judge_version_is_frozen_too(tmp_path):
@@ -210,8 +239,8 @@ def test_judge_version_is_frozen_too(tmp_path):
     assert frozen.evaluation.judge_version == judge_version()
     errors, _ = check(_with(frozen, "evaluation", judge_version="0123456789ab"), ROOT)
     assert any(
-        f"evaluation.judge_version: the judge prompt and settings are now {judge_version()}, "
-        "frozen says '0123456789ab'" in e
+        "evaluation.judge_version: the judge prompt and settings (configs/judge.yaml) are now "
+        f"{judge_version()}, frozen says '0123456789ab'" in e
         for e in errors
     )
     data = yaml.safe_load(FROZEN.read_text())

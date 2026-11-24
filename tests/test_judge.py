@@ -6,7 +6,15 @@ import shutil
 from pathlib import Path
 
 import pytest
-from conftest import TEST_PATCH, make_judged_results, make_results, mock_model, run_data, run_record
+from conftest import (
+    TEST_PATCH,
+    make_judged_results,
+    make_results,
+    mock_judge_config,
+    mock_model,
+    run_data,
+    run_record,
+)
 from inspect_ai.model import GenerateConfig, ModelOutput
 
 from freshrepro.judge import (
@@ -18,11 +26,16 @@ from freshrepro.judge import (
     check_model,
     cohen_kappa,
     judge_prompt,
+    judge_version,
     parse_verdict,
     run_judge,
     sample_for_labeling,
 )
+from freshrepro.judge_spec import JudgeSpec, JudgeSpecError, Runtime, load
 from freshrepro.results import PATCHES_FILE
+
+MOCK = JudgeSpec(model="mockllm/model")
+ON = '{"verdict": "on_target", "reason": "x"}'
 
 # --- 模型和回答 -----------------------------------------------------------------------
 
@@ -363,14 +376,12 @@ def test_a_fix_only_run_says_why_it_is_not_judged(tmp_path):
         run_judge(run_dir, tasks, model=mock_model())
 
 
-# --- 评委用 Claude Opus 5.5（11.10 本人定）---------------------------------------------------
+# --- 评委的设置在 configs/judge.yaml（judge_spec）；现在是 Claude Opus 5.5（11.10 本人定）-------
 
 
-def test_the_judge_is_claude_opus_by_default():
-    from freshrepro.judge import DEFAULT_MODEL
-
-    assert DEFAULT_MODEL == "anthropic/claude-opus-5-5"
-    check_model(DEFAULT_MODEL)
+def test_the_judge_comes_from_configs_judge_yaml():
+    assert load().model == "anthropic/claude-opus-5-5"
+    check_model(load().model)
 
 
 def test_the_claude_provider_loads_without_calling_it():
@@ -387,12 +398,12 @@ def test_generate_config_leaves_room_for_thinking(tmp_path, monkeypatch):
     run_dir, tasks = _three(tmp_path)
     seen = {}
 
-    def fake_get_model(name, config):
+    def fake_get_model(name, config, **model_args):
         seen.update(name=name, config=config)
         return mock_model('{"verdict": "on_target", "reason": "x"}', "?")
 
     monkeypatch.setattr(judge_mod, "get_model", fake_get_model)
-    run_judge(run_dir, tasks)  # 不给模型名：用默认的 Claude Opus 5.5
+    run_judge(run_dir, tasks)  # 不给设置：用 configs/judge.yaml 的 Claude Opus 5.5
     config = seen["config"]
     assert seen["name"] == "anthropic/claude-opus-5-5"
     # Opus 5.5 一直在思考，思考也算在 max_tokens 里：给小了回答会被截断
@@ -422,13 +433,15 @@ def test_cli_judge_run_defaults_to_claude_opus(tmp_path, monkeypatch, capsys):
     run_dir, tasks = make_results(tmp_path, [run_record("aa-1", "dsh-code", 1)])
     seen = {}
 
-    def fake_get_model(name, config):
+    def fake_get_model(name, config, **model_args):
         seen.update(name=name)
         return mock_model('{"verdict": "on_target", "reason": "x"}')
 
     monkeypatch.setattr(judge_mod, "get_model", fake_get_model)
     assert main(["judge", "run", str(run_dir), "--tasks-dir", str(tasks)]) == 0
-    assert seen["name"] == "anthropic/claude-opus-5-5"  # 不给 --model：一路用到默认的评委
+    assert seen["name"] == "anthropic/claude-opus-5-5"  # 不给 --judge-config：configs/judge.yaml
+    # 行里记的版本按设置算，就是 frozen.yaml 记的那个
+    assert {r["version"] for r in _rows(run_dir)} == {judge_version()}
     assert "judged 1 (unparsed 0, refused 0)" in capsys.readouterr().out
 
 
@@ -526,7 +539,8 @@ def test_cli_judge_across_result_dirs(tmp_path, monkeypatch, capsys):
         judge_mod, "get_model",
         lambda name, config: mock_model(*[json.dumps({"verdict": "partial", "reason": "r"})] * 20),
     )  # fmt: skip
-    assert main(["judge", "run", *map(str, dirs), "--tasks-dir", str(tasks)]) == 0
+    mock = ["--judge-config", str(mock_judge_config(tmp_path))]  # 和先判的那个目录同一个评委
+    assert main(["judge", "run", *map(str, dirs), "--tasks-dir", str(tasks), *mock]) == 0
     out = capsys.readouterr().out
     assert f"{dirs[0]}: judged 0" in out and f"{dirs[1]}: judged 20" in out
     labels = tmp_path / "L"
@@ -611,26 +625,183 @@ def test_cli_judge_skips_fix_and_lure_dirs(tmp_path, monkeypatch, capsys):
 
 def test_judge_version_fingerprints_prompt_settings_and_model(monkeypatch):
     import freshrepro.judge as judge_mod
-    from freshrepro.judge import DEFAULT_MODEL, JUDGE_CONFIG, judge_version
 
+    spec = load()
     v = judge_version()
     assert len(v) == 12 and all(c in "0123456789abcdef" for c in v)
-    assert judge_version(DEFAULT_MODEL, JUDGE_CONFIG) == v  # 默认就是 Opus 5.5 和它的生成参数
+    assert judge_version(spec) == v  # 不给就是 configs/judge.yaml 的评委
     assert judge_version() == v  # 不随调用变
-    assert judge_version("anthropic/claude-sonnet-5-5") != v
-    assert judge_version(config=GenerateConfig(max_tokens=8000, reasoning_effort="medium")) != v
+    assert judge_version(spec.with_model("anthropic/claude-sonnet-5-5")) != v
+    fewer = {"max_tokens": 8000, "reasoning_effort": "medium"}
+    assert judge_version(spec.model_copy(update={"generate": fewer})) != v
+    assert judge_version(spec.model_copy(update={"model_args": {"safety_settings": []}})) != v
     assert judge_version(max_chars=10_000) != v  # 截断长度改了，评委看到的就不一样
+    # runtime（并发、重试、超时）不影响回答：版本不变，以前的判定照样能用
+    calm = Runtime(concurrency=1, max_retries=2, timeout=600)
+    assert judge_version(spec.model_copy(update={"runtime": calm})) == v
     monkeypatch.setattr(judge_mod, "PROMPT", judge_mod.PROMPT.replace("one sentence", "a sentence"))
     assert judge_version() != v
+
+
+def test_the_version_from_the_settings_is_the_version_of_the_model_they_build(monkeypatch):
+    # judge.jsonl 每行记的（run_judge 按设置算）和直接给模型对象算的要一样
+    from freshrepro.judge import _model_version, get_judge
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-real-key")  # 只建客户端，不发请求
+    spec = load()
+    assert _model_version(get_judge(spec)) == judge_version(spec)
+    odd = JudgeSpec(model="mockllm/model", generate={"temperature": 1, "max_tokens": 7},
+                    runtime=Runtime(max_retries=2, timeout=60))  # fmt: skip
+    model = get_judge(odd)
+    assert (model.config.max_retries, model.config.timeout) == (2, 60)  # runtime 交给 Inspect
+    assert _model_version(model) == judge_version(odd)
+
+
+def test_a_typo_in_the_generate_settings_is_refused_before_any_call(tmp_path):
+    from freshrepro.judge import generate_config
+
+    typo = JudgeSpec(model="mockllm/model", generate={"max_tokenz": 3})
+    with pytest.raises(JudgeSpecError, match="max_tokenz"):
+        generate_config(typo)
+    run_dir, tasks = make_results(tmp_path, [run_record("aa-1", "dsh-code", 1)])
+    with pytest.raises(JudgeSpecError):
+        run_judge(run_dir, tasks, spec=typo)
+    assert not (run_dir / JUDGE_DIR / "judge.jsonl").exists()
+
+
+def test_run_judge_follows_the_given_settings(tmp_path, monkeypatch):
+    import asyncio
+
+    import freshrepro.judge as judge_mod
+
+    run_dir, tasks = make_results(tmp_path, [run_record("aa-1", "dsh-code", 1)])
+    spec = JudgeSpec(model="mockllm/other", generate={"max_tokens": 123},
+                     runtime=Runtime(concurrency=2))  # fmt: skip
+    seen, sizes = {}, []
+    real = asyncio.Semaphore
+
+    def fake_get_model(name, config, **model_args):
+        seen.update(name=name, config=config)
+        return mock_model(ON, ON)
+
+    monkeypatch.setattr(judge_mod, "get_model", fake_get_model)
+    monkeypatch.setattr(judge_mod.asyncio, "Semaphore", lambda n: sizes.append(n) or real(n))
+    run_judge(run_dir, tasks, spec=spec)
+    assert (seen["name"], seen["config"].max_tokens) == ("mockllm/other", 123)
+    assert sizes == [2]  # 不给 concurrency：照设置的 runtime.concurrency
+    (row,) = _rows(run_dir)
+    assert row["version"] == judge_version(spec)
+    other, _ = make_results(tmp_path, [run_record("aa-1", "dsh-code", 1)], run_id="r2")
+    run_judge(other, tasks, spec=spec, concurrency=1, model_name="mockllm/third")
+    assert seen["name"] == "mockllm/third" and seen["config"].max_tokens == 123  # 只换模型名
+    assert sizes == [2, 1]
+
+
+def test_cli_judge_takes_another_settings_file_and_a_model_override(tmp_path, monkeypatch, capsys):
+    import freshrepro.judge as judge_mod
+    from freshrepro.cli import main
+
+    seen = []
+
+    def fake_get_model(name, config, **model_args):
+        seen.append((name, config.max_tokens))
+        return mock_model(ON)
+
+    monkeypatch.setattr(judge_mod, "get_model", fake_get_model)
+    path = mock_judge_config(tmp_path, "mockllm/x", "generate:\n  max_tokens: 99\n")
+    first, tasks = make_results(tmp_path, [run_record("aa-1", "dsh-code", 1)], run_id="r1")
+    second, _ = make_results(tmp_path, [run_record("aa-1", "dsh-code", 1)], run_id="r2")
+    common = ["--tasks-dir", str(tasks), "--judge-config", str(path)]
+    assert main(["judge", "run", str(first), *common]) == 0
+    assert main(["judge", "run", str(second), *common, "--model", "mockllm/y"]) == 0
+    assert seen == [("mockllm/x", 99), ("mockllm/y", 99)]  # --model 只换模型名
+    capsys.readouterr()
+    # 写错的设置、DeepSeek 的模型：说清楚，退出码 2，一个模型都不建
+    path.write_text("model: mockllm/x\nruntime:\n  concurency: 2\n")
+    assert main(["judge", "run", str(first), *common]) == 2
+    assert str(path) in capsys.readouterr().err
+    path.write_text("model: mockllm/x\n")
+    assert main(["judge", "run", str(first), *common, "--model", "deepseek/v4"]) == 2
+    assert "DeepSeek" in capsys.readouterr().err and len(seen) == 2
+
+
+# --- judge ping：判一道固定的小题，换了评委先跑它 ------------------------------------------------
+
+
+def test_ping_judges_one_fixed_case(monkeypatch, capsys):
+    import freshrepro.judge as judge_mod
+    from freshrepro.cli import main
+    from freshrepro.judge import PING_ISSUE, PING_TESTS, ping
+
+    prompts = []
+
+    class Echo:
+        config = GenerateConfig()
+
+        def __str__(self):
+            return "mockllm/model"
+
+        async def generate(self, prompt):
+            prompts.append(prompt)
+            answer = '{"verdict": "on_target", "reason": "same"}'
+            return ModelOutput.from_content(model="m", content=answer)
+
+    result = ping(model=Echo())
+    assert (result["verdict"], result["reason"], result["error"]) == ("on_target", "same", None)
+    assert prompts == [judge_prompt(PING_ISSUE, PING_TESTS)]  # 和正式判定同一个提示
+    assert result["version"] == judge_version(MOCK)
+    monkeypatch.setattr(judge_mod, "get_model", lambda name, config: mock_model(ON))
+    assert main(["judge", "ping"]) == 0  # 不给设置：configs/judge.yaml
+    out = capsys.readouterr().out
+    assert f"version {judge_version()}" in out  # 版本按设置算：frozen.yaml 记的那个
+    assert "verdict on_target: x" in out
+
+
+@pytest.mark.parametrize(
+    ("output", "says"),
+    [
+        (ModelOutput.from_content(model="m", content="hmm"), "no verdict in the answer"),
+        (ModelOutput.from_content(model="m", content="", stop_reason="content_filter"), "refused"),
+        (RuntimeError("401 bad credentials"), "401 bad credentials"),
+    ],
+)
+def test_ping_fails_without_a_verdict(tmp_path, monkeypatch, capsys, output, says):
+    import freshrepro.judge as judge_mod
+    from freshrepro.cli import main
+
+    class Once:
+        config = GenerateConfig()
+
+        def __str__(self):
+            return "mockllm/model"
+
+        async def generate(self, prompt):
+            if isinstance(output, Exception):
+                raise output
+            return output
+
+    monkeypatch.setattr(judge_mod, "get_model", lambda name, config: Once())
+    assert main(["judge", "ping", "--judge-config", str(mock_judge_config(tmp_path))]) == 1
+    assert says in capsys.readouterr().err
+
+
+def test_ping_says_when_the_verdict_is_unexpected(tmp_path, monkeypatch, capsys):
+    import freshrepro.judge as judge_mod
+    from freshrepro.cli import main
+
+    partial = '{"verdict": "partial", "reason": "r"}'
+    monkeypatch.setattr(judge_mod, "get_model", lambda name, config: mock_model(partial))
+    assert main(["judge", "ping", "--judge-config", str(mock_judge_config(tmp_path))]) == 0
+    assert "verdict partial (expected on_target)" in capsys.readouterr().out
 
 
 class OpusLike:
     """名字和生成参数和真的评委一样，回答固定。"""
 
     def __init__(self):
-        from freshrepro.judge import JUDGE_CONFIG
+        from freshrepro.judge import generate_config
 
-        self.config = JUDGE_CONFIG
+        self.config = generate_config(load())
 
     def __str__(self):
         return "anthropic/claude-opus-5-5"
@@ -641,11 +812,9 @@ class OpusLike:
 
 
 def test_every_row_records_the_judge_version(tmp_path):
-    from freshrepro.judge import judge_version
-
     run_dir, tasks = _three(tmp_path)
     run_judge(run_dir, tasks, model=mock_model('{"verdict": "on_target", "reason": "x"}', "?"))
-    expected = judge_version("mockllm/model", GenerateConfig())
+    expected = judge_version(MOCK)
     assert {r["version"] for r in _rows(run_dir)} == {expected}  # no_tests 那行也记
     # 真的评委：版本就是 frozen.yaml 里记的那个（judge_version() 的默认值）
     other, tasks = make_results(tmp_path, [run_record("aa-1", "dsh-code", 1)], run_id="r2")
@@ -685,14 +854,12 @@ def test_rows_from_before_versions_count_as_another_version(tmp_path):
 
 
 def test_agreement_records_the_judge_version(tmp_path):
-    from freshrepro.judge import judge_version
-
     run_dir = make_judged_results(tmp_path)
     picked = sample_for_labeling(run_dir, tmp_path / "tasks", n=6, seed=0)
     judge = {(r["task"], r["config"], r["run"]): r["verdict"] for r in _rows(run_dir)}
     _label(run_dir, [judge[(p["task"], p["config"], p["run"])] for p in picked])
     result = agreement(run_dir, min_labels=6)
-    assert result["judge_version"] == judge_version("mockllm/model", GenerateConfig())
+    assert result["judge_version"] == judge_version(MOCK)
     assert result["judge_model"] == "mockllm/model"
     saved = json.loads((run_dir / JUDGE_DIR / "agreement.json").read_text())
     assert (saved["judge_version"], saved["judge_model"]) == (result["judge_version"],
