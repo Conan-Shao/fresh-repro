@@ -6,6 +6,7 @@ import shutil
 import yaml
 
 from freshrepro.cli import main
+from freshrepro.frozen import prompt_fingerprint
 
 
 def test_selfcheck_exit_codes(make_toy_task, capsys):
@@ -209,7 +210,8 @@ def test_run_resume_keeps_to_the_runs_tasks_and_count(make_toy_task, tmp_path, c
     assert main([*base, "--epochs", "2", "toy-calc"]) == 0
     runs = tmp_path / "results/r1/runs.jsonl"
     info = json.loads((tmp_path / "results/r1/run.json").read_text())
-    assert info == {"config": "oracle", "track": "test", "epochs": 2, "tasks": ["toy-calc"]}
+    assert info == {"config": "oracle", "track": "test", "epochs": 2, "tasks": ["toy-calc"],
+                    "prompt_sha256": prompt_fingerprint("test")}  # fmt: skip
     runs.write_text("".join(json.dumps(r) + "\n" for r in _rows(runs)[:1]))  # 第 2 次一行都没留下
     capsys.readouterr()
     # 不传题号、不传 --epochs：按 run.json 里原来的题和次数续
@@ -297,7 +299,32 @@ def test_run_resume_without_runs_jsonl_keeps_the_runs_tasks_and_count(
     rows = _rows(tmp_path / "results/r1/runs.jsonl")
     assert [(r["task"], r["run"]) for r in rows] == [("toy-calc", 1), ("toy-calc", 2)]
     assert json.loads((tmp_path / "results/r1/run.json").read_text()) == info
-    assert info == {"config": "oracle", "track": "test", "epochs": 2, "tasks": ["toy-calc"]}
+    assert info == {"config": "oracle", "track": "test", "epochs": 2, "tasks": ["toy-calc"],
+                    "prompt_sha256": prompt_fingerprint("test")}  # fmt: skip
+
+
+def test_run_json_records_the_prompt_and_resume_refuses_another(make_toy_task, tmp_path, capsys):
+    # P10（11.25 本人定）：run.json 记这一项提示模板的 sha256（和 frozen.yaml 的 prompt.* 同一个
+    # 指纹）；续跑时提示变了就拒绝，不让一个结果目录里混两版提示
+    cfg, common = _run_setup(make_toy_task, tmp_path)
+    base = ["run", "--config", str(cfg), "--run-id", "f1", "--track", "fix", "--fast", *common]
+    assert main(base) == 0
+    path = tmp_path / "results/f1/run.json"
+    info = json.loads(path.read_text())
+    assert info["prompt_sha256"] == prompt_fingerprint("fix") != prompt_fingerprint("test")
+    capsys.readouterr()
+    path.write_text(json.dumps({**info, "prompt_sha256": "0" * 64}))
+    resume = ["run", "--config", str(cfg), "--run-id", "f1", "--resume", "--fast", *common]
+    assert main(resume) == 2
+    err = capsys.readouterr().err
+    assert "fix prompt changed" in err and "000000000000" in err
+    assert prompt_fingerprint("fix")[:12] in err and "new --run-id" in err
+    assert json.loads(path.read_text())["prompt_sha256"] == "0" * 64  # 拒绝时不动 run.json
+    # 加指纹以前的 run.json 没有这一项：照旧续跑，也不补记（不知道当时用的是哪版）
+    path.write_text(json.dumps({k: v for k, v in info.items() if k != "prompt_sha256"}))
+    assert main(resume) == 0
+    assert "nothing to resume" in capsys.readouterr().out
+    assert "prompt_sha256" not in json.loads(path.read_text())
 
 
 def test_run_resume_takes_the_track_from_run_json(make_toy_task, tmp_path, capsys):
