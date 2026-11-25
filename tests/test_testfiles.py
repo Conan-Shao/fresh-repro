@@ -21,6 +21,12 @@ from freshrepro.testfiles import is_test_file
         ("pyproject.toml", False),
         ("tests.md", False),
         ("bin/tests", False),  # 名叫 tests 的文件不是 tests/ 目录
+        # 测试目录不分大小写（11.25 决定 P7）：fonttools 的测试在 Tests/ 下，数据文件也算测试
+        ("Tests/ttLib/data/font.ttx", True),
+        ("Tests/feaLib/builder_test.py", True),
+        ("lib/TESTS/case.json", True),
+        ("Lib/fontTools/ttLib/tables/_testtools.py", False),
+        ("bin/Tests", False),
     ],
 )
 def test_is_test_file(path, expected):

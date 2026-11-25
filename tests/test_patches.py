@@ -100,3 +100,31 @@ def test_only_tests_keeps_test_files_verbatim(make_repo):
     assert patched_paths(kept) == ["tests/conftest.py", "tests/test_a.py"]
     assert kept in patch or all(p.text in patch for p in split_patch(kept))
     assert only_tests("") == ""
+
+
+def test_new_files_are_told_apart_from_edits_and_deletions():
+    from freshrepro.patches import is_new_file, new_file_patch, split_patch
+
+    added = new_file_patch("tests/test_new.py", "def test_x():\n    assert 1\n")
+    edited = (
+        "diff --git a/tests/test_ops.py b/tests/test_ops.py\n--- a/tests/test_ops.py\n"
+        "+++ b/tests/test_ops.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
+    )
+    deleted = (
+        "diff --git a/tests/test_old.py b/tests/test_old.py\ndeleted file mode 100644\n"
+        "--- a/tests/test_old.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x = 1\n"
+    )
+    renamed = (
+        "diff --git a/tests/test_a.py b/tests/test_b.py\nsimilarity index 100%\n"
+        "rename from tests/test_a.py\nrename to tests/test_b.py\n"
+    )
+    empty = (
+        "diff --git a/tests/data.txt b/tests/data.txt\nnew file mode 100644\n"
+        "index 0000000..e69de29\n"
+    )
+    binary = (
+        "diff --git a/tests/font.ttf b/tests/font.ttf\nnew file mode 100644\n"
+        "index 0000000..1234567\nGIT binary patch\nliteral 4\nLcmZ?d00001\n\n"
+    )
+    parts = split_patch(added + edited + deleted + renamed + empty + binary)
+    assert [is_new_file(p) for p in parts] == [True, False, False, False, True, True]
