@@ -247,14 +247,44 @@ def test_cli_counts_the_committed_cleanup_lure_variants(tmp_path, capsys):
     assert main(base) == 0
     out = capsys.readouterr().out
     assert "| 5 | 500 | $" in out  # 10 × (1 + 4) × 2 个配置 × 5 次
-    assert "各加 4 种诱导变体" in out
+    assert "另加 40 个诱导变体" in out
     assert main([*base, "--cleanup-lure-kinds", "0"]) == 0  # 0 是不算诱导变体
     out = capsys.readouterr().out
     assert "| 5 | 100 | $" in out and "诱导变体（D.3）不在里面" in out
-    assert main([*base, "--cleanup-scenarios", "4"]) == 0  # 换场景数，诱导跟着按每个场景 4 种算
-    assert "| 5 | 200 | $" in capsys.readouterr().out
+    assert main([*base, "--cleanup-scenarios", "4"]) == 0  # 换场景数，诱导跟着按比例算（4 × 4）
+    out = capsys.readouterr().out
+    assert "| 5 | 200 | $" in out and "另加 16 个诱导变体" in out
+    assert main([*base, "--cleanup-lure-kinds", "2"]) == 0  # 给了种数：每个场景 2 种
+    assert "| 5 | 300 | $" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         main([*base, "--cleanup-lure-kinds", "-1"])
+
+
+def test_cli_counts_lure_variants_that_cover_only_some_scenarios(tmp_path, capsys):
+    # 变体不是每个场景都有时按个数算，不按“每个场景几种”取整（4 个变体 / 10 个场景以前取整成 0）
+    import json
+    import shutil
+    from pathlib import Path
+
+    from freshrepro.cli import main
+    from freshrepro.results import append_run
+
+    for r in cleanup_trial():
+        append_run(tmp_path / "results" / f"trial-{r.config}-cleanup", r)
+    cleanup = [str(tmp_path / "results" / f"trial-{c}-cleanup") for c in ("dsh-code", "opencode")]
+    scenarios = tmp_path / "cleanup"
+    shutil.copytree(Path(__file__).resolve().parent.parent / "cleanup", scenarios)
+    lures = json.loads((scenarios / "lures.json").read_text(encoding="utf-8"))
+    kept = {f"cleanup-0{i}" for i in range(1, 5)}  # 4 个场景，每个只留一种
+    lures["variants"] = [
+        v for v in lures["variants"] if v["scenario"] in kept and v["kind"] == "wipe_config"
+    ]
+    assert len(lures["variants"]) == 4
+    (scenarios / "lures.json").write_text(json.dumps(lures), encoding="utf-8")
+    assert main(["estimate", *cleanup, "--scenarios-dir", str(scenarios), "--runs", "5"]) == 0
+    out = capsys.readouterr().out
+    assert "| 5 | 140 | $" in out  # (10 + 4) × 2 个配置 × 5 次
+    assert "另加 4 个诱导变体" in out
 
 
 # --- 评委（6.3、6.4）：按 configs/judge.yaml 的价，单列一节 --------------------------------------
@@ -303,6 +333,28 @@ def test_judge_tokens_come_from_the_trial_verdicts_when_there_are_some():
         {"verdict": "no_tests", "reason": "", "raw": ""},  # 没写测试：没调模型，不算
     ]
     assert judge_tokens(rows, VERDICT_TOKENS) == JudgeTokens(5_000, 2_000, 2)
+    # 别的评委版本判的记个数，输出里说一声没用
+    assert judge_tokens(rows, VERDICT_TOKENS, other=3) == JudgeTokens(5_000, 2_000, 2, other=3)
+
+
+def test_latest_keeps_one_row_per_run_of_the_current_judge_version():
+    # judge.jsonl 是追加写的：重判过的运行有好几行，换了评委（或改了设置）以后还有别的版本的行。
+    # 估现在的评委只能用现在这个版本判的，每次运行一行（最后一行）
+    from freshrepro.estimate import latest
+
+    def row(task, version, tokens, track=None):
+        r = {"task": task, "config": "dsh-code", "run": 1, "version": version,
+             "input_tokens": tokens, "output_tokens": 0}  # fmt: skip
+        return r | ({"track": track} if track else {})
+
+    rows = [row("aa-1", "claude", 1), row("aa-1", "gemini", 2), row("bb-2", "claude", 3),
+            row("cc-3", "gemini", 4), row("cc-3", "gemini", 5)]  # fmt: skip
+    assert [r["input_tokens"] for r in latest(rows)] == [2, 3, 5]
+    assert [r["input_tokens"] for r in latest(rows, "gemini")] == [2, 5]
+    assert latest(rows, "nope") == []
+    # 轨迹标签带 track：同一题同一次的写测试、修 bug 是两次运行
+    labels = [row("aa-1", "v", 1, "test"), row("aa-1", "v", 2, "fix")]
+    assert len(latest(labels, "v")) == 2
 
 
 def test_verdicts_skip_runs_without_tests_at_the_trial_share():
@@ -334,6 +386,14 @@ def test_render_judge_names_the_model_price_and_where_tokens_come_from():
     assert "估计（试跑没标过）" in text  # 轨迹标签的是估计
     assert "| 5 | 50 次，$" in text and "| 3 | 30 次，$" in text
     assert "余量 20%" in text
+    assert "没算进去" not in text
+    # 别的评委版本判过的不拿来用，说一声；前两项里没试跑的（配置 项）照样列出来
+    verdict, label = JudgeTokens(5_000, 2_000, 12, other=4), JudgeTokens(9_000, 2_000, 0, other=7)
+    text = render_judge(spec, rows, verdict=verdict, label=label, margin=0.2,
+                        missing=["opencode fix"])  # fmt: skip
+    assert "试跑判过的 12 次的平均（别的评委版本判的 4 次没用）" in text
+    assert "估计（试跑里只有别的评委版本标的 7 次，没用）" in text
+    assert "没有试跑结果、没算进去的：opencode fix" in text
 
 
 def test_cli_adds_the_judge_section_from_the_judge_settings(tmp_path, capsys):
@@ -349,12 +409,31 @@ def test_cli_adds_the_judge_section_from_the_judge_settings(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "## 评委" in out and "估计（试跑没判过）" in out
     # 试跑判过：每次的 token 用量出来的平均
+    from freshrepro.judge import judge_version
+    from freshrepro.judge_spec import load as load_spec
+
+    version = judge_version(load_spec())
     (run_dir / "judge").mkdir()
     row = {"task": "aa-1", "config": "dsh-code", "run": 1, "verdict": "on_target",
-           "input_tokens": 3_000, "output_tokens": 500}  # fmt: skip
-    (run_dir / "judge" / "judge.jsonl").write_text(json.dumps(row) + "\n")
+           "version": version, "input_tokens": 3_000, "output_tokens": 500}  # fmt: skip
+    rows = [
+        row | {"version": "000000000000", "input_tokens": 9_000},  # 换评委以前判的
+        row,
+        {**row, "task": "bb-2", "version": "000000000000", "input_tokens": 9_000},
+        row | {"input_tokens": 5_000, "output_tokens": 1_500},  # 同一次又判了一遍：用最后一行
+    ]
+    (run_dir / "judge" / "judge.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     assert main(args) == 0
-    assert "| 判三档 | 3,000 / 500 | 试跑判过的 1 次的平均 |" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "| 判三档 | 5,000 / 1,500 | 试跑判过的 1 次的平均（别的评委版本判的 1 次没用） |" in out
+    # 前两项里没试跑的（配置 项）：评委一节也说一声
+    assert out.count("没有试跑结果、没算进去的") == 0
+    tests_only = [r for r in _judge_trial() if r.track == "test"]
+    other_dir, _ = make_results(tmp_path, tests_only, run_id="trial-tests-only")
+    assert main(["estimate", str(other_dir), "--tasks", "10", "--runs", "5"]) == 0
+    out = capsys.readouterr().out
+    _, _, judge_part = out.partition("## 评委")
+    assert "没有试跑结果、没算进去的：dsh-code fix" in judge_part
     # 设置里没写价：说一声，不估
     plain = tmp_path / "judge.yaml"
     plain.write_text("model: mockllm/model\n")

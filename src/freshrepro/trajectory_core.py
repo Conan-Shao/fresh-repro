@@ -53,13 +53,17 @@ def _row_key(row: dict) -> Key:
     return row["track"], row["task"], row["config"], row["run"]
 
 
-def load_rows(run_dir: str | Path) -> dict[Key, dict]:
-    """results/<run_id>/judge/trajectories.jsonl：每次运行最后一行（重标过的以新的为准）。"""
+def read_rows(run_dir: str | Path) -> list[dict]:
+    """results/<run_id>/judge/trajectories.jsonl 的每一行，按写进去的顺序（重标过的有好几行）。"""
     path = Path(run_dir) / JUDGE_DIR / LABELS_FILE
     if not path.exists():
-        return {}
-    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
-    return {_row_key(r): r for r in rows}
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+
+def load_rows(run_dir: str | Path) -> dict[Key, dict]:
+    """results/<run_id>/judge/trajectories.jsonl：每次运行最后一行（重标过的以新的为准）。"""
+    return {_row_key(r): r for r in read_rows(run_dir)}
 
 
 # --- 一致性 ---------------------------------------------------------------------------
@@ -171,5 +175,6 @@ __all__ = [
     "SHEET_TSV",
     "agreement",
     "load_rows",
+    "read_rows",
     "report_input",
 ]
