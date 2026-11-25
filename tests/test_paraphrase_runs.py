@@ -298,7 +298,7 @@ def test_variants_stay_out_of_the_main_tables_and_get_their_own_section():
     text = render(report)
     section = text[text.index("## test 集：防污染") :]
     assert "### 改写前后的 F→P" in section
-    assert "| dsh-code | 2 | 50.0%（0.0–100.0） | 100.0% | −50.0" in section
+    assert "| dsh-code | 2 | 50.0%（0.0 至 100.0） | 100.0% | −50.0" in section
     assert "| opencode | 2 | 100.0% | 100.0% | +0.0 |" in section
     assert text.index("## test 集：写测试") < text.index("## test 集：防污染")
     assert "docs/4.6-paraphrase.md" in section
