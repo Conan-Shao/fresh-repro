@@ -40,6 +40,7 @@ def test_the_shipped_config_is_the_default_file():
     # （Gemini 4 的默认档）；不设 temperature（Gemini 4 不认自定的值）
     assert spec.generate == {"max_tokens": 32768, "reasoning_effort": "medium"}
     assert spec.model_args == {} and spec.runtime.concurrency == 4
+    assert (spec.price.input, spec.price.output) == (4.0, 20.0)  # estimate 估评委的钱用
 
 
 def test_claude_stays_as_the_backup_judge():
@@ -47,6 +48,7 @@ def test_claude_stays_as_the_backup_judge():
     spec = load(ROOT / "configs" / "judge-claude.yaml")
     assert spec.model == "anthropic/claude-opus-5-5"
     assert spec.generate == {"max_tokens": 16000, "reasoning_effort": "medium"}
+    assert (spec.price.input, spec.price.output) == (4.0, 20.0)
 
 
 def test_every_judge_config_in_configs_loads():
@@ -67,6 +69,8 @@ def test_a_minimal_config_only_needs_the_model(tmp_path):
         (GOOD.replace("max_retries", "retries"), "retries"),
         (GOOD.replace("concurrency: 4", "concurrency: 0"), "concurrency"),
         (GOOD.replace("timeout: null", "timeout: 0"), "timeout"),
+        (GOOD + "price:\n  input: -1\n  output: 20\n", "price.input"),
+        (GOOD + "price:\n  input: 4\n  outptu: 20\n", "outptu"),
         (GOOD.replace("anthropic/claude-opus-5-5", "claude-opus-5-5"), "provider/model"),
         (GOOD.replace("anthropic/claude-opus-5-5", "''"), "provider/model"),
         (GOOD.replace("anthropic/claude-opus-5-5", "openai-api/ds/DeepSeek-V4"), "DeepSeek"),

@@ -10,8 +10,10 @@
 - model_args：原样传给 Inspect 的 get_model（比如 Gemini 的 safety_settings）。不能放 key：
   CLAUDE.md 规定 key 只从环境变量读
 - runtime：只管怎么调（并发、重试、超时），不影响回答
+- price：每百万 token 的美元价（输入、输出，输出含思考），fresh-repro estimate 估评委的钱用；
+  不写就不估
 - 评委版本（judge.judge_version、trajectory_labels.label_version）算 model、generate、model_args，
-  不算 runtime：调个并发、重试，以前的判定照样能用
+  不算 runtime 和 price：调个并发、改个价，以前的判定照样能用
 - needs：这个评委在云主机上要什么（Python 包、环境变量、Google 的默认凭据），doctor 按它查
 
 不导入 Inspect：doctor、frozen check 读它不用拉上 Inspect。
@@ -69,6 +71,16 @@ class Runtime(BaseModel):
                                   ("timeout", self.timeout)) if v is not None}  # fmt: skip
 
 
+class Price(BaseModel):
+    """每百万 token 的美元价（estimate 估评委的钱用）。不影响回答，不算进评委版本。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    input: float = Field(ge=0)
+    output: float = Field(ge=0)
+    """输出的价；思考也按输出算。"""
+
+
 class JudgeSpec(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -76,6 +88,7 @@ class JudgeSpec(BaseModel):
     generate: dict[str, Any] = {}
     model_args: dict[str, Any] = {}
     runtime: Runtime = Runtime()
+    price: Price | None = None
 
     @field_validator("model")
     @classmethod
@@ -190,6 +203,7 @@ __all__ = [
     "JudgeSpec",
     "JudgeSpecError",
     "Needs",
+    "Price",
     "Runtime",
     "load",
     "needs",

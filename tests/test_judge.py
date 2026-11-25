@@ -31,7 +31,7 @@ from freshrepro.judge import (
     run_judge,
     sample_for_labeling,
 )
-from freshrepro.judge_spec import JudgeSpec, JudgeSpecError, Runtime, load
+from freshrepro.judge_spec import JudgeSpec, JudgeSpecError, Price, Runtime, load
 from freshrepro.results import PATCHES_FILE
 
 MOCK = JudgeSpec(model="mockllm/model")
@@ -653,6 +653,8 @@ def test_judge_version_fingerprints_prompt_settings_and_model(monkeypatch):
     # runtime（并发、重试、超时）不影响回答：版本不变，以前的判定照样能用
     calm = Runtime(concurrency=1, max_retries=2, timeout=600)
     assert judge_version(spec.model_copy(update={"runtime": calm})) == v
+    # price 只用来估钱（fresh-repro estimate），也不算
+    assert judge_version(spec.model_copy(update={"price": Price(input=1, output=2)})) == v
     monkeypatch.setattr(judge_mod, "PROMPT", judge_mod.PROMPT.replace("one sentence", "a sentence"))
     assert judge_version() != v
 
