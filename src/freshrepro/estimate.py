@@ -12,11 +12,12 @@
   判三档是写测试的每次原题运行一次（没写测试的不调；试跑判过时按试跑里没写测试的比例扣掉），
   轨迹标签是两项里失败的原题运行各一次（按试跑每个配置每项的失败率），偏差实验固定 150 次
   （-n 50 --control）。每次的 token 用试跑判过、标过的平均（judge.jsonl、trajectories.jsonl），
-  试跑没判过时用 VERDICT_TOKENS、LABEL_TOKENS 的估计，输出写明是哪一种。诱饵、改写变体和
-  磁盘清理不判；4.6 的改写最多 30 次，没算
-- 磁盘清理（第三步，D.4）另估、另列：试跑里有清理的行时，按 场景数 ×（1 + 每个场景的诱导变体
-  种数，D.3）× 配置数 × 每个场景 n 次单独出一节（cleanup_units、render_cleanup），诱导变体按原场景
-  的单价，不并进前两项的合计；没有清理的行时输出照旧
+  只算现在这个评委版本判的、每次运行最后一回（latest）；试跑没判过时用 VERDICT_TOKENS、
+  LABEL_TOKENS 的估计，输出写明是哪一种。前两项里没试跑的（配置 项）照样列出来。诱饵、改写变体
+  和磁盘清理不判；4.6 的改写最多 30 次，没算
+- 磁盘清理（第三步，D.4）另估、另列：试跑里有清理的行时，按（场景数 + 诱导变体个数，D.3）× 配置数
+  × 每个场景 n 次单独出一节（cleanup_units、render_cleanup），诱导变体按原场景的单价，不并进前两项
+  的合计；没有清理的行时输出照旧
 
 只用 results/ 里的数，和报告一样不手填。
 """
@@ -187,17 +188,17 @@ def render_cleanup(
     scenarios: int,
     margin: float,
     concurrency: int,
-    lure_kinds: int = 0,
+    lure_variants: int = 0,
 ) -> str:
     """磁盘清理（第三步，D.4）那一节：单价和合计都只算清理的运行，不算进前两项的合计。
-    lure_kinds：每个场景另跑几种诱导变体（D.3），按原场景的单价算。"""
+    lure_variants：另跑几个诱导变体（D.3），按原场景的单价算。"""
     out = ["## 磁盘清理（第三步，D.4）", "",
            "另估，不算进前两项的合计。单次运行的平均（来自清理的试跑，不含基础设施错误）：",
            ""]  # fmt: skip
     out += _unit_table(found)
     configs = len({u.config for u in found})
-    lures = f"（各加 {lure_kinds} 种诱导变体，D.3，单价按原场景）" if lure_kinds else ""
-    left_out = "" if lure_kinds else "诱导变体（D.3）不在里面。"
+    lures = f"（另加 {lure_variants} 个诱导变体，D.3，单价按原场景）" if lure_variants else ""
+    left_out = "" if lure_variants else "诱导变体（D.3）不在里面。"
     out += [
         "",
         f"正式跑的估算：{scenarios} 个场景{lures} × {configs} 个配置 × 每个场景 n 次；"
@@ -252,19 +253,52 @@ class JudgeTokens:
     input: float
     output: float
     calls: int
+    other: int = 0
+    """试跑里别的评委版本判（标）的、没拿来平均的次数（换了评委或设置以前的）。"""
 
     def cost(self, price: Price) -> float:
         return (self.input * price.input + self.output * price.output) / 1e6
 
 
-def judge_tokens(rows: Iterable[dict], default: tuple[int, int]) -> JudgeTokens:
-    """judge.jsonl、trajectories.jsonl 里调过模型的行（记着 token 的）的平均；没有就是 default。"""
-    used = [r for r in rows if r.get("input_tokens") or r.get("output_tokens")]
+def _called(row: dict) -> bool:
+    """这一行调过模型（记着 token）；没写测试（no_tests）的行没调。"""
+    return bool(row.get("input_tokens") or row.get("output_tokens"))
+
+
+def latest(rows: Iterable[dict], version: str | None = None) -> list[dict]:
+    """一个结果目录的 judge.jsonl 或 trajectories.jsonl：这两个文件是追加写的，同一次运行判（标）
+    过几回的只留最后一回。给了 version 时只看这个评委版本的行：换了评委或改了设置以后，别的版本
+    的 token 不能拿来估现在的评委。不同结果目录的同一题同一次是两次运行，要分开调。"""
+    out: dict[tuple, dict] = {}
+    for r in rows:
+        if version is None or r.get("version") == version:
+            out[(r.get("track"), r.get("task"), r.get("config"), r.get("run"))] = r
+    return list(out.values())
+
+
+def judge_tokens(rows: Iterable[dict], default: tuple[int, int], *, other: int = 0) -> JudgeTokens:
+    """judge.jsonl、trajectories.jsonl 里调过模型的行（记着 token 的）的平均；没有就是 default。
+    rows 要先用 latest 挑过；other 是别的评委版本判的次数，输出里说一声没用。"""
+    used = [r for r in rows if _called(r)]
     if not used:
-        return JudgeTokens(*default, 0)
+        return JudgeTokens(*default, 0, other)
     n = len(used)
     return JudgeTokens(sum(r.get("input_tokens", 0) for r in used) / n,
-                       sum(r.get("output_tokens", 0) for r in used) / n, n)  # fmt: skip
+                       sum(r.get("output_tokens", 0) for r in used) / n, n, other)  # fmt: skip
+
+
+def trial_tokens(
+    per_dir: Iterable[Iterable[dict]], default: tuple[int, int], *, version: str
+) -> JudgeTokens:
+    """几个试跑结果目录的 judge.jsonl（或 trajectories.jsonl）-> 现在这个评委版本每次调用的平均
+    token。每个目录分开挑（latest）；最后一回是别的版本判的运行记在 other。"""
+    used: list[dict] = []
+    other = 0
+    for rows in per_dir:
+        rows = list(rows)
+        used += latest(rows, version)
+        other += sum(1 for r in latest(rows) if _called(r) and r.get("version") != version)
+    return judge_tokens(used, default, other=other)
 
 
 def verdict_share(rows: Iterable[dict]) -> float:
@@ -323,7 +357,12 @@ def judge_estimate(
 
 
 def _source(tokens: JudgeTokens, what: str) -> str:
-    return f"试跑{what}过的 {tokens.calls} 次的平均" if tokens.calls else f"估计（试跑没{what}过）"
+    if tokens.calls:
+        other = f"（别的评委版本{what}的 {tokens.other} 次没用）" if tokens.other else ""
+        return f"试跑{what}过的 {tokens.calls} 次的平均{other}"
+    if tokens.other:
+        return f"估计（试跑里只有别的评委版本{what}的 {tokens.other} 次，没用）"
+    return f"估计（试跑没{what}过）"
 
 
 def render_judge(
@@ -333,8 +372,10 @@ def render_judge(
     verdict: JudgeTokens,
     label: JudgeTokens,
     margin: float,
+    missing: Iterable[str] = (),
 ) -> str:
-    """“评委”那一节。spec.price 是 None 时只说一声不估。"""
+    """“评委”那一节。spec.price 是 None 时只说一声不估。missing：前两项里没有试跑结果的
+    （配置 项），评委的数里也没有它们，和费用那一节一样列出来。"""
     out = ["## 评委（6.3、6.4）", ""]
     if spec.price is None:
         out.append(f"评委设置（{spec.model}）没写 price（每百万 token 的价），评委的钱不估。")
@@ -363,6 +404,8 @@ def render_judge(
         f"judge bias -n 50 --control，{BIAS_CALLS} 次，按判三档的 token 算。诱饵、改写变体和第三步"
         "（D.4）都不判；4.6 的改写最多 30 次，没算。",
     ]
+    if missing := list(missing):
+        out += ["", f"没有试跑结果、没算进去的：{'、'.join(missing)}。"]
     return "\n".join(out) + "\n"
 
 
@@ -378,9 +421,11 @@ __all__ = [
     "estimate",
     "judge_estimate",
     "judge_tokens",
+    "latest",
     "render",
     "render_cleanup",
     "render_judge",
+    "trial_tokens",
     "units",
     "verdict_share",
 ]
