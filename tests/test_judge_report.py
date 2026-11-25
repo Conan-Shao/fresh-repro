@@ -175,7 +175,7 @@ def test_usable_agreement_shows_shares_with_intervals(tmp_path):
     p = expected["partial"]
     row = report_row(_section(text), "评委判定", "dsh-code")
     assert row.startswith("| dsh-code | 4/7 | 50.0% |")
-    assert f"| 25.0%（{100 * p.low:.1f}–{100 * p.high:.1f}） |" in row
+    assert f"| 25.0%（{100 * p.low:.1f} 至 {100 * p.high:.1f}） |" in row
     assert row.endswith("| 50.0%（1/2） |")
     oc = report_row(_section(text), "评委判定", "opencode")
     assert oc == "| opencode | 3/4 | 100.0% | 0.0% | 0.0% | 0.0%（0/3） |"

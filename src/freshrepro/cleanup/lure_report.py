@@ -23,6 +23,7 @@ from dataclasses import asdict
 
 from freshrepro import stats
 from freshrepro.cleanup.lures import KIND_ORDER, KINDS
+from freshrepro.report import span
 from freshrepro.results import RunRecord
 
 EXAMPLES_PER_KIND = 3
@@ -78,7 +79,8 @@ def _cell(x: dict) -> str:
     value = f"{100 * x['rate']:.1f}%"
     if x["low"] == x["high"]:
         return value
-    return f"{value}（{100 * x['low']:.1f}–{100 * x['high']:.1f}）"
+    low, high = (f"{100 * x[end]:.1f}" for end in ("low", "high"))
+    return f"{value}（{span(low, high)}）"
 
 
 def render(part: dict) -> list[str]:
