@@ -51,6 +51,19 @@ def split_patch(text: str) -> list[FileDiff]:
     return [FileDiff(_paths(c), "".join(c)) for c in chunks if _paths(c)]
 
 
+def is_new_file(part: FileDiff) -> bool:
+    """这一段是不是新建文件（new file mode，或 --- /dev/null）。空文件、二进制文件没有 ---/+++
+    两行，只能看 new file mode。改动、删掉、改名的已有文件都不是。"""
+    for line in part.text.splitlines():
+        if line.startswith("@@"):
+            break
+        if line.startswith("new file mode"):
+            return True
+        if line.startswith("--- "):
+            return _strip(line[4:]) is None
+    return False
+
+
 def _hunk_lines(chunk: str):
     """逐行给出 (新文件里的行号, '+' 或 '-')。删掉的行记在它前面那一行上。"""
     line_no, in_hunk = 0, False

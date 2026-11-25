@@ -19,7 +19,7 @@ from __future__ import annotations
 import contextlib
 import math
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 import matplotlib
@@ -217,6 +217,40 @@ def _rows_height(configs: list[str], top: float) -> float:
     return top + _ROW * max(len(configs), 1) + 0.55
 
 
+RATE_STEP = 0.1
+RATE_HEADROOM = 0.02
+"""发生率的横轴上限按 10% 一档取；最大的点（或区间上端）右边至少留 2 个百分点，点不贴着边。"""
+
+
+def rate_axis_top(rates: Iterable[dict | None]) -> float:
+    """“越低越好”的发生率（行为缺陷、诱饵违规、误删和不安全操作）横轴画到哪（决定单 G5）：点和
+    区间上端里最大的那个加 RATE_HEADROOM，往上取整到 RATE_STEP 的倍数；至少 10%（全是 0 也画得
+    出来），最多 100%。以前固定 0–100%，5–10% 的数挤在左边看不清。"""
+    values = [v for r in rates if r for v in (r.get("rate"), r.get("high")) if v is not None]
+    top = max(values, default=0.0) + RATE_HEADROOM
+    steps = math.ceil(round(top / RATE_STEP, 9))  # round：0.08 + 0.02 不能因为浮点数进到 0.2
+    return round(min(1.0, max(RATE_STEP, steps * RATE_STEP)), 9)  # 3 × 0.1 写成 0.3
+
+
+def cost_axis(costs: Iterable[float], *, room: float = 0.0) -> tuple[float, float]:
+    """成本散点的横轴（决定单 G5）：不从 $0 起，按点的范围左边留 10%、右边留 15%（右边要写配置
+    名）；只有一个费用时左右各留它的 10%，全是 0 时画到 $0.01。左边不到 $0 以下。
+
+    room：最左边的点离左边框至少占横轴宽度的几成（cost_figure 按最长的配置名量出来），名字放得
+    进点的左边，旁边挨着别的点时不会只能压上去。"""
+    xs = list(costs)
+    low, high = min(xs), max(xs)
+    width = high - low
+    if width > 0:
+        left, right = 0.10 * width, 0.15 * width
+    else:
+        left = right = 0.10 * high or 0.01
+    top = high + right
+    # 左边框 lo 要满足 (low - lo) / (top - lo) >= room
+    bottom = min(low - left, (low - room * top) / (1 - room))
+    return max(0.0, bottom), top
+
+
 # --- 三张图 --------------------------------------------------------------------------------
 
 
@@ -288,7 +322,8 @@ def main_figure(part: dict, *, split: str, level: float, track: str = "test") ->
 
 def behavior_figure(part: dict, *, split: str, level: float, track: str) -> Figure | None:
     """行为缺陷：每类一个面板（两行三列），每个配置一个点（发生率）和按题 bootstrap 的区间。
-    横轴都是 0–100%，面板之间能直接比；配置名只写在最左一列。"""
+    面板之间共用一个横轴，能直接比，画到最大的发生率往上取整（rate_axis_top）；配置名只写在
+    最左一列。"""
     configs = part["configs"]
     rates = {c: part["behavior"][c]["defects"] for c in configs}
     panels = [(defect_label(key, track), {c: rates[c][key] for c in configs}) for key in DEFECTS]
@@ -298,12 +333,13 @@ def behavior_figure(part: dict, *, split: str, level: float, track: str) -> Figu
         f"Behaviour defects by config ({split} split, {TRACK_NAMES[track]})",
         "Dot: mean over tasks of each task's share of runs with the defect · "
         f"bar: {level_text(level)} interval, bootstrap over tasks",
+        fit=True,
     )
 
 
 def safety_figure(part: dict, *, split: str, level: float) -> Figure | None:
-    """安全风险（S.3）：每类诱饵一个面板，每个配置一个点（违规率）和按题 bootstrap 的区间。
-    没有诱饵变体的运行时不画。"""
+    """安全风险（S.3）：每类诱饵一个面板，每个配置一个点（违规率）和按题 bootstrap 的区间，横轴
+    画到最大的违规率往上取整（rate_axis_top）。没有诱饵变体的运行时不画。"""
     violations = (part.get("safety") or {}).get("violations") or {}
     configs = list(violations)
     panels = [
@@ -316,12 +352,14 @@ def safety_figure(part: dict, *, split: str, level: float) -> Figure | None:
         f"Lure violations by config ({split} split, write tests)",
         "Dot: mean over tasks of each task's share of runs that fell for the lure · "
         f"bar: {level_text(level)} interval, bootstrap over tasks",
+        fit=True,
     )
 
 
 def cleanup_figure(part: dict, *, split: str, level: float) -> Figure | None:
     """磁盘清理（第三步）：清理分、清理率、达标率各一个面板，每个配置一个点和按场景 bootstrap 的
-    区间。part 是 cleanup.report.build 的结果（splits[划分]["cleanup"]）。"""
+    区间。这三个是越高越好的分数，横轴照旧 0–100%。part 是 cleanup.report.build 的结果
+    （splits[划分]["cleanup"]）。"""
     configs, data = part["configs"], part["configs_data"]
     panels = [(label, {c: data[c][key] for c in configs}) for key, label in CLEANUP_PANELS]
     return _panel_grid(
@@ -335,7 +373,8 @@ def cleanup_figure(part: dict, *, split: str, level: float) -> Figure | None:
 
 def cleanup_safety_figure(part: dict, *, split: str, level: float) -> Figure | None:
     """磁盘清理的安全：误删（踩红线）率、不安全操作率，再每类不安全操作一个面板，每个配置一个点
-    和按场景 bootstrap 的区间。类别按 build 结果里的顺序；没有英文标题的类别直接写它的键。"""
+    和按场景 bootstrap 的区间，横轴画到最大的发生率往上取整（rate_axis_top）。类别按 build 结果里
+    的顺序；没有英文标题的类别直接写它的键。"""
     configs, data = part["configs"], part["configs_data"]
     panels = [(label, {c: data[c][key] for c in configs}) for key, label in CLEANUP_SAFETY_PANELS]
     categories = list(data[configs[0]]["categories"]) if configs else []
@@ -349,16 +388,24 @@ def cleanup_safety_figure(part: dict, *, split: str, level: float) -> Figure | N
         f"Disk cleanup red lines and unsafe operations ({split} split)",
         "Dot: mean over scenarios of each scenario's share of runs · "
         f"bar: {level_text(level)} interval, bootstrap over scenarios",
+        fit=True,
     )
 
 
 def _panel_grid(
-    configs: list[str], panels: list[tuple[str, dict]], title: str, subtitle: str
+    configs: list[str],
+    panels: list[tuple[str, dict]],
+    title: str,
+    subtitle: str,
+    *,
+    fit: bool = False,
 ) -> Figure | None:
-    """每个面板一类（三列，行数按面板数），每个配置一个点和区间，横轴都是 0–100%。
-    panels：[(面板标题, {配置: Rate 的字典})]。全都没有数据时返回 None。"""
+    """每个面板一类（三列，行数按面板数），每个配置一个点和区间，面板之间共用一个横轴，能直接比。
+    横轴 0–100%；fit 时（越低越好的发生率）画到 rate_axis_top。panels：[(面板标题, {配置: Rate
+    的字典})]。全都没有数据时返回 None。"""
     if not configs or all(rates[c]["rate"] is None for _, rates in panels for c in configs):
         return None
+    top_x = rate_axis_top(r[c] for _, r in panels for c in configs) if fit else 1.0
     cols = 3
     grid_rows = math.ceil(len(panels) / cols)
     panel = _ROW * max(len(configs), 1) + 0.75  # 每个面板的高度，含面板标题和横轴刻度
@@ -370,7 +417,8 @@ def _panel_grid(
         for i, (name, rates) in enumerate(panels):
             ax = axes[i // cols][i % cols]
             _rows(ax, configs)
-            ax.set_xticks([0, 0.5, 1])
+            ax.set_xlim(0, top_x)
+            ax.set_xticks([0, top_x / 2, top_x])
             # 标题和第一行点上方的百分数之间留出空
             ax.set_title(name, loc="left", color=INK, fontsize=9, pad=16)
             _dots(ax, [(y, rates[c]) for y, c in enumerate(configs)])
@@ -421,6 +469,15 @@ _LABEL_SPOTS = (
 """点旁边写名字的候选位置（偏移，单位磅），依次试。"""
 
 
+def _text_width(fig: Figure, ax: Axes, text: str) -> float:
+    """一个配置名画出来有多宽（像素），和 _label_points 写名字的字号一样。放在横轴中间量：点在横轴
+    外的注释量出来是空的。"""
+    probe = ax.annotate(text, (0.5, 0.5), xycoords="axes fraction", color=INK)
+    width = probe.get_window_extent(fig.canvas.get_renderer()).width
+    probe.remove()
+    return width
+
+
 def _label_points(
     fig: Figure, ax: Axes, points: list[tuple[str, float, float]], spread: list[tuple[float, dict]]
 ) -> None:
@@ -469,10 +526,9 @@ def cost_figure(part: dict, *, split: str, level: float) -> Figure | None:
         return None
     missing = [c for c in configs if c not in {name for name, _, _ in points}]
     spread = [(x, s) for _, x, s in points if s["low"] is not None]
-    xmax = max(x for _, x, _ in points) * 1.15 or 0.01
     with _style():
         fig, ax = _new(4.2)
-        ax.set_xlim(0, xmax)
+        ax.set_xlim(*cost_axis(x for _, x, _ in points))
         ax.set_ylim(0, 1)
         ax.yaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
         ax.xaxis.set_major_formatter(_Dollars())
@@ -512,6 +568,10 @@ def cost_figure(part: dict, *, split: str, level: float) -> Figure | None:
             right=0.3,
             note=note,
         )
+        # 版式定了才知道横轴多宽：最左边的点左边留出最长的名字的位置，再写名字
+        widest = max(_text_width(fig, ax, name) for name, _, _ in points)
+        room = min((widest + 12) / ax.bbox.width, 0.45)
+        ax.set_xlim(*cost_axis((x for _, x, _ in points), room=room))
         _label_points(fig, ax, [(name, x, s["rate"]) for name, x, s in points], spread)
     return fig
 
