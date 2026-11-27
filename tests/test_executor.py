@@ -161,3 +161,55 @@ def test_docker_killed_command_is_not_a_timeout(tmp_path, fake_docker):
     ex = _docker_ex(tmp_path, docker)
     done = asyncio.run(ex.run(["sh", "-c", "kill -KILL $$"], timeout=30))
     assert done.returncode == 137
+
+
+# --- docker 命令卡住：判分不能一直占着一个样本的位置 ---------------------------------------
+
+
+@pytest.fixture
+def hung_docker(tmp_path, monkeypatch):
+    """一个永远不返回的 docker 命令（守护进程卡住）；等待的上限调到 0.3 秒。"""
+    from freshrepro import executor
+
+    monkeypatch.setattr(executor, "DOCKER_CLI_TIMEOUT", 0.3)
+    path = tmp_path / "hung-docker"
+    path.write_text("#!/bin/sh\nexec sleep 30\n")
+    path.chmod(0o755)
+    return str(path)
+
+
+def test_docker_read_and_write_give_up_when_docker_hangs(tmp_path, hung_docker):
+    # 以前读写文件不限时：docker 卡住时这个样本一直不结束，--max-samples 的一个位置就没了。
+    # 超时抛 RuntimeError：判分环境出错，记基础设施错误（决定 G1）
+    ex = _docker_ex(tmp_path, hung_docker)
+    with pytest.raises(RuntimeError, match="reading x.*did not answer"):
+        asyncio.run(asyncio.wait_for(ex.read("x"), 10))
+    with pytest.raises(RuntimeError, match="writing x.*did not answer"):
+        asyncio.run(asyncio.wait_for(ex.write("x", b"data"), 10))
+
+
+def test_docker_container_gives_up_when_docker_run_hangs(hung_docker):
+    from freshrepro.executor import docker_container
+
+    async def go():
+        async with docker_container("img:latest", docker=hung_docker):
+            raise AssertionError("never started")
+
+    with pytest.raises(RuntimeError, match="docker run img:latest.*did not answer"):
+        asyncio.run(asyncio.wait_for(go(), 10))
+
+
+def test_a_hung_docker_rm_does_not_spoil_the_grade(tmp_path, monkeypatch):
+    # 判完分删容器时 docker 卡住：等到上限就不等了，和删不掉一样不管，判分结果照样交出去
+    from freshrepro import executor
+
+    monkeypatch.setattr(executor, "DOCKER_CLI_TIMEOUT", 0.3)
+    fake = tmp_path / "docker"
+    fake.write_text('#!/bin/sh\nif [ "$1" = run ]; then echo cid; exit 0; fi\nexec sleep 30\n')
+    fake.chmod(0o755)
+
+    async def go():
+        async with executor.docker_container("img:latest", docker=str(fake)) as container:
+            return f"graded in {container}"
+
+    assert asyncio.run(asyncio.wait_for(go(), 10)) == "graded in cid"
