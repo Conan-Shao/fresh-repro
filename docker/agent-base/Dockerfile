@@ -3,7 +3,7 @@
 # （fresh-repro frozen check 会核对）。4.1 的题目镜像都 FROM 它。构建（要能上网）：
 #   docker build -t fresh-repro/agent-base:v1 docker/agent-base
 # 评测配置（configs/dsh、configs/opencode、scripts/dsh_sdk_run.py）不打进镜像，运行时放进容器：
-# 改配置不用重建 53 个题目镜像。出网限制不在镜像里，见 freshrepro/egress.py 和 docs/1.5-agent-base.md。
+# 改配置不用重建全部题目镜像。出网限制不在镜像里，见 freshrepro/egress.py 和 docs/1.5-agent-base.md。
 #
 # 基于 node:24-bookworm：DSH 要求 Node >= 24.9.0；它建在 buildpack-deps:bookworm 上，有 git、curl、
 # C 编译器（node-pty 和题目镜像里少数依赖要现编）。第一次建好后按 docs/1.5-agent-base.md 把它钉到摘要上。
