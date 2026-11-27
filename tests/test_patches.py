@@ -2,6 +2,7 @@
 
 from freshrepro.patches import (
     changed_lines,
+    is_new_file,
     new_file_patch,
     patch_stats,
     patched_paths,
@@ -128,3 +129,78 @@ def test_new_files_are_told_apart_from_edits_and_deletions():
     )
     parts = split_patch(added + edited + deleted + renamed + empty + binary)
     assert [is_new_file(p) for p in parts] == [True, False, False, False, True, True]
+
+
+def _staged(repo, change) -> str:
+    """change(仓库根目录) 改完以后 git diff 的输出（参数和 Repo.patch 一样），仓库回到 base。"""
+    from conftest import git
+
+    change(repo.root)
+    git(repo.root, "add", "-A")
+    diff = git(repo.root, "diff", "--cached", "--no-color", "--binary", "--no-ext-diff")
+    git(repo.root, "reset", "-q", "--hard", repo.base)
+    git(repo.root, "clean", "-qfdx")
+    return diff
+
+
+ODD_BASE = {
+    "tests/sp ace.py": "a = 1\n",
+    "tests/old name.py": "b = 1\n",
+    "tests/café.py": "c = 1\n",
+    "tests/a b/x.py": "d = 1\n",
+    "tests/a b/z.py": "e = 1\n",
+}
+"""路径里有空格、非 ASCII 字符的文件，git diff 的写法各不一样。"""
+
+
+def _odd_changes(root):
+    (root / "tests/sp ace.py").write_text("a = 2\n")  # 改内容：--- / +++ 行末尾带一个 tab
+    (root / "tests/old name.py").rename(root / "tests/new name.py")
+    (root / "tests/café.py").rename(root / "tests/re né.py")  # 改名，路径带引号
+    (root / "tests/a b/x.py").rename(root / "tests/a b/y.py")  # 块头里切不准在哪里分开
+    (root / "tests/a b/z.py").chmod(0o755)  # 只改权限：没有 --- / +++ 行
+    (root / "tests/data file.bin").write_bytes(b"\x00\x01bin")  # 二进制：也没有
+    (root / "tests/empty one.txt").write_text("")  # 空文件：也没有
+    (root / "tests/test_é.py").write_text("def test_e():\n    assert 1\n")
+    (root / 'tests/we"ird\tname.py').write_text("f = 1\n")  # 引号、tab 按 C 的写法转义
+    (root / "tests/back\\slash.py").write_text("g = 1\n")
+
+
+def test_split_patch_handles_paths_git_quotes_or_spaces(make_repo):
+    repo = make_repo(ODD_BASE)
+    patch = _staged(repo, _odd_changes)
+    assert '"b/tests/test_\\303\\251.py"' in patch  # git 真的加了引号
+    parts = split_patch(patch)
+    assert "".join(p.text for p in parts) == patch  # 一段都没丢
+    assert sorted(p.paths for p in parts) == sorted(
+        [
+            ("tests/sp ace.py",),
+            ("tests/new name.py", "tests/old name.py"),
+            ("tests/café.py", "tests/re né.py"),
+            ("tests/a b/x.py", "tests/a b/y.py"),
+            ("tests/a b/z.py",),
+            ("tests/data file.bin",),
+            ("tests/empty one.txt",),
+            ("tests/test_é.py",),
+            ('tests/we"ird\tname.py',),
+            ("tests/back\\slash.py",),
+        ]
+    )
+    new = {p.paths[0] for p in parts if is_new_file(p)}
+    assert new == {"tests/data file.bin", "tests/empty one.txt", "tests/test_é.py",
+                   'tests/we"ird\tname.py', "tests/back\\slash.py"}  # fmt: skip
+    lines = changed_lines(patch)
+    assert lines["tests/test_é.py"] == {1, 2} and lines["tests/sp ace.py"] == {1}
+
+
+def test_split_patch_never_drops_a_file():
+    # 块头切不开、又没有别的路径行（不是 git 的输出）：整段照样留着，路径就用块头剩下的
+    odd = "diff --git x y z\nold mode 100644\nnew mode 100755\n"
+    (part,) = split_patch(odd)
+    assert part.text == odd and part.paths == ("x y z",)
+    # 第一个 diff --git 之前不属于任何文件的文字（git diff 不会有）不要
+    edited = (
+        "diff --git a/tests/t.py b/tests/t.py\n--- a/tests/t.py\n+++ b/tests/t.py\n"
+        "@@ -1 +1 @@\n-x = 1\n+x = 2\n"
+    )
+    assert [p.text for p in split_patch("note\n" + edited)] == [edited]
