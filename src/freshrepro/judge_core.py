@@ -13,7 +13,7 @@ from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
-from freshrepro.results import runs_file
+from freshrepro.results import jsonl_lines, runs_file
 
 VERDICTS = ("on_target", "partial", "off_target")
 NO_TESTS = "no_tests"
@@ -44,7 +44,8 @@ def _rows(run_dir: Path) -> list[dict]:
     path = _dir(run_dir) / "judge.jsonl"
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+    lines = jsonl_lines(path.read_text(encoding="utf-8"))
+    return [json.loads(line) for line in lines if line.strip()]
 
 
 def _judged(run_dir: Path) -> dict[tuple[str, str, int], dict]:

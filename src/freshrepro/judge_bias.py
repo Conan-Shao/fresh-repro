@@ -66,7 +66,7 @@ from freshrepro.judge import (
 )
 from freshrepro.judge_spec import JudgeSpec
 from freshrepro.patches import new_file_patch, split_patch
-from freshrepro.results import RunRecord, load_patches, load_runs
+from freshrepro.results import RunRecord, jsonl_lines, load_patches, load_runs
 from freshrepro.testfiles import is_test_file
 
 BIAS_FILE = "bias.jsonl"
@@ -194,7 +194,8 @@ def _bias_rows(run_dir: Path) -> dict[tuple[str, str, int, str], dict]:
     path = run_dir / JUDGE_DIR / BIAS_FILE
     if not path.exists():
         return {}
-    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+    lines = jsonl_lines(path.read_text(encoding="utf-8"))
+    rows = [json.loads(line) for line in lines if line.strip()]
     return {(r["task"], r["config"], r["run"], r["perturbation"]): r for r in rows}
 
 

@@ -5,7 +5,7 @@ import shutil
 
 import yaml
 
-from freshrepro.cli import main
+from freshrepro.cli import FAST, main
 from freshrepro.frozen import prompt_fingerprint
 
 
@@ -211,7 +211,8 @@ def test_run_resume_keeps_to_the_runs_tasks_and_count(make_toy_task, tmp_path, c
     runs = tmp_path / "results/r1/runs.jsonl"
     info = json.loads((tmp_path / "results/r1/run.json").read_text())
     assert info == {"config": "oracle", "track": "test", "epochs": 2, "tasks": ["toy-calc"],
-                    "prompt_sha256": prompt_fingerprint("test")}  # fmt: skip
+                    "prompt_sha256": prompt_fingerprint("test"),
+                    "grade_options": FAST["test"]}  # fmt: skip
     runs.write_text("".join(json.dumps(r) + "\n" for r in _rows(runs)[:1]))  # 第 2 次一行都没留下
     capsys.readouterr()
     # 不传题号、不传 --epochs：按 run.json 里原来的题和次数续
@@ -300,7 +301,8 @@ def test_run_resume_without_runs_jsonl_keeps_the_runs_tasks_and_count(
     assert [(r["task"], r["run"]) for r in rows] == [("toy-calc", 1), ("toy-calc", 2)]
     assert json.loads((tmp_path / "results/r1/run.json").read_text()) == info
     assert info == {"config": "oracle", "track": "test", "epochs": 2, "tasks": ["toy-calc"],
-                    "prompt_sha256": prompt_fingerprint("test")}  # fmt: skip
+                    "prompt_sha256": prompt_fingerprint("test"),
+                    "grade_options": FAST["test"]}  # fmt: skip
 
 
 def test_run_json_records_the_prompt_and_resume_refuses_another(make_toy_task, tmp_path, capsys):
@@ -325,6 +327,41 @@ def test_run_json_records_the_prompt_and_resume_refuses_another(make_toy_task, t
     assert main(resume) == 0
     assert "nothing to resume" in capsys.readouterr().out
     assert "prompt_sha256" not in json.loads(path.read_text())
+
+
+def test_run_json_records_the_grading_and_resume_refuses_another(make_toy_task, tmp_path, capsys):
+    # run --fast 判得粗一些（修复后只跑一次、不算变异分数）：run.json 记下这次的判分选项，续跑时
+    # 换了就拒绝，不让一个结果目录里混着两种判法（以前什么都不记，报告也看不出来）
+    cfg, common = _run_setup(make_toy_task, tmp_path)
+    base = ["run", "--config", str(cfg), "--run-id", "r1", *common]
+    assert main([*base, "--fast"]) == 0
+    path = tmp_path / "results/r1/run.json"
+    info = json.loads(path.read_text())
+    assert info["grade_options"] == FAST["test"]
+    capsys.readouterr()
+    # 续跑时忘了 --fast：拒绝，run.json 不动
+    assert main([*base, "--resume", "--epochs", "2"]) == 2
+    assert "cannot resume r1: it was run with --fast; resume it the same way" in (
+        capsys.readouterr().err
+    )
+    assert json.loads(path.read_text()) == info
+    # 照原样加 --fast：续跑，判分选项照抄
+    assert main([*base, "--resume", "--epochs", "2", "--fast"]) == 0
+    assert "resuming r1: 1 run to go (toy-calc: 2)" in capsys.readouterr().out
+    assert json.loads(path.read_text())["grade_options"] == FAST["test"]
+    # 不加 --fast 跑的记成空的：续跑时加了 --fast 也拒绝
+    path.write_text(json.dumps({**info, "grade_options": {}}))
+    assert main([*base, "--resume", "--fast"]) == 2
+    assert "cannot resume r1: it was run without --fast" in capsys.readouterr().err
+    # --fast 本身的选项后来改了：也对不上
+    path.write_text(json.dumps({**info, "grade_options": {"after_runs": 2}}))
+    assert main([*base, "--resume", "--fast"]) == 2
+    err = capsys.readouterr().err
+    assert "--fast grading changed" in err and "new --run-id" in err
+    # 记这一项以前的 run.json：照旧续跑，也不补记（不知道当时怎么判的）
+    path.write_text(json.dumps({k: v for k, v in info.items() if k != "grade_options"}))
+    assert main([*base, "--resume"]) == 0
+    assert "grade_options" not in json.loads(path.read_text())
 
 
 def test_run_resume_takes_the_track_from_run_json(make_toy_task, tmp_path, capsys):
@@ -560,16 +597,93 @@ def _real_tasks(tmp_path, sizes):
             make_task(root, repo, 100 + i)
     domains = tmp_path / "domains.tsv"
     domains.write_text("repo\tdomain\n" + "".join(f"{r}\td{i}\n" for i, r in enumerate(sizes)))
-    return ["--tasks-dir", str(root), "--domains", str(domains)], root
+    licenses = tmp_path / "licenses.tsv"
+    licenses.write_text("repo\tlicense\n" + "".join(f"{r}\tMIT\n" for r in sizes))
+    args = ["--tasks-dir", str(root), "--domains", str(domains), "--licenses", str(licenses)]
+    return args, root
 
 
 def test_dataset_check(tmp_path, capsys):
     ok, _ = _real_tasks(tmp_path, {f"o/r{i}": 3 for i in range(5)})
     assert main(["dataset", "check", *ok]) == 0
-    assert "15 tasks" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "15 tasks" in out and "opening dates not recorded" in out
     bad, _ = _real_tasks(tmp_path / "b", {"o/aa": 9, "o/bb": 1})
     assert main(["dataset", "check", *bad]) == 1
     assert "more than 20%" in capsys.readouterr().out
+
+
+def test_dataset_check_reads_the_window_from_frozen(tmp_path, capsys):
+    """时间窗起点取 frozen.yaml 的 model.release_date，发布当天合并的也不行（4.5 复查）。"""
+    from conftest import make_real_task as make_task
+
+    args, root = _real_tasks(tmp_path, {f"o/r{i}": 4 for i in range(6)})
+    make_task(root, "o/r5", 7, merged_at="2026-10-17", issue_opened="2017-03-01")
+    assert main(["dataset", "check", *args]) == 1
+    out = capsys.readouterr().out
+    assert "! r5-7: merged 2026-10-17, not after 2026-10-17 (model.release_date)" in out
+    assert "issues: 1 of 1 recorded opened before 2026-10-17 (old issues), 24 not recorded" in out
+    assert main(["dataset", "check", *args, "--frozen", str(tmp_path / "nope")]) == 2
+
+
+def test_dataset_check_warns_before_a_removal_breaks_the_cap(tmp_path, capsys):
+    """5 个仓库各 4 题，都正好 20%：删掉任何一题，别的仓库就超了，要先补题（4.5 复查）。"""
+    args, _ = _real_tasks(tmp_path, {f"o/r{i}": 4 for i in range(5)})
+    assert main(["dataset", "check", *args]) == 0
+    out = capsys.readouterr().out
+    assert out.count("is at the 20% cap") == 5 and "rerun dataset check" in out
+
+
+def test_dataset_check_needs_licenses(tmp_path, capsys):
+    args, _ = _real_tasks(tmp_path, {f"o/r{i}": 3 for i in range(5)})
+    licenses = tmp_path / "licenses.tsv"
+    licenses.write_text("repo\tlicense\no/r0\tMIT\n")
+    assert main(["dataset", "check", *args]) == 1
+    assert "o/r1: no license in licenses.tsv" in capsys.readouterr().out
+
+
+def test_dataset_issues_asks_github_and_writes_on_request(tmp_path, monkeypatch, capsys):
+    """issue 的创建日期用 gh api 拉（云主机上）；单测换掉 gh_issue_opened，不连 GitHub。"""
+    from datetime import date
+
+    from freshrepro import dataset
+    from freshrepro.task import load_tasks
+
+    args, root = _real_tasks(tmp_path, {"o/aa": 2})
+    opened = {"o/aa": date(2017, 3, 1)}
+    monkeypatch.setattr(dataset, "gh_issue_opened", lambda repo, number: opened[repo])
+    assert main(["dataset", "issues", *args]) == 1  # 不加 --write 不改文件
+    out = capsys.readouterr().out
+    assert "aa-100" in out and "2017-03-01" in out and "not recorded" in out
+    assert "2 of 2 issues opened before 2026-10-17 (old issues)" in out
+    assert {td.task.issue_opened for td in load_tasks(root)} == {None}
+    assert main(["dataset", "issues", *args, "--write"]) == 0
+    out = capsys.readouterr().out
+    assert "wrote issue_opened into 2 task.yaml files" in out
+    assert "dataset.sha256" in out and "需要重跑" in out
+    assert {td.task.issue_opened for td in load_tasks(root)} == {date(2017, 3, 1)}
+    assert main(["dataset", "issues", *args]) == 0
+    assert "up to date" in capsys.readouterr().out
+
+
+def test_dataset_issues_writes_nothing_when_one_fails(tmp_path, monkeypatch, capsys):
+    from datetime import date
+
+    from freshrepro import dataset
+    from freshrepro.task import load_tasks
+
+    args, root = _real_tasks(tmp_path, {"o/aa": 1, "o/bb": 1})
+
+    def fetch(repo, number):
+        if repo == "o/bb":
+            raise dataset.DatasetError("gh api repos/o/bb/issues/1: HTTP 404")
+        return date(2017, 3, 1)
+
+    monkeypatch.setattr(dataset, "gh_issue_opened", fetch)
+    assert main(["dataset", "issues", *args, "--write"]) == 2
+    err = capsys.readouterr().err
+    assert "bb-100: gh api repos/o/bb/issues/1: HTTP 404" in err and "nothing written" in err
+    assert {td.task.issue_opened for td in load_tasks(root)} == {None}
 
 
 def test_dataset_split_is_a_dry_run_unless_write(tmp_path, capsys):
@@ -598,23 +712,21 @@ def test_dataset_labels(tmp_path, capsys):
 
 
 def test_dataset_card_checks_unless_write(tmp_path, capsys):
-    from freshrepro.dataset import CARD_BEGIN, CARD_END
+    from freshrepro.dataset import CARD_BEGIN, CARD_END, LICENSES_BEGIN, LICENSES_END
 
     args, root = _real_tasks(tmp_path, {"o/aa": 1})
-    for td in root.iterdir():  # 时间窗起点之后合并
-        y = td / "task.yaml"
-        y.write_text(y.read_text().replace("merged_at: 2026-09-20", "merged_at: 2026-10-20"))
     card = tmp_path / "card.md"
-    card.write_text(f"# 卡\n{CARD_BEGIN}\n{CARD_END}\n")
+    card.write_text(f"# 卡\n{CARD_BEGIN}\n{CARD_END}\n{LICENSES_BEGIN}\n{LICENSES_END}\n")
     args += ["--card", str(card)]
     assert main(["dataset", "card", *args]) == 1
     assert "out of date" in capsys.readouterr().out
     assert CARD_BEGIN + "\n" + CARD_END in card.read_text()  # 不加 --write 不改文件
     assert main(["dataset", "card", *args, "--write"]) == 0
     assert "共 1 题" in card.read_text()
+    assert "| [o/aa](https://github.com/o/aa) | MIT |" in card.read_text()  # 许可证表也写
     assert main(["dataset", "card", *args]) == 0
     assert "up to date" in capsys.readouterr().out
-    for flag in ("--card", "--domains", "--frozen"):  # 文件不存在
+    for flag in ("--card", "--domains", "--frozen", "--licenses"):  # 文件不存在
         assert main(["dataset", "card", *args, flag, str(tmp_path / "nope")]) == 2
 
 

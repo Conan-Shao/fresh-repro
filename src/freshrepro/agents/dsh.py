@@ -119,15 +119,19 @@ def _tokens(usage: dict) -> Tokens:
 
 
 def _events(name: str, data: bytes) -> tuple[dict, list[dict]]:
-    lines = data.decode("utf-8").splitlines()
+    """会话文件的头和事件。按字节的 \\n 分行，一行一行解码：Node 的 JSON.stringify 原样写出
+    U+2028、U+2029、U+0085，str.splitlines 会在那里把一条记录切开；进程被杀时最后一行可能没写完，
+    还可能断在一个多字节字符中间，整个文件一起解码就过不去了。只容忍最后一行（非空的）读不懂。"""
+    lines = data.split(b"\n")
+    last = max((i for i, line in enumerate(lines) if line.strip()), default=-1)
     rows = []
     for i, line in enumerate(lines):
         if not line.strip():
             continue
         try:
             rows.append(json.loads(line))
-        except json.JSONDecodeError:
-            if i == len(lines) - 1:
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            if i == last:
                 break  # 进程被杀时最后一行可能没写完
             raise SessionLogError(f"{name}: line {i + 1} is not JSON") from None
     if not rows or rows[0].get("type") != "session":
