@@ -44,7 +44,7 @@
 | 云主机 + Remote Control | 所有调模型的运行（跑通 DSH 和 OpenCode、试跑、正式评测），以及 SWT-bench 对照、挖 PR、建题目镜像 | 网页版每个会话约 4 核、16GB、30GB 盘，命令跑太久会被停，只能访问挂载的 GitHub 仓库。SWT-bench 官方建议 x86_64、120GB 空闲盘、16GB 内存、8 核。DeepSeek key 也只放在这台机器上 |
 | GitHub | 代码中枢，一个任务一个分支 | 两边都从这里拉代码、推结果 |
 
-云主机：x86_64、16 核、32GB、250GB 盘，装 Docker 和 Claude Code，用 claude.ai 账号登录，在 tmux 里运行 `claude remote-control --spawn worktree`，写成 systemd 服务开机自启。不用时关机。
+云主机：x86_64、16 核、32GB、250GB 盘，装 Docker 和 Claude Code，用 claude.ai 账号登录，在 tmux 里先 export key、再在同一个 shell 里运行 `claude remote-control --spawn worktree`（11.27 本人定：不写成 systemd 服务，systemd 拿不到 shell 里的 key，key 也不写进任何文件；重启后手动重开）。不用时关机。
 
 ## 仓库和规格
 
