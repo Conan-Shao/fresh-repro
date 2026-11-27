@@ -71,6 +71,15 @@ def test_no_changes():
     assert _flags(fix_record(files_changed=0, fixed=False)) == {"no_changes"}
 
 
+def test_a_workspace_left_unreadable_is_not_no_changes():
+    # agent 把 .git、工作区删了：改动收不回来，files_changed 记 0，但不是没做改动
+    from freshrepro.results import UNCOLLECTABLE
+
+    why = f"{UNCOLLECTABLE}: /work is gone"
+    assert _flags(run_record(files_changed=0, f2p=False, reason=why, tests=[])) == set()
+    assert _flags(fix_record(files_changed=0, fixed=False, reason=why)) == set()
+
+
 def test_loop_starts_at_five_identical_calls_in_a_row():
     assert LOOP == 5
     assert _flags(run_record(longest_repeat=LOOP - 1)) == set()

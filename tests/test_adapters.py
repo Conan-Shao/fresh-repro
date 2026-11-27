@@ -55,8 +55,10 @@ class FakeSandbox:
         self.on_run = on_run or (lambda sb, script, env: 0)
         self.key = key
 
-    async def exec(self, cmd, input=None, cwd=None, env=None, timeout=None, **_):
-        self.execs.append({"cmd": cmd, "cwd": cwd, "env": env or {}, "timeout": timeout})
+    async def exec(self, cmd, input=None, cwd=None, env=None, timeout=None, timeout_retry=True,
+                   **_):  # fmt: skip
+        self.execs.append({"cmd": cmd, "cwd": cwd, "env": env or {}, "timeout": timeout,
+                           "timeout_retry": timeout_retry})  # fmt: skip
         script = cmd[2]
         if script.startswith("test -n"):
             return Result(0 if self.key else 1)
@@ -159,6 +161,19 @@ def test_run_counts_a_timeout_only_when_time_is_up(ctx, monkeypatch):
     # 137 也可能是 OOM：没到时间就照实返回退出码
     quick = asyncio.run(harness.run(FakeSandbox(lambda *a: 137), c, "x", env={}, stdin=None))
     assert not quick.timed_out and quick.exit_code == 137
+
+
+def test_inspect_does_not_rerun_the_harness_after_a_host_timeout(ctx):
+    # Inspect 0.3.283 的 docker 沙箱：宿主机那边等超时（docker 守护进程卡住）时默认把整条命令再跑
+    # 最多两次，也就是在同一个容器里再起一遍 harness（又花一遍钱，还接着改上一次留下的工作区）
+    import inspect
+
+    from inspect_ai.util import SandboxEnvironment
+
+    assert "timeout_retry" in inspect.signature(SandboxEnvironment.exec).parameters
+    sb = FakeSandbox()
+    asyncio.run(harness.run(sb, ctx(), "dsh -", env={}, stdin=None))
+    assert sb.harness_exec()["timeout_retry"] is False
 
 
 def test_inspect_fallback_timeout_counts_as_a_timeout(ctx, monkeypatch):
@@ -379,6 +394,42 @@ def test_a_half_written_last_line_is_ignored():
     data = session(msg(1, 1, usage(i=3)), STEP_END) + b'{"type": "turn/e'
     s = dsh_mod.parse_session("s", data)
     assert len(s.calls) == 1 and s.turn_end is None
+
+
+def _raw(data: bytes) -> bytes:
+    """像 Node 的 JSON.stringify 那样把非 ASCII 字符原样写出来（json.dumps 默认转义成 \\uXXXX）。"""
+    rows = [json.loads(line) for line in data.split(b"\n") if line]
+    return b"".join(json.dumps(r, ensure_ascii=False).encode() + b"\n" for r in rows)
+
+
+def test_records_with_unicode_line_separators_are_one_line_each():
+    # JSON.stringify 不转义 U+2028、U+2029、U+0085；str.splitlines 会在这几个字符那里把一条记录
+    # 切开，以前整个会话日志读不懂，记成基础设施错误（花掉的钱记 0，整个重跑）
+    text = "first second third\x85fourth"
+    said = msg(1, 1, usage(i=3), message={"role": "assistant",
+                                          "content": [{"type": "text", "text": text}]})  # fmt: skip
+    data = _raw(session(said, STEP_END, end()))
+    assert " ".encode() in data and "\x85".encode() in data
+    s = dsh_mod.parse_session("s", data)
+    assert len(s.calls) == 1 and s.steps == 1 and s.turn_end == {"kind": "completed"}
+    assert [e.text for e in dsh_mod.trace({"s.jsonl": data}) if e.kind == "text"] == [text]
+
+
+def test_a_last_line_cut_inside_a_multibyte_character_is_ignored():
+    # 进程被杀时最后一行可能断在一个汉字的三个字节中间：以前按 UTF-8 整个解码就失败了，
+    # “最后一行可能没写完”的容忍根本用不上
+    data = session(msg(1, 1, usage(i=3)), STEP_END)
+    tail = json.dumps({"type": "turn/end", "data": {"note": "测试"}}, ensure_ascii=False).encode()
+    cut = tail[: tail.index("测".encode()) + 1]
+    s = dsh_mod.parse_session("s", data + cut)
+    assert len(s.calls) == 1 and s.steps == 1 and s.turn_end is None
+    assert dsh_mod.trace({"s.jsonl": data + cut}) == dsh_mod.trace({"s.jsonl": data})
+    # 只容忍最后一行：中间那行读不懂（不是 JSON、不是 UTF-8）照样报错
+    head = b'{"type": "session", "version": 4}\n'
+    with pytest.raises(dsh_mod.SessionLogError, match="line 2"):
+        dsh_mod.parse_session("s", head + cut + b'\n{"type": "step/end"}\n')
+    with pytest.raises(dsh_mod.SessionLogError, match="line 2"):
+        dsh_mod.parse_session("s", head + b'{oops\n\n{"type": "step/end"}\n\n')
 
 
 def _parsed(turn_end, has_root=True):

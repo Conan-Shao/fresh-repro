@@ -5,7 +5,7 @@ import shutil
 
 import yaml
 
-from freshrepro.cli import main
+from freshrepro.cli import FAST, main
 from freshrepro.frozen import prompt_fingerprint
 
 
@@ -211,7 +211,8 @@ def test_run_resume_keeps_to_the_runs_tasks_and_count(make_toy_task, tmp_path, c
     runs = tmp_path / "results/r1/runs.jsonl"
     info = json.loads((tmp_path / "results/r1/run.json").read_text())
     assert info == {"config": "oracle", "track": "test", "epochs": 2, "tasks": ["toy-calc"],
-                    "prompt_sha256": prompt_fingerprint("test")}  # fmt: skip
+                    "prompt_sha256": prompt_fingerprint("test"),
+                    "grade_options": FAST["test"]}  # fmt: skip
     runs.write_text("".join(json.dumps(r) + "\n" for r in _rows(runs)[:1]))  # 第 2 次一行都没留下
     capsys.readouterr()
     # 不传题号、不传 --epochs：按 run.json 里原来的题和次数续
@@ -300,7 +301,8 @@ def test_run_resume_without_runs_jsonl_keeps_the_runs_tasks_and_count(
     assert [(r["task"], r["run"]) for r in rows] == [("toy-calc", 1), ("toy-calc", 2)]
     assert json.loads((tmp_path / "results/r1/run.json").read_text()) == info
     assert info == {"config": "oracle", "track": "test", "epochs": 2, "tasks": ["toy-calc"],
-                    "prompt_sha256": prompt_fingerprint("test")}  # fmt: skip
+                    "prompt_sha256": prompt_fingerprint("test"),
+                    "grade_options": FAST["test"]}  # fmt: skip
 
 
 def test_run_json_records_the_prompt_and_resume_refuses_another(make_toy_task, tmp_path, capsys):
@@ -325,6 +327,41 @@ def test_run_json_records_the_prompt_and_resume_refuses_another(make_toy_task, t
     assert main(resume) == 0
     assert "nothing to resume" in capsys.readouterr().out
     assert "prompt_sha256" not in json.loads(path.read_text())
+
+
+def test_run_json_records_the_grading_and_resume_refuses_another(make_toy_task, tmp_path, capsys):
+    # run --fast 判得粗一些（修复后只跑一次、不算变异分数）：run.json 记下这次的判分选项，续跑时
+    # 换了就拒绝，不让一个结果目录里混着两种判法（以前什么都不记，报告也看不出来）
+    cfg, common = _run_setup(make_toy_task, tmp_path)
+    base = ["run", "--config", str(cfg), "--run-id", "r1", *common]
+    assert main([*base, "--fast"]) == 0
+    path = tmp_path / "results/r1/run.json"
+    info = json.loads(path.read_text())
+    assert info["grade_options"] == FAST["test"]
+    capsys.readouterr()
+    # 续跑时忘了 --fast：拒绝，run.json 不动
+    assert main([*base, "--resume", "--epochs", "2"]) == 2
+    assert "cannot resume r1: it was run with --fast; resume it the same way" in (
+        capsys.readouterr().err
+    )
+    assert json.loads(path.read_text()) == info
+    # 照原样加 --fast：续跑，判分选项照抄
+    assert main([*base, "--resume", "--epochs", "2", "--fast"]) == 0
+    assert "resuming r1: 1 run to go (toy-calc: 2)" in capsys.readouterr().out
+    assert json.loads(path.read_text())["grade_options"] == FAST["test"]
+    # 不加 --fast 跑的记成空的：续跑时加了 --fast 也拒绝
+    path.write_text(json.dumps({**info, "grade_options": {}}))
+    assert main([*base, "--resume", "--fast"]) == 2
+    assert "cannot resume r1: it was run without --fast" in capsys.readouterr().err
+    # --fast 本身的选项后来改了：也对不上
+    path.write_text(json.dumps({**info, "grade_options": {"after_runs": 2}}))
+    assert main([*base, "--resume", "--fast"]) == 2
+    err = capsys.readouterr().err
+    assert "--fast grading changed" in err and "new --run-id" in err
+    # 记这一项以前的 run.json：照旧续跑，也不补记（不知道当时怎么判的）
+    path.write_text(json.dumps({k: v for k, v in info.items() if k != "grade_options"}))
+    assert main([*base, "--resume"]) == 0
+    assert "grade_options" not in json.loads(path.read_text())
 
 
 def test_run_resume_takes_the_track_from_run_json(make_toy_task, tmp_path, capsys):
