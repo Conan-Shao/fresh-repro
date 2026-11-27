@@ -64,6 +64,22 @@ def is_new_file(part: FileDiff) -> bool:
     return False
 
 
+_SUBMODULE_MODE = re.compile(r"(?:index \S+ |(?:new|deleted) file mode |old mode |new mode )160000")
+_SUBPROJECT = re.compile(r"[-+]Subproject commit [0-9a-f]+(?:-dirty)?")
+
+
+def is_submodule(text: str) -> bool:
+    """这一段是不是子模块的指针：文件头里的 mode 是 160000，或者改动的行全是
+    “Subproject commit <提交号>”。text 是补丁里一个文件的那一段，也可以是 GitHub 的
+    pulls/<n>/files 给的 patch（只有块，没有文件头）。git apply 不碰子模块，它不算改了文件。"""
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.startswith("@@")), len(lines))
+    if any(_SUBMODULE_MODE.fullmatch(line) for line in lines[:start]):
+        return True
+    changed = [line for line in lines[start:] if line.startswith(("+", "-"))]
+    return bool(changed) and all(_SUBPROJECT.fullmatch(line) for line in changed)
+
+
 def _hunk_lines(chunk: str):
     """逐行给出 (新文件里的行号, '+' 或 '-')。删掉的行记在它前面那一行上。"""
     line_no, in_hunk = 0, False

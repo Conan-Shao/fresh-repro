@@ -128,3 +128,33 @@ def test_new_files_are_told_apart_from_edits_and_deletions():
     )
     parts = split_patch(added + edited + deleted + renamed + empty + binary)
     assert [is_new_file(p) for p in parts] == [True, False, False, False, True, True]
+
+
+SUBMODULE = (
+    "diff --git a/vendor/suite b/vendor/suite\nindex c3920c8723..a6df8f2063 160000\n"
+    "--- a/vendor/suite\n+++ b/vendor/suite\n@@ -1 +1 @@\n"
+    "-Subproject commit c3920c8723022901c6693d84c975b0770e6e47e7\n"
+    "+Subproject commit a6df8f2063e562c3b71892364601597745f46c47\n"
+)
+
+
+def test_submodule_pointer_is_told_apart_from_files():
+    """子模块的指针（mode 160000，“Subproject commit”）git apply 不碰，不算改了源码（4.5 复查）。"""
+    from freshrepro.patches import is_submodule
+
+    edited = (
+        "diff --git a/src/a.py b/src/a.py\nindex 1111111..2222222 100644\n"
+        "--- a/src/a.py\n+++ b/src/a.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
+    )
+    added = (
+        "diff --git a/vendor/new b/vendor/new\nnew file mode 160000\nindex 0000000..a6df8f2\n"
+        "--- /dev/null\n+++ b/vendor/new\n@@ -0,0 +1 @@\n"
+        "+Subproject commit a6df8f2063e562c3b71892364601597745f46c47\n"
+    )
+    parts = split_patch(SUBMODULE + edited + added)
+    assert [is_submodule(p.text) for p in parts] == [True, False, True]
+    # GitHub 的 pulls/<n>/files 只给块，没有文件头：只看内容
+    github = "@@ -1 +1 @@\n-Subproject commit c3920c8\n+Subproject commit a6df8f2\n"
+    assert is_submodule(github)
+    assert not is_submodule("@@ -1 +1 @@\n-Subproject commit c3920c8\n+x = 2\n")
+    assert not is_submodule("@@ -1 +1 @@\n-x = 1\n+x = 2\n") and not is_submodule("")

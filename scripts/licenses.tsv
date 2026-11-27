@@ -1,0 +1,9 @@
+repo	license
+datamodel-code-generator/datamodel-code-generator	MIT
+fonttools/fonttools	MIT
+hgrecco/pint	BSD-3-Clause
+PrefectHQ/fastmcp	Apache-2.0
+pydantic/pydantic	MIT
+PyCQA/isort	MIT
+python-babel/babel	BSD-3-Clause
+tobymao/sqlglot	MIT
