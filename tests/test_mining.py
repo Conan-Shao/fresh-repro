@@ -181,7 +181,9 @@ def test_good_candidate():
 @pytest.mark.parametrize(
     "kwargs, reason",
     [
-        ({"pr": _pr(merged_at="2026-09-13T23:59:59Z")}, "merged before 2026-09-14"),
+        ({"pr": _pr(merged_at="2026-09-13T23:59:59Z")}, "merged on or before 2026-09-14"),
+        # 时间窗不含起点那一天（模型发布当天），和数据集的检查一致（4.5 复查）
+        ({"pr": _pr(merged_at="2026-09-14T23:59:59Z")}, "merged on or before 2026-09-14"),
         ({"pr": _pr(merged_at=None)}, "not merged"),
         (
             {"pr": _pr(merged_at="2026-12-02T00:00:00Z"), "until": date(2026, 12, 1)},
@@ -218,6 +220,26 @@ def test_non_python_source_is_flagged_not_rejected():
     candidate, _ = evaluate(files=files)
     assert candidate["non_python_src"] == ["src/widget/_speedups.c"]
     assert candidate["src_files"] == ["src/widget/_speedups.c", "src/widget/core.py"]
+
+
+def test_release_day_is_outside_the_window():
+    candidate, reasons = evaluate(pr=_pr(merged_at="2026-09-15T00:00:00Z"))
+    assert candidate is not None and reasons == []  # 起点第二天的第一秒就算
+
+
+SUBMODULE = "@@ -1 +1 @@\n-Subproject commit c3920c8\n+Subproject commit a6df8f2\n"
+
+
+def test_submodule_pointer_is_not_a_source_file():
+    """子模块的指针（GitHub 的 patch 里只有 Subproject commit 两行）git apply 不碰，不算源码
+    （4.5 复查，sqlglot-8832 的 sqlglot-integration-tests）。"""
+    pointer = _file("vendor/suite", patch=SUBMODULE)
+    candidate, _ = evaluate(files=[*FILES, pointer])
+    assert candidate["src_files"] == ["src/widget/core.py"]
+    assert candidate["other_files"] == ["CHANGELOG.md", "vendor/suite"]
+    assert candidate["non_python_src"] == [] and candidate["src_additions"] == 3
+    candidate, reasons = evaluate(files=[pointer, FILES[1]])
+    assert candidate is None and "no source file changed" in reasons
 
 
 def test_renamed_file_counts_both_paths():
@@ -424,6 +446,16 @@ def test_mine_writes_candidates_and_rejections(tmp_path):
         11: ["no linked issue"],
         12: ["base branch 1.x is not main"],
     }
+
+
+def test_mine_searches_from_the_day_after_since(tmp_path):
+    """since 是模型发布日期，当天合并的不要：搜索从第二天起，省得白拉（4.5 复查）。"""
+    fake = FakeGitHub(_routes({10: (_pr(), FILES)}))
+    _mine(tmp_path, fake)
+    (url,) = [u for _, u, _, _ in fake.calls if "/search/issues" in u]
+    assert parse_qs(urlsplit(url).query)["q"] == [
+        "repo:acme/widget is:pr is:merged merged:2026-09-15..2026-11-30"
+    ]
 
 
 def test_mine_skips_files_for_prs_that_already_fail(tmp_path):

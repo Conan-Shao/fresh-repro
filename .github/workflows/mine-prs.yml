@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       since:
-        description: "时间窗起点 YYYY-MM-DD（1.4 定的模型发布日期）"
+        description: "时间窗起点 YYYY-MM-DD（1.4 定的模型发布日期；只要这一天之后合并的，不含当天）"
         required: true
         type: string
         default: "2026-10-17"

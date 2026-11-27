@@ -649,3 +649,19 @@ def test_tests_only_fix_counts_new_reference_test_files_too():
     g = FixGrade(reason=NO_FIX, edited_tests=["tests/test_a.py"], added_tests=["tests/test_b.py"])
     assert _fix_tests_only(g, ["tests/test_a.py", "tests/test_b.py"]) == ""
     assert "tests/test_b.py" in _fix_tests_only(g, ["tests/test_a.py"])
+
+
+def test_fix_patch_must_not_carry_a_submodule_pointer(make_toy_task):
+    """子模块的指针 git apply 会跳过，留在 fix.patch 里只会把 src_files 多算一个（4.5 复查）。"""
+    task = make_toy_task()
+    pointer = (
+        "diff --git a/vendor/suite b/vendor/suite\nindex c3920c8..a6df8f2 160000\n"
+        "--- a/vendor/suite\n+++ b/vendor/suite\n@@ -1 +1 @@\n"
+        "-Subproject commit c3920c8\n+Subproject commit a6df8f2\n"
+    )
+    fix = task / "fix.patch"
+    fix.write_text(pointer + fix.read_text())
+    from freshrepro.task import load_task
+
+    found = "\n".join(sc.task_problems(load_task(task)))
+    assert "fix.patch has a submodule pointer: vendor/suite" in found

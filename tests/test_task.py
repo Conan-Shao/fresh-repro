@@ -93,6 +93,17 @@ def test_task_is_immutable(raw):
         task.split = "dev"
 
 
+def test_issue_opened_is_optional(raw):
+    """issue 的创建日期（4.5 复查）：云主机上 dataset issues --write 才填，没填的题照样能读。"""
+    assert parse_task(raw).issue_opened is None
+    raw["issue_opened"] = date(2017, 3, 1)  # YAML 里不加引号的日期
+    assert parse_task(raw).issue_opened == date(2017, 3, 1)
+    raw["issue_opened"] = "2017-03-01"
+    assert "issue_opened: Input should be a valid date" in problems(raw)
+    raw["issue_opened"] = datetime(2017, 3, 1, 9, 30)
+    assert "a date only" in problems(raw)
+
+
 # --- 缺字段、多字段 --------------------------------------------------------------
 
 
