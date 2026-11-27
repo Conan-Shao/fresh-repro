@@ -6,8 +6,10 @@ agent 看不到它；agent 交的是改源码的补丁。判分在 base 的一�
 
 import asyncio
 import shutil
+from pathlib import Path
 
 import pytest
+from conftest import hang_at
 
 from freshrepro.executor import LocalExecutor
 from freshrepro.fixgrader import (
@@ -19,7 +21,7 @@ from freshrepro.fixgrader import (
     grade_fix,
     verdict,
 )
-from freshrepro.grader import FAILED, PASSED
+from freshrepro.grader import FAILED, PASSED, TIMEOUT, WEAK
 
 OPS = "def half(n):\n    return n // 2\n"
 FIXED_OPS = "def half(n):\n    return n / 2\n"
@@ -35,21 +37,22 @@ REFS = ["tests/test_ops.py::test_odd"]
 
 @pytest.fixture
 def scenario(make_repo, tmp_path):
-    """返回 run(agent_files, reference=..., refs=..., base=..., **options) -> FixGrade。
-    agent_files 和 reference 也可以直接给补丁的文本。"""
+    """返回 run(agent_files, reference=..., refs=..., base=..., executor=..., **options)，
+    结果是 FixGrade。agent_files 和 reference 也可以直接给补丁的文本。"""
     count = iter(range(100))
 
     def patch(repo, files):
         return files if isinstance(files, str) else repo.patch(files)
 
-    def run(agent: dict | None, *, reference=None, refs=REFS, base=None, **options) -> FixGrade:
+    def run(agent: dict | None, *, reference=None, refs=REFS, base=None, executor=LocalExecutor,
+            **options) -> FixGrade:  # fmt: skip
         repo = make_repo(base or BASE)
         fix_patch = repo.patch({"src/calc/ops.py": FIXED_OPS})
         reference_patch = patch(repo, reference or {"tests/test_ops.py": TEST_OPS + ODD})
         agent_patch = patch(repo, agent) if agent else ""
         work = tmp_path / f"work{next(count)}"
         shutil.copytree(repo.root, work)
-        ex = LocalExecutor(work, tmp_path / f"scratch{next(count)}")
+        ex = executor(work, tmp_path / f"scratch{next(count)}")
         options.setdefault("runs", 1)
         return asyncio.run(
             grade_fix(
@@ -212,6 +215,49 @@ def test_agent_patch_that_does_not_apply(scenario):
     assert not g.fixed and g.reason.startswith("agent patch does not apply: ")
     assert g.before["tests/test_ops.py::test_odd"][0] == FAILED and g.after == []
     assert g.files == ["src/calc/ops.py"]
+
+
+def test_a_reference_file_that_does_not_collect_does_not_invent_regressions(scenario):
+    # 官方测试的一个文件导入了修复才加的名字；agent 换了个修法，没加这个名字，这个文件修复后照样
+    # 收集失败。pytest 默认会因此中止整次运行，别的文件里原来通过的测试没跑成，被当成回归
+    base = {**BASE, "tests/test_a.py": "def test_a_old():\n    assert True\n"}
+    quarter = (
+        "from calc.ops import quarter\n\n\ndef test_a_old():\n    assert True\n\n\n"
+        "def test_quarter():\n    assert quarter(2) == 0.5\n"
+    )
+    reference = {"tests/test_a.py": quarter, "tests/test_ops.py": TEST_OPS + ODD}
+    refs = ["tests/test_a.py::test_quarter", "tests/test_ops.py::test_odd"]
+    g = scenario({"src/calc/ops.py": FIXED_OPS}, reference=reference, refs=refs, base=base)
+    assert g.after == [
+        {
+            "tests/test_a.py::test_quarter": (WEAK, "collection error"),
+            "tests/test_ops.py::test_odd": (PASSED, ""),
+            "tests/test_ops.py::test_even": (PASSED, ""),
+        }
+    ]
+    assert not g.fixed and g.regressions == []
+    assert g.reason == f"{NOT_FIXED}: tests/test_a.py::test_quarter"
+
+
+class _HangsInTestEven(LocalExecutor):
+    """打上 agent 的修复以后跑测试时，pytest 跑到 test_even 的执行阶段就卡住、整次超时被杀：
+    真跑一遍，只留下这之前的记录，再抛 TimeoutError。"""
+
+    async def run(self, argv, *, env=None, timeout=None):
+        done = await super().run(argv, env=env, timeout=timeout)
+        fixed = Path(self.workdir, "src/calc/ops.py").read_text() == FIXED_OPS
+        if fixed and "OUTCOME_LOG" in (env or {}) and "--collect-only" not in argv:
+            hang_at(env, "tests/test_ops.py::test_even")
+            raise TimeoutError
+        return done
+
+
+def test_timeout_keeps_the_results_already_recorded(scenario):
+    # 参考测试已经过了，原来通过的 test_even 才卡住：参考测试照算通过，test_even 记超时（回归）
+    g = scenario({"src/calc/ops.py": FIXED_OPS}, executor=_HangsInTestEven, timeout=30)
+    odd, even = "tests/test_ops.py::test_odd", "tests/test_ops.py::test_even"
+    assert g.after == [{odd: (PASSED, ""), even: (TIMEOUT, "over 30s")}]
+    assert not g.fixed and g.regressions == [even] and g.reason.startswith(REGRESSED)
 
 
 def test_round_trips_through_json(scenario):

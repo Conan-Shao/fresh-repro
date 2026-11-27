@@ -66,6 +66,20 @@ class Repo:
         return diff
 
 
+def hang_at(env: dict[str, str], node: str) -> None:
+    """判分插件写的记录（env 里 OUTCOME_LOG 指的文件）只留到 node 的执行阶段之前：好像 pytest
+    跑到这个测试就卡住、被判分器超时杀掉了。test_grader、test_fixgrader 的执行器用。"""
+    import json
+
+    log = Path(env["OUTCOME_LOG"])
+    rows = log.read_text().splitlines(keepends=True)
+    cut = next(
+        i for i, row in enumerate(rows) if json.loads(row)["nodeid"] == node
+        and json.loads(row)["when"] == "call"
+    )  # fmt: skip
+    log.write_text("".join(rows[:cut]))
+
+
 @pytest.fixture
 def make_repo(tmp_path):
     counter = iter(range(1000))
