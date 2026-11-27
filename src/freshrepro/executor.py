@@ -101,6 +101,23 @@ async def _spawn(
     return proc.returncode, out, err
 
 
+DOCKER_CLI_TIMEOUT = 120.0
+"""读写文件、起容器、删容器这几条 docker 命令最多等多久（秒）。它们平时一两秒就完；docker 守护
+进程卡住时不让判分一直占着 --max-samples 的一个位置。超时抛 RuntimeError：判分环境出错，记成
+基础设施错误（决定 G1）。跑测试的命令有自己的限时（run 的 timeout）。"""
+
+
+async def _docker(
+    argv: list[str], what: str, *, data: bytes | None = None
+) -> tuple[int, bytes, bytes]:
+    """跑一条限时的 docker 命令，返回 (退出码, stdout, stderr)；超过 DOCKER_CLI_TIMEOUT 抛
+    RuntimeError（what 写在消息里）。"""
+    try:
+        return await _spawn(argv, data=data, timeout=DOCKER_CLI_TIMEOUT)
+    except TimeoutError:
+        raise RuntimeError(f"{what}: docker did not answer in {DOCKER_CLI_TIMEOUT:g}s") from None
+
+
 _READ = '[ -f "$1" ] || exit 44; exec cat -- "$1"'
 _WRITE = 'mkdir -p "$(dirname "$1")" && cat > "$1"'
 _MISSING = 44
@@ -155,7 +172,8 @@ class DockerExecutor:
         return Completed(code, out.decode(errors="replace"), err.decode(errors="replace"))
 
     async def read(self, path: str) -> bytes | None:
-        code, out, err = await _spawn(self._exec(["sh", "-c", _READ, "sh", self._path(path)]))
+        argv = self._exec(["sh", "-c", _READ, "sh", self._path(path)])
+        code, out, err = await _docker(argv, f"reading {path}")
         if code == _MISSING:
             return None
         if code:
@@ -164,7 +182,7 @@ class DockerExecutor:
 
     async def write(self, path: str, data: bytes) -> None:
         argv = self._exec(["sh", "-c", _WRITE, "sh", self._path(path)], stdin=True)
-        code, _, err = await _spawn(argv, data=data)
+        code, _, err = await _docker(argv, f"writing {path}", data=data)
         if code:
             raise RuntimeError(f"docker exec failed writing {path}: {err.decode(errors='replace')}")
 
@@ -173,14 +191,18 @@ class DockerExecutor:
 async def docker_container(
     image: str, *, docker: str = "docker", options: list[str] | None = None
 ) -> AsyncIterator[str]:
-    """从镜像起一个空转的容器，返回它的 id；用完（出错也一样）删掉。"""
-    code, out, err = await _spawn(
-        [docker, "run", "-d", "--rm", *(options or []), image, "sleep", "infinity"]
-    )
+    """从镜像起一个空转的容器，返回它的 id；用完（出错也一样）删掉。
+
+    两条 docker 命令都限时（DOCKER_CLI_TIMEOUT）。删容器失败、超时都不管，和以前一样：判分的结果
+    （或者判分时的错误）照样交出去，不让一条卡住的 docker rm 把判完的分变成基础设施错误；
+    留下的容器在 docker ps 里能看到。"""
+    argv = [docker, "run", "-d", "--rm", *(options or []), image, "sleep", "infinity"]
+    code, out, err = await _docker(argv, f"docker run {image}")
     if code:
         raise RuntimeError(f"docker run {image} failed: {err.decode(errors='replace')}")
     container = out.decode().strip()
     try:
         yield container
     finally:
-        await _spawn([docker, "rm", "-f", container])
+        with contextlib.suppress(RuntimeError):
+            await _docker([docker, "rm", "-f", container], f"docker rm {container}")

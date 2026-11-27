@@ -1,10 +1,3 @@
-diff --git a/sqlglot-integration-tests b/sqlglot-integration-tests
-index c3920c8723..a6df8f2063 160000
---- a/sqlglot-integration-tests
-+++ b/sqlglot-integration-tests
-@@ -1 +1 @@
--Subproject commit c3920c8723022901c6693d84c975b0770e6e47e7
-+Subproject commit a6df8f2063e562c3b71892364601597745f46c47
 diff --git a/sqlglot/dialects/snowflake.py b/sqlglot/dialects/snowflake.py
 index 4568631f3c..68b960dac6 100644
 --- a/sqlglot/dialects/snowflake.py

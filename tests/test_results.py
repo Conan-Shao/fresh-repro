@@ -263,6 +263,43 @@ def test_one_record_per_line_and_unicode_kept(tmp_path):
     assert json.loads(line)["grade"]["f2p"] is False
 
 
+SEPARATORS = "a b c\x85d\x1ce\x0bf"
+"""str.splitlines 当成换行、JSON 里却可以原样写的字符（pydantic 的 JSON、ensure_ascii=False 的
+json.dumps 都原样写 U+2028、U+2029、U+0085）。"""
+
+
+def test_rows_split_only_on_newlines(tmp_path):
+    # agent 出错的消息、诱饵的证据（agent 跑的命令）、测试改动都可能带这几个字符：按 str.splitlines
+    # 读会把一行切成几段，整个结果目录读不出来
+    from freshrepro.results import append_patch, load_patches
+
+    record = run_record(exit_reason="agent_error", f2p=False, error=f"会话异常退出 {SEPARATORS}")
+    append_run(tmp_path / "r", record)
+    append_run(tmp_path / "r", run_record(run=2))
+    assert " " in (tmp_path / "r" / RUNS_FILE).read_text(encoding="utf-8")
+    assert load_runs(tmp_path / "r") == [record, run_record(run=2)]
+    patch = f"+    assert split({SEPARATORS!r}) == 6  # {SEPARATORS}\n"
+    append_patch(tmp_path / "r", {"task": "toy-a", "config": "dsh-code", "run": 1,
+                                  "test_patch": patch})  # fmt: skip
+    assert load_patches(tmp_path / "r") == {("toy-a", "dsh-code", 1): patch}
+
+
+def test_judge_rows_split_only_on_newlines(tmp_path):
+    # 评委的理由、轨迹标签的说明是模型写的，写的时候 ensure_ascii=False
+    from freshrepro import judge_bias, judge_core, trajectory_core
+
+    row = {"task": "toy-a", "config": "dsh-code", "run": 1, "reason": SEPARATORS,
+           "perturbation": "p"}  # fmt: skip
+    text = json.dumps(row, ensure_ascii=False) + "\n"
+    judge = tmp_path / "judge"
+    judge.mkdir()
+    for name in ("judge.jsonl", trajectory_core.LABELS_FILE, judge_bias.BIAS_FILE):
+        (judge / name).write_text(text + text, encoding="utf-8")
+    assert judge_core._rows(tmp_path) == [row, row]
+    assert trajectory_core.read_rows(tmp_path) == [row, row]
+    assert list(judge_bias._bias_rows(tmp_path).values()) == [row]
+
+
 def test_load_several_paths(tmp_path):
     a = _write(tmp_path / "a" / RUNS_FILE, _line(task="toy-a"))
     b = _write(tmp_path / "b" / RUNS_FILE, _line(task="toy-b"))

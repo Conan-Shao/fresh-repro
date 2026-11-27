@@ -13,6 +13,8 @@ from freshrepro.regression import (
     RegressionError,
     diff,
     failing,
+    gaps,
+    gate_failed,
     offending,
     read_tasks_file,
     regressions,
@@ -217,6 +219,126 @@ def test_gate_text_lists_the_offending_rows():
     assert "| test | x | 写测试 | 10 | 100.0% | 0.0% | −100.0 个点 |" in text
 
 
+def _infra(config: str, tasks: list[str], runs: int = 3) -> list:
+    """这几道题每次运行都是基础设施错误：没有有效运行。"""
+    return [run_record(t, config, r, exit_reason="infra_error")
+            for t in tasks for r in range(1, runs + 1)]  # fmt: skip
+
+
+def test_gate_passes_when_the_candidate_has_everything_the_baseline_has():
+    base, _ = _drop(10, "111", "000")
+    d = diff(base, base, **FAST)
+    found = gaps(d)
+    assert not (found.keys or found.empty or found.short or found.allowed) and not found.failed
+    assert not gate_failed(d)
+    text = render_gate(d, max_drop=5)
+    assert text.startswith("gate passed: none of 1") and "not compared" not in text
+
+
+def test_gate_fails_when_the_candidate_lacks_a_baseline_row():
+    same = outcomes_records("opencode", {"t-0": "111", "t-1": "111"})
+    base = outcomes_records("dsh-code", {"t-0": "111"}) + same
+    d = diff(base, same, **FAST)
+    assert offending(d, max_drop=5) == []  # 比了的那一行没掉
+    found = gaps(d, max_missing=1)  # 不看缺的比例也不过
+    assert found.keys == [("test", "dsh-code", "test")] and found.failed
+    assert gate_failed(d, max_missing=1)
+    text = render_gate(d, max_drop=5)
+    assert text.startswith("gate failed: the candidate is missing results the baseline has")
+    assert "\n- only in the baseline: test dsh-code test\n" in text and "gate passed" not in text
+    assert "none of 1 (split, config, track) dropped more than 5 points" in text
+    # 候选多出来的不算不过，只列出来
+    more = diff(same, base, **FAST)
+    assert not gaps(more).failed and not gate_failed(more)
+    text = render_gate(more, max_drop=5)
+    assert text.startswith("gate passed") and "- only in the candidate: test dsh-code test" in text
+
+
+def test_gate_fails_when_a_row_has_no_task_with_valid_runs_on_both_sides():
+    tasks = [f"t-{i}" for i in range(10)]
+    ok = outcomes_records("opencode", dict.fromkeys(tasks, "111"))
+    base = outcomes_records("dsh-code", dict.fromkeys(tasks, "111")) + ok
+    cand = _infra("dsh-code", tasks) + ok  # 候选 dsh-code 每次都是基础设施错误
+    d = diff(base, cand, **FAST)
+    row = _row(d)
+    assert row.tasks == 0 and not row.significant_drop and offending(d, max_drop=5) == []
+    found = gaps(d, max_missing=1)  # 不看缺的比例也不过
+    assert found.empty == [row] and not found.keys and not found.short and found.failed
+    text = render_gate(d, max_drop=5)
+    assert text.startswith("gate failed: the candidate is missing")
+    assert ("- test dsh-code test: no task has valid runs on both sides "
+            "(tasks with valid runs: baseline 10, candidate 0)") in text  # fmt: skip
+    # 基线那一行全是基础设施错误也一样：比不了，不能当成过了
+    flipped = diff(cand, base, **FAST)
+    assert gaps(flipped).empty == [_row(flipped)]
+    assert "(tasks with valid runs: baseline 0, candidate 10)" in render_gate(flipped, max_drop=5)
+
+
+def test_gate_fails_when_the_candidate_lacks_valid_runs_for_too_many_tasks():
+    tasks = [f"t-{i:02}" for i in range(20)]
+    base = outcomes_records("x", dict.fromkeys(tasks, "111"))
+    # 缺 1 道（只有基础设施错误）：1/20 正好 5%，不超过默认的 --max-missing
+    one = diff(base, outcomes_records("x", dict.fromkeys(tasks[1:], "111"))
+               + _infra("x", tasks[:1]), **FAST)  # fmt: skip
+    row = _row(one, config="x")
+    assert row.missing == ["t-00"] and row.missing_share == pytest.approx(0.05)
+    found = gaps(one)
+    assert not found.failed and found.allowed == [row] and not found.short
+    text = render_gate(one, max_drop=5)
+    assert text.startswith("gate passed: none of 1")
+    assert "not compared (does not fail the gate):" in text
+    assert ("- test x test: the candidate has no valid run for 1 of the baseline's 20 tasks "
+            "(5.0%, within --max-missing 5.0%): t-00") in text  # fmt: skip
+    assert gaps(one, max_missing=0).short == [row] and gate_failed(one, max_missing=0)
+    # 缺 2 道（一道只有基础设施错误，一道根本没跑）：10% 超过 5%
+    two = diff(base, outcomes_records("x", dict.fromkeys(tasks[2:], "111"))
+               + _infra("x", tasks[:1]), **FAST)  # fmt: skip
+    row = _row(two, config="x")
+    assert row.tasks == 18 and row.missing == ["t-00", "t-01"]
+    found = gaps(two)
+    assert found.short == [row] and not found.allowed and found.failed
+    assert gate_failed(two) and not gate_failed(two, max_missing=0.1)
+    text = render_gate(two, max_drop=5)
+    assert text.startswith("gate failed: the candidate is missing")
+    assert ("- test x test: the candidate has no valid run for 2 of the baseline's 20 tasks "
+            "(10.0%): t-00, t-01") in text  # fmt: skip
+    # 只有候选有有效运行的题不算缺，只列出来
+    extra = diff(base, base + outcomes_records("x", {"t-new": "0"}), **FAST)
+    assert not gaps(extra).failed
+    assert "- test x test: tasks with valid runs only in the candidate: t-new" in render_gate(
+        extra, max_drop=5
+    )
+
+
+def test_gate_catches_a_lost_config_and_half_the_tasks_lost():
+    # 复查时的例子：基线两个配置 10 题 × 3 次都过了；候选 dsh-code 每次都是基础设施错误，
+    # opencode 5 道过了、5 道只有基础设施错误。原来只比 opencode 那 5 道，门禁就过了
+    tasks = [f"t{i}" for i in range(10)]
+    base = outcomes_records("dsh-code", dict.fromkeys(tasks, "111"))
+    base += outcomes_records("opencode", dict.fromkeys(tasks, "111"))
+    cand = _infra("dsh-code", tasks) + _infra("opencode", tasks[5:])
+    cand += outcomes_records("opencode", dict.fromkeys(tasks[:5], "111"))
+    d = diff(base, cand, **FAST)
+    assert offending(d, max_drop=5) == [] and len(d.compared) == 1
+    found = gaps(d)
+    assert [r.config for r in found.empty] == ["dsh-code"]
+    assert [r.config for r in found.short] == ["opencode"] and gate_failed(d)
+    text = render_gate(d, max_drop=5)
+    assert text.startswith("gate failed") and "gate passed" not in text
+    assert "5 of the baseline's 10 tasks (50.0%): t5, t6, t7, t8, t9" in text
+
+
+def test_gate_lists_drops_and_missing_results_together():
+    base, cand = _drop(10, "11111", "00000")
+    base += outcomes_records("opencode", {"t-0": "1"})
+    d = diff(base, cand, **FAST)
+    assert gate_failed(d, max_drop=100)  # 没掉过 --max-drop，缺的照样不过
+    text = render_gate(d, max_drop=5)
+    assert text.startswith("gate failed: 1 of 1")
+    assert "\ngate failed: the candidate is missing" in text
+    assert "- only in the baseline: test opencode test" in text and "none of" not in text
+
+
 # --- 回归集 --------------------------------------------------------------------------------
 
 
@@ -299,12 +421,54 @@ def test_cli_gate_exit_codes(tmp_path, capsys):
     assert main(["gate", "--baseline", str(base_dir), "--candidate", str(other)]) == 2
     err = capsys.readouterr().err
     assert "nothing to compare" in err and "only in the baseline: test dsh-code test" in err
+    # 候选那一行全是基础设施错误：一行可比的都没有，也说是哪一行
+    broken = write_dir(tmp_path / "broken", _infra("dsh-code", ["t-0", "t-1"]))
+    assert main(["gate", "--baseline", str(base_dir), "--candidate", str(broken)]) == 2
+    assert "no task with valid runs on both sides: test dsh-code test" in capsys.readouterr().err
     bad = tmp_path / "bad"
     bad.mkdir()
     (bad / "runs.jsonl").write_text("{}\n")
     assert main(["gate", "--baseline", str(base_dir), "--candidate", str(bad)]) == 2
     with pytest.raises(SystemExit):
         main(["gate", "--baseline", str(base_dir), "--candidate", str(same), "--max-drop", "-1"])
+
+
+def test_cli_gate_fails_when_the_candidate_lost_runs(tmp_path, capsys):
+    tasks = [f"t{i}" for i in range(20)]
+    base = [write_dir(tmp_path / f"base-{c}", outcomes_records(c, dict.fromkeys(tasks, "111")))
+            for c in ("dsh-code", "opencode")]  # fmt: skip
+    half = _infra("opencode", tasks[10:]) + outcomes_records(
+        "opencode", dict.fromkeys(tasks[:10], "111")
+    )
+    cand = [write_dir(tmp_path / "cand-dsh-code", _infra("dsh-code", tasks)),
+            write_dir(tmp_path / "cand-opencode", half)]  # fmt: skip
+
+    def gate(baseline, candidate, *extra):
+        argv = ["gate", "--baseline", *map(str, baseline), "--candidate", *map(str, candidate)]
+        return main([*argv, "--resamples", "1000", *extra])
+
+    # 复查时的例子：dsh-code 全没了、opencode 缺一半，原来退出码 0
+    assert gate(base, cand) == 1
+    out = capsys.readouterr().out
+    assert out.startswith("gate failed: the candidate is missing")
+    assert "test dsh-code test: no task has valid runs on both sides" in out
+    assert "10 of the baseline's 20 tasks (50.0%)" in out
+    # --max-missing 1 不看缺的比例，没有可配对的题的那一行照样不过
+    assert gate(base, cand, "--max-missing", "1") == 1
+    assert "opencode" not in capsys.readouterr().out.split("dropped more than")[0]
+    # 候选整个少了一个配置：原来只在标准错误提一句，退出码 0
+    assert gate(base, base[1:]) == 1
+    assert "- only in the baseline: test dsh-code test" in capsys.readouterr().out
+    # 缺 1 道（5%）不超过默认的 --max-missing：过，缺的题列出来
+    one = write_dir(tmp_path / "cand-one", _infra("opencode", tasks[:1])
+                    + outcomes_records("opencode", dict.fromkeys(tasks[1:], "111")))  # fmt: skip
+    assert gate(base[1:], [one]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("gate passed") and "1 of the baseline's 20 tasks (5.0%, within" in out
+    assert gate(base[1:], [one], "--max-missing", "0") == 1
+    for bad in ("-0.1", "1.5"):
+        with pytest.raises(SystemExit):
+            gate(base, cand, "--max-missing", bad)
 
 
 def test_cli_regressions_export_writes_a_file_run_can_take(tmp_path, capsys):

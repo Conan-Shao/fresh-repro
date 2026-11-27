@@ -148,6 +148,21 @@ def test_split_diff_drops_docs_and_separates_tests(pr_diff):
     assert dropped == ["CHANGES.rst"]
 
 
+def test_split_diff_drops_submodule_pointers(pr_diff):
+    """子模块的指针（mode 160000）不进 fix.patch：git apply 不碰它，留着只会把源码文件数多算一个，
+    导出的补丁里也不该有（4.5 复查，sqlglot-8832）。"""
+    _, diff = pr_diff
+    pointer = (
+        "diff --git a/vendor/suite b/vendor/suite\nindex c3920c8..a6df8f2 160000\n"
+        "--- a/vendor/suite\n+++ b/vendor/suite\n@@ -1 +1 @@\n"
+        "-Subproject commit c3920c8\n+Subproject commit a6df8f2\n"
+    )
+    fix, tests, dropped = split_diff(pointer + diff)
+    assert "vendor/suite" not in fix and "Subproject" not in fix
+    assert (fix, tests) == split_diff(diff)[:2]
+    assert dropped == ["CHANGES.rst", "vendor/suite"]
+
+
 def test_new_test_ids_know_classes_and_async(pr_diff):
     _, diff = pr_diff
     _, tests, _ = split_diff(diff)

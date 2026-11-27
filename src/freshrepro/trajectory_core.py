@@ -21,7 +21,7 @@ from freshrepro.judge_core import (
     cohen_kappa,
     unusable_reason,
 )
-from freshrepro.results import runs_file
+from freshrepro.results import jsonl_lines, runs_file
 
 LABELS: dict[str, str] = {
     "wrong_plan": "规划错误",
@@ -58,7 +58,8 @@ def read_rows(run_dir: str | Path) -> list[dict]:
     path = Path(run_dir) / JUDGE_DIR / LABELS_FILE
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+    lines = jsonl_lines(path.read_text(encoding="utf-8"))
+    return [json.loads(line) for line in lines if line.strip()]
 
 
 def load_rows(run_dir: str | Path) -> dict[Key, dict]:
