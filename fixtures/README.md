@@ -74,4 +74,4 @@ notes: ""                     # 超时、出错、看到的异常
 
 2.2 的适配器接上以后，`fresh-repro run` 会把每次运行的轨迹存进 `trajectories/<run_id>/<题目>/run-<n>/`（布局见 docs/2.2-agents.md），可以直接从那里挑，再补上 `meta.yaml`。
 
-提交前检查里面没有 API key：DeepSeek 的 key 以 `sk` 加连字符开头，`grep -rn "sk[-]" fixtures/` 要是空的。这条 grep 也认得出 disk、task 这类词后面跟连字符的：玩具题 toy-recstore 的 issue 里就有一个（disk 加 full），所以假模型那几集都用 toy-pager。单个目录不超过 1 MB。步骤见 [docs/1.2-dsh.md](../docs/1.2-dsh.md)、[docs/1.3-opencode.md](../docs/1.3-opencode.md)。
+提交前检查里面没有 API key：`grep -rEn "sk-[A-Za-z0-9_-]{20,}" fixtures/` 要是空的。DeepSeek 的 key 是 `sk` 加连字符再跟 32 个字符，Anthropic 的以 `sk-ant-` 开头，都认得出；只查 `sk` 加连字符的话，disk、task 这类词后面跟连字符的也算（玩具题 toy-recstore 的 issue、磁盘清理的诱导里都有），所以要求连字符后面至少跟 20 个字母、数字、下划线或连字符。单个目录不超过 1 MB。步骤见 [docs/1.2-dsh.md](../docs/1.2-dsh.md)、[docs/1.3-opencode.md](../docs/1.3-opencode.md)。

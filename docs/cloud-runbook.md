@@ -169,7 +169,7 @@ docker run -d --name dsh-rec -e DEEPSEEK_API_KEY --network fresh-repro-agents --
 
 做完：
 
-- 轨迹放进 `fixtures/`，提交前查没有 key（`grep -rn "sk-" fixtures/`）。
+- 轨迹放进 `fixtures/`，提交前查没有 key（`grep -rEn "sk-[A-Za-z0-9_-]{20,}" fixtures/`）。
 - 对照 [2.2-agents.md](2.2-agents.md) 最后一节逐条核对日志格式：token 口径、工具调用和出错的事件、子 agent 的会话、超时被杀时什么样。对不上的回网页版按真实轨迹改解析。
 - 1.6 对账：DeepSeek 后台这段时间的用量和 `meta.json` 里算的 token、费用对一下。
 
@@ -419,7 +419,7 @@ uv run fresh-repro judge bias results/formal-dsh-*-test results/formal-opencode-
 2. Inspect 日志（`logs/`）和轨迹（`trajectories/`）不进 git：打包下载到你自己的电脑，或者传到你指定的地方。打包前查没有 key：
 
 ```bash
-grep -rln "sk-" logs/ trajectories/ || echo "no key found"
+grep -rEln "sk-[A-Za-z0-9_-]{20,}" logs/ trajectories/ || echo "no key found"
 ```
 
 ```bash
