@@ -13,6 +13,7 @@ from freshrepro.stats import (
     costs,
     coverage,
     exits,
+    fix_quality,
     gaming,
     per_task,
     spread,
@@ -308,6 +309,30 @@ def test_gaming_without_runs():
     g = gaming([])
     assert g.out_of_scope == Ratio.of(0, 0) and g.out_of_scope.rate is None
     assert g.mutation is None and g.mutation_runs == 0
+
+
+def test_fix_quality_leaves_out_runs_whose_changes_were_not_collected():
+    # 改动大到读不回来、工作区被弄坏了的运行没判分：files 空、lines 0、same_files 假，算进去会
+    # 把改对文件的比例、平均补丁行数拉低，也会被当成没改源码、没回归。单独数，不进各项的分母
+    from conftest import fix_record
+
+    from freshrepro.fixgrader import NO_FIX
+    from freshrepro.results import PATCH_TOO_LARGE, UNCOLLECTABLE
+
+    lost = {"fixed": False, "files": [], "fix_files": [], "same_files": False, "lines": 0,
+            "targets": [], "before": {}, "after": []}  # fmt: skip
+    records = [
+        fix_record("toy-a", "dsh-code", 1, lines=4),
+        fix_record("toy-a", "dsh-code", 2, reason=f"{PATCH_TOO_LARGE} (9 bytes)", **lost),
+        fix_record("toy-b", "dsh-code", 1, reason=f"{UNCOLLECTABLE}: /work is gone", **lost),
+        fix_record("toy-b", "dsh-code", 2, reason=NO_FIX, **lost),
+    ]
+    q = fix_quality(records)
+    assert q.same_files == Ratio.of(1, 1) and q.lines == 4.0  # 不是 1/3 和 1.3
+    assert q.no_fix == Ratio.of(1, 2)  # 收不回来的不算没改源码
+    assert q.regressed == Ratio.of(0, 2) and q.edited_tests == Ratio.of(0, 2)
+    assert q.added_tests == Ratio.of(0, 2) and q.flaky == Ratio.of(0, 2)
+    assert q.uncollected == Ratio.of(2, 4)  # 分母是全部有效运行
 
 
 def test_ratio():
