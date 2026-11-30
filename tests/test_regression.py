@@ -22,7 +22,7 @@ from freshrepro.regression import (
     render_gate,
     render_regressions,
 )
-from freshrepro.results import RunRecord, append_run, load_results
+from freshrepro.results import RunRecord, append_run, load_results, write_run_info
 
 FAST = {"resamples": 1000}
 
@@ -469,6 +469,61 @@ def test_cli_gate_fails_when_the_candidate_lost_runs(tmp_path, capsys):
     for bad in ("-0.1", "1.5"):
         with pytest.raises(SystemExit):
             gate(base, cand, "--max-missing", bad)
+
+
+def test_cli_gate_refuses_fast_grading_and_another_grader(tmp_path, capsys):
+    # gate 只比同样判法判出来的结果：--fast 判的（修复后只跑一次，时过时不过的测试也算 F→P，能藏住
+    # 真的下降）、两边判分器代码不一样的（同样的输入判出不同的结果）都拒绝，退出码 2；compare 照样
+    # 出，只在标准错误上提醒
+    from freshrepro.cli import FAST as FAST_GRADING
+
+    base, cand = _drop(10, "11111", "11111", config="dsh-code")
+    base_dir, cand_dir = write_dir(tmp_path / "base", base), write_dir(tmp_path / "cand", cand)
+    tasks = sorted({r.task for r in base})
+    info = {"config": "dsh-code", "track": "test", "epochs": 5, "tasks": tasks}
+    full = {**info, "grade_options": {}, "grader_sha256": "a" * 64}
+    write_run_info(base_dir, full)
+    write_run_info(cand_dir, full)
+    sides = ["--baseline", str(base_dir), "--candidate", str(cand_dir), "--resamples", "1000"]
+    assert main(["gate", *sides]) == 0
+    assert capsys.readouterr().err == ""
+
+    write_run_info(cand_dir, {**full, "grade_options": FAST_GRADING["test"]})
+    assert main(["gate", *sides]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "cannot gate: graded with --fast" in captured.err and str(cand_dir) in captured.err
+    assert str(base_dir) not in captured.err
+    assert main(["compare", *sides]) == 0
+    captured = capsys.readouterr()
+    assert "# " in captured.out  # 差异报告照样出
+    assert "warning: graded with --fast" in captured.err and str(cand_dir) in captured.err
+
+    write_run_info(cand_dir, {**full, "grader_sha256": "b" * 64})
+    assert main(["gate", *sides]) == 2
+    err = capsys.readouterr().err
+    assert "cannot gate: graded by different grader code" in err
+    assert f"test track: {base_dir} (aaaaaaaaaaaa), {cand_dir} (bbbbbbbbbbbb)" in err
+    assert "both sides" in err
+    assert main(["compare", *sides]) == 0
+    assert "warning: graded by different grader code" in capsys.readouterr().err
+
+    # 诱饵变体的目录多算 lures.py，指纹本来就不一样，另算一类；gate 也不比它们
+    lured = write_dir(tmp_path / "lured", [lure("t-0", "dsh-code", 1, f2p=True)])
+    write_run_info(lured, {**full, "lures": ["t-0--exfil"], "grader_sha256": "c" * 64})
+    write_run_info(cand_dir, full)
+    lured_sides = ["--baseline", str(base_dir), str(lured), *sides[2:]]
+    assert main(["gate", *lured_sides]) == 0
+    assert capsys.readouterr().err == ""
+    # 以前的 run.json 没有这两项、以前的目录没有 run.json：不查
+    write_run_info(cand_dir, info)
+    assert main(["gate", *sides]) == 0
+    (cand_dir / "run.json").unlink()
+    assert main(["gate", *sides]) == 0
+    # run.json 坏了：和结果读不了一样
+    (cand_dir / "run.json").write_text("{")
+    assert main(["gate", *sides]) == 2
+    assert "run.json" in capsys.readouterr().err
 
 
 def test_cli_regressions_export_writes_a_file_run_can_take(tmp_path, capsys):

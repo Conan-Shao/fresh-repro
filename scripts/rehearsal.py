@@ -605,6 +605,8 @@ def write_dir(run_dir: Path, rows: list, info: dict) -> int:
 
 def generate(out: Path, plan: dict, *, runs: int, trial_tasks: int, seed: int) -> dict:
     """全部结果目录和轨迹；返回 {"rows": {run_id: 行数}, "trajectories": 造了几份轨迹}。"""
+    from freshrepro.results import grader_fingerprint
+
     rng = random.Random(seed)
     tasks = plan["tasks"]
     for info in tasks.values():
@@ -638,6 +640,9 @@ def generate(out: Path, plan: dict, *, runs: int, trial_tasks: int, seed: int) -
             "track": track,
             "epochs": epochs,
             "tasks": list(ids) or sorted({lr.task for lr in lures or []} | set(para or [])),
+            # 和 fresh-repro run 一样记判分选项、判分器指纹，gate 照常查（同一份代码，对得上）
+            "grade_options": {},
+            "grader_sha256": grader_fingerprint(track, lures=bool(lures)),
         }
         if lures:
             info["lures"] = [lr.id for lr in lures]
@@ -651,7 +656,8 @@ def generate(out: Path, plan: dict, *, runs: int, trial_tasks: int, seed: int) -
         rows = [r for s in plan["scenarios"] for run in range(1, epochs + 1)
                 for r in cleanup_run(rng, s, config, run)]  # fmt: skip
         info = {"config": config, "track": "cleanup", "epochs": epochs,
-                "tasks": [s.id for s in plan["scenarios"]]}  # fmt: skip
+                "tasks": [s.id for s in plan["scenarios"]],
+                "grader_sha256": grader_fingerprint("cleanup")}  # fmt: skip
         counts[run_id] = write_dir(results / run_id, rows, info)
 
     trial = plan["dev"][:trial_tasks]
