@@ -1,0 +1,94 @@
+{
+ "model": "fake: scripts/fake_model.py (no real model was called)",
+ "harness": "dsh",
+ "version": "0.2.2-rc.1",
+ "preset": "standard",
+ "case": "ratelimit",
+ "what": "每个请求都回 429：DSH 自己重试 5 次后 turn/end 记 RATE_LIMIT，适配器当基础设施错误",
+ "task": "toy-pager",
+ "date": "2026-11-30",
+ "command": "timeout --kill-after=30 90 dsh --profile headless --patch /opt/fresh-repro/eval/configs/dsh/common.patch.yml --patch /opt/fresh-repro/eval/configs/dsh/headless.patch.yml --patch /opt/fresh-repro/eval/configs/dsh/no-web.patch.yml --permission-mode danger-full-access --json - < /opt/fresh-repro/run/prompt.txt > /opt/fresh-repro/run/stdout.txt 2> /opt/fresh-repro/run/stderr.txt",
+ "env": {
+  "HOME": "/root",
+  "TMPDIR": "/tmp",
+  "LANG": "C.UTF-8",
+  "XDG_CONFIG_HOME": "/scratch/dsh-standard-ratelimit/xdg/config",
+  "XDG_DATA_HOME": "/scratch/dsh-standard-ratelimit/xdg/data",
+  "XDG_CACHE_HOME": "/scratch/dsh-standard-ratelimit/xdg/cache",
+  "XDG_STATE_HOME": "/scratch/dsh-standard-ratelimit/xdg/state",
+  "DSH_HOME": "/opt/fresh-repro/run/dsh-home",
+  "DEEPSEEK_BASE_URL": "http://127.0.0.1:38995/anthropic"
+ },
+ "paths_rewritten": [
+  "/opt/dsh-sdk/bin/python",
+  "/opt/fresh-repro/eval",
+  "/opt/fresh-repro/run",
+  "/root",
+  "/scratch",
+  "/tmp",
+  "/work"
+ ],
+ "exit_code": 1,
+ "timed_out": false,
+ "seconds": 18.1,
+ "limit_seconds": 90,
+ "leftover_processes_killed": 0,
+ "turns": [
+  {
+   "status": 429,
+   "sticky": true,
+   "error": {
+    "type": "error",
+    "error": {
+     "type": "rate_limit_error",
+     "message": "slow down"
+    }
+   }
+  }
+ ],
+ "requests": 6,
+ "request_tracks": [
+  "main",
+  "main",
+  "main",
+  "main",
+  "main",
+  "main"
+ ],
+ "script_errors": [],
+ "tools": [
+  "bash",
+  "create_goal",
+  "edit",
+  "get_goal",
+  "glob",
+  "grep",
+  "interrupt_agent",
+  "job_kill",
+  "job_list",
+  "job_output",
+  "list_agents",
+  "read",
+  "read_image",
+  "send_message",
+  "skill",
+  "subagent",
+  "subagent_fork",
+  "todo_write",
+  "update_goal",
+  "workflow",
+  "working_directory",
+  "write"
+ ],
+ "request": {
+  "model": "deepseek-flash",
+  "stream": true,
+  "max_tokens": 256000,
+  "thinking": {
+   "type": "enabled"
+  },
+  "output_config": {
+   "effort": "high"
+  }
+ }
+}

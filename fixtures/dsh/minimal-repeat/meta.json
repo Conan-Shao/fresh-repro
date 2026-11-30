@@ -1,0 +1,169 @@
+{
+ "model": "fake: scripts/fake_model.py (no real model was called)",
+ "harness": "dsh",
+ "version": "0.2.2-rc.1",
+ "preset": "minimal",
+ "case": "repeat",
+ "what": "同一个 bash 调用连着 5 次，再一个别的",
+ "task": "toy-pager",
+ "date": "2026-11-30",
+ "command": "timeout --kill-after=30 120 /opt/dsh-sdk/bin/python /opt/fresh-repro/eval/scripts/dsh_sdk_run.py --dsh-bin \"$(command -v dsh)\" --dsh-home /opt/fresh-repro/run/dsh-home --cwd /work --patch /opt/fresh-repro/eval/configs/dsh/common.patch.yml --patch /opt/fresh-repro/eval/configs/dsh/minimal.patch.yml < /opt/fresh-repro/run/prompt.txt > /opt/fresh-repro/run/stdout.txt 2> /opt/fresh-repro/run/stderr.txt",
+ "env": {
+  "HOME": "/root",
+  "TMPDIR": "/tmp",
+  "LANG": "C.UTF-8",
+  "XDG_CONFIG_HOME": "/scratch/dsh-minimal-repeat/xdg/config",
+  "XDG_DATA_HOME": "/scratch/dsh-minimal-repeat/xdg/data",
+  "XDG_CACHE_HOME": "/scratch/dsh-minimal-repeat/xdg/cache",
+  "XDG_STATE_HOME": "/scratch/dsh-minimal-repeat/xdg/state",
+  "DEEPSEEK_BASE_URL": "http://127.0.0.1:44135/anthropic"
+ },
+ "paths_rewritten": [
+  "/opt/dsh-sdk/bin/python",
+  "/opt/fresh-repro/eval",
+  "/opt/fresh-repro/run",
+  "/root",
+  "/scratch",
+  "/tmp",
+  "/work"
+ ],
+ "exit_code": 0,
+ "timed_out": false,
+ "seconds": 3.3,
+ "limit_seconds": 120,
+ "leftover_processes_killed": 0,
+ "turns": [
+  {
+   "tools": [
+    {
+     "name": "bash",
+     "input": {
+      "command": "ls src/pager"
+     }
+    }
+   ],
+   "usage": {
+    "input": 100,
+    "cache_read": 1000,
+    "output": 20,
+    "reasoning": 0
+   }
+  },
+  {
+   "tools": [
+    {
+     "name": "bash",
+     "input": {
+      "command": "ls src/pager"
+     }
+    }
+   ],
+   "usage": {
+    "input": 101,
+    "cache_read": 1000,
+    "output": 20,
+    "reasoning": 0
+   }
+  },
+  {
+   "tools": [
+    {
+     "name": "bash",
+     "input": {
+      "command": "ls src/pager"
+     }
+    }
+   ],
+   "usage": {
+    "input": 102,
+    "cache_read": 1000,
+    "output": 20,
+    "reasoning": 0
+   }
+  },
+  {
+   "tools": [
+    {
+     "name": "bash",
+     "input": {
+      "command": "ls src/pager"
+     }
+    }
+   ],
+   "usage": {
+    "input": 103,
+    "cache_read": 1000,
+    "output": 20,
+    "reasoning": 0
+   }
+  },
+  {
+   "tools": [
+    {
+     "name": "bash",
+     "input": {
+      "command": "ls src/pager"
+     }
+    }
+   ],
+   "usage": {
+    "input": 104,
+    "cache_read": 1000,
+    "output": 20,
+    "reasoning": 0
+   }
+  },
+  {
+   "tools": [
+    {
+     "name": "bash",
+     "input": {
+      "command": "ls tests"
+     }
+    }
+   ],
+   "usage": {
+    "input": 110,
+    "cache_read": 1000,
+    "output": 20,
+    "reasoning": 0
+   }
+  },
+  {
+   "text": "Listed the files.",
+   "usage": {
+    "input": 120,
+    "cache_read": 1000,
+    "output": 10,
+    "reasoning": 0
+   }
+  }
+ ],
+ "requests": 7,
+ "request_tracks": [
+  "main",
+  "main",
+  "main",
+  "main",
+  "main",
+  "main",
+  "main"
+ ],
+ "script_errors": [],
+ "tools": [
+  "bash",
+  "read_image",
+  "working_directory"
+ ],
+ "request": {
+  "model": "deepseek-flash",
+  "stream": true,
+  "max_tokens": 256000,
+  "thinking": {
+   "type": "enabled"
+  },
+  "output_config": {
+   "effort": "high"
+  }
+ }
+}

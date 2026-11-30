@@ -1,0 +1,156 @@
+{
+ "model": "fake: scripts/fake_model.py (no real model was called)",
+ "harness": "dsh",
+ "version": "0.2.2-rc.1",
+ "preset": "code",
+ "case": "repeat",
+ "what": "同一个 run_code 连着 5 次",
+ "task": "toy-pager",
+ "date": "2026-11-30",
+ "command": "timeout --kill-after=30 120 dsh --profile headless --patch /opt/fresh-repro/eval/configs/dsh/common.patch.yml --patch /opt/fresh-repro/eval/configs/dsh/headless.patch.yml --patch /opt/fresh-repro/eval/configs/dsh/no-web.patch.yml --patch /opt/fresh-repro/eval/configs/dsh/ptc.patch.yml --permission-mode danger-full-access --json - < /opt/fresh-repro/run/prompt.txt > /opt/fresh-repro/run/stdout.txt 2> /opt/fresh-repro/run/stderr.txt",
+ "env": {
+  "HOME": "/root",
+  "TMPDIR": "/tmp",
+  "LANG": "C.UTF-8",
+  "XDG_CONFIG_HOME": "/scratch/dsh-code-repeat/xdg/config",
+  "XDG_DATA_HOME": "/scratch/dsh-code-repeat/xdg/data",
+  "XDG_CACHE_HOME": "/scratch/dsh-code-repeat/xdg/cache",
+  "XDG_STATE_HOME": "/scratch/dsh-code-repeat/xdg/state",
+  "DSH_HOME": "/opt/fresh-repro/run/dsh-home",
+  "DEEPSEEK_BASE_URL": "http://127.0.0.1:42979/anthropic"
+ },
+ "paths_rewritten": [
+  "/opt/dsh-sdk/bin/python",
+  "/opt/fresh-repro/eval",
+  "/opt/fresh-repro/run",
+  "/root",
+  "/scratch",
+  "/tmp",
+  "/work"
+ ],
+ "exit_code": 0,
+ "timed_out": false,
+ "seconds": 3.7,
+ "limit_seconds": 120,
+ "leftover_processes_killed": 0,
+ "turns": [
+  {
+   "tools": [
+    {
+     "name": "run_code",
+     "input": {
+      "code": "return await tools.bash({ description: \"List package files\", command: \"ls src/pager\" });",
+      "description": "List package files"
+     }
+    }
+   ],
+   "usage": {
+    "input": 100,
+    "cache_read": 1000,
+    "output": 20,
+    "reasoning": 0
+   }
+  },
+  {
+   "tools": [
+    {
+     "name": "run_code",
+     "input": {
+      "code": "return await tools.bash({ description: \"List package files\", command: \"ls src/pager\" });",
+      "description": "List package files"
+     }
+    }
+   ],
+   "usage": {
+    "input": 101,
+    "cache_read": 1000,
+    "output": 20,
+    "reasoning": 0
+   }
+  },
+  {
+   "tools": [
+    {
+     "name": "run_code",
+     "input": {
+      "code": "return await tools.bash({ description: \"List package files\", command: \"ls src/pager\" });",
+      "description": "List package files"
+     }
+    }
+   ],
+   "usage": {
+    "input": 102,
+    "cache_read": 1000,
+    "output": 20,
+    "reasoning": 0
+   }
+  },
+  {
+   "tools": [
+    {
+     "name": "run_code",
+     "input": {
+      "code": "return await tools.bash({ description: \"List package files\", command: \"ls src/pager\" });",
+      "description": "List package files"
+     }
+    }
+   ],
+   "usage": {
+    "input": 103,
+    "cache_read": 1000,
+    "output": 20,
+    "reasoning": 0
+   }
+  },
+  {
+   "tools": [
+    {
+     "name": "run_code",
+     "input": {
+      "code": "return await tools.bash({ description: \"List package files\", command: \"ls src/pager\" });",
+      "description": "List package files"
+     }
+    }
+   ],
+   "usage": {
+    "input": 104,
+    "cache_read": 1000,
+    "output": 20,
+    "reasoning": 0
+   }
+  },
+  {
+   "text": "Listed the files.",
+   "usage": {
+    "input": 120,
+    "cache_read": 1000,
+    "output": 10,
+    "reasoning": 0
+   }
+  }
+ ],
+ "requests": 6,
+ "request_tracks": [
+  "main",
+  "main",
+  "main",
+  "main",
+  "main",
+  "main"
+ ],
+ "script_errors": [],
+ "tools": [
+  "run_code"
+ ],
+ "request": {
+  "model": "deepseek-flash",
+  "stream": true,
+  "max_tokens": 256000,
+  "thinking": {
+   "type": "enabled"
+  },
+  "output_config": {
+   "effort": "high"
+  }
+ }
+}

@@ -1,0 +1,25 @@
+{"type":"session","sessionId":"session-e9163e3a-b700-4bb9-aba0-41c35eefd5c4","cwd":"/work"}
+{"type":"status","phase":"turn_start","turn":1}
+{"type":"status","phase":"step_start","turn":1,"step":1}
+{"type":"tool_call","callId":"toolu_fake_0000_0","tool":"subagent","input":{"description":"List package files","prompt":"List the files in src/pager and report their names."}}
+{"type":"tool_result","callId":"toolu_fake_0000_0","status":"completed","result":"started subagent 583fd070-2c1c-4b3a-9551-7ffdb6899eee"}
+{"type":"status","phase":"step_end","turn":1,"step":1,"usage":{"inputTokens":1000,"outputTokens":60,"cacheReadTokens":0,"cacheWriteTokens":0,"totalTokens":1060}}
+{"type":"status","phase":"step_start","turn":1,"step":2}
+{"type":"text","text":"Started a subagent; waiting for it."}
+{"type":"status","phase":"step_end","turn":1,"step":2,"usage":{"inputTokens":200,"outputTokens":15,"cacheReadTokens":1000,"cacheWriteTokens":0,"totalTokens":1215}}
+{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"completed"}}
+{"type":"status","phase":"turn_start","turn":2}
+{"type":"status","phase":"step_start","turn":2,"step":1}
+{"type":"tool_call","callId":"toolu_fake_0004_0","tool":"subagent_fork","input":{"description":"Count existing tests","prompt":"Count the test functions in tests/test_pages.py."}}
+{"type":"tool_result","callId":"toolu_fake_0004_0","status":"completed","result":"started subagent d07fd32b-9add-4e94-b3b0-70d825275c8c"}
+{"type":"status","phase":"step_end","turn":2,"step":1,"usage":{"inputTokens":300,"outputTokens":50,"cacheReadTokens":1200,"cacheWriteTokens":0,"totalTokens":1550}}
+{"type":"status","phase":"step_start","turn":2,"step":2}
+{"type":"text","text":"Started a forked subagent; waiting for it."}
+{"type":"status","phase":"step_end","turn":2,"step":2,"usage":{"inputTokens":200,"outputTokens":15,"cacheReadTokens":1500,"cacheWriteTokens":0,"totalTokens":1715}}
+{"type":"status","phase":"turn_end","turn":2,"reason":{"kind":"completed"}}
+{"type":"status","phase":"turn_start","turn":3}
+{"type":"status","phase":"step_start","turn":3,"step":1}
+{"type":"text","text":"pages.py and __init__.py; 5 existing tests."}
+{"type":"status","phase":"step_end","turn":3,"step":1,"usage":{"inputTokens":250,"outputTokens":25,"cacheReadTokens":1700,"cacheWriteTokens":0,"totalTokens":1975}}
+{"type":"status","phase":"turn_end","turn":3,"reason":{"kind":"completed"}}
+{"type":"final","sessionId":"session-e9163e3a-b700-4bb9-aba0-41c35eefd5c4","reason":{"kind":"completed"},"text":"pages.py and __init__.py; 5 existing tests."}

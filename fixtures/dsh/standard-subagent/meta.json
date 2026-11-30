@@ -1,0 +1,203 @@
+{
+ "model": "fake: scripts/fake_model.py (no real model was called)",
+ "harness": "dsh",
+ "version": "0.2.2-rc.1",
+ "preset": "standard",
+ "case": "subagent",
+ "what": "subagent、subagent_fork：子 agent 另有会话文件，和父会话并行；父会话第二轮 fork 的子会话开头抄了第一轮（isSeeded、session/end-seed）",
+ "task": "toy-pager",
+ "date": "2026-11-30",
+ "command": "timeout --kill-after=30 120 dsh --profile headless --patch /opt/fresh-repro/eval/configs/dsh/common.patch.yml --patch /opt/fresh-repro/eval/configs/dsh/headless.patch.yml --patch /opt/fresh-repro/eval/configs/dsh/no-web.patch.yml --permission-mode danger-full-access --json - < /opt/fresh-repro/run/prompt.txt > /opt/fresh-repro/run/stdout.txt 2> /opt/fresh-repro/run/stderr.txt",
+ "env": {
+  "HOME": "/root",
+  "TMPDIR": "/tmp",
+  "LANG": "C.UTF-8",
+  "XDG_CONFIG_HOME": "/scratch/dsh-standard-subagent/xdg/config",
+  "XDG_DATA_HOME": "/scratch/dsh-standard-subagent/xdg/data",
+  "XDG_CACHE_HOME": "/scratch/dsh-standard-subagent/xdg/cache",
+  "XDG_STATE_HOME": "/scratch/dsh-standard-subagent/xdg/state",
+  "DSH_HOME": "/opt/fresh-repro/run/dsh-home",
+  "DEEPSEEK_BASE_URL": "http://127.0.0.1:35307/anthropic"
+ },
+ "paths_rewritten": [
+  "/opt/dsh-sdk/bin/python",
+  "/opt/fresh-repro/eval",
+  "/opt/fresh-repro/run",
+  "/root",
+  "/scratch",
+  "/tmp",
+  "/work"
+ ],
+ "exit_code": 0,
+ "timed_out": false,
+ "seconds": 5.1,
+ "limit_seconds": 120,
+ "leftover_processes_killed": 0,
+ "turns": [
+  {
+   "tools": [
+    {
+     "name": "subagent",
+     "input": {
+      "description": "List package files",
+      "prompt": "List the files in src/pager and report their names."
+     }
+    }
+   ],
+   "usage": {
+    "input": 1000,
+    "cache_read": 0,
+    "output": 60,
+    "reasoning": 0
+   }
+  },
+  {
+   "text": "Started a subagent; waiting for it.",
+   "usage": {
+    "input": 200,
+    "cache_read": 1000,
+    "output": 15,
+    "reasoning": 0
+   }
+  },
+  {
+   "tools": [
+    {
+     "name": "subagent_fork",
+     "input": {
+      "description": "Count existing tests",
+      "prompt": "Count the test functions in tests/test_pages.py."
+     }
+    }
+   ],
+   "usage": {
+    "input": 300,
+    "cache_read": 1200,
+    "output": 50,
+    "reasoning": 0
+   }
+  },
+  {
+   "text": "Started a forked subagent; waiting for it.",
+   "usage": {
+    "input": 200,
+    "cache_read": 1500,
+    "output": 15,
+    "reasoning": 0
+   }
+  },
+  {
+   "text": "pages.py and __init__.py; 5 existing tests.",
+   "usage": {
+    "input": 250,
+    "cache_read": 1700,
+    "output": 25,
+    "reasoning": 0
+   }
+  },
+  {
+   "tools": [
+    {
+     "name": "bash",
+     "input": {
+      "description": "List package files",
+      "command": "sleep 2 && ls src/pager"
+     }
+    }
+   ],
+   "usage": {
+    "input": 700,
+    "cache_read": 0,
+    "output": 30,
+    "reasoning": 0
+   },
+   "track": "sub1"
+  },
+  {
+   "text": "src/pager has __init__.py and pages.py.",
+   "usage": {
+    "input": 300,
+    "cache_read": 700,
+    "output": 20,
+    "reasoning": 0
+   },
+   "track": "sub1"
+  },
+  {
+   "tools": [
+    {
+     "name": "bash",
+     "input": {
+      "description": "Count tests",
+      "command": "grep -c 'def test_' tests/test_pages.py"
+     }
+    }
+   ],
+   "usage": {
+    "input": 500,
+    "cache_read": 1000,
+    "output": 30,
+    "reasoning": 0
+   },
+   "track": "sub2"
+  },
+  {
+   "text": "There are 5 tests.",
+   "usage": {
+    "input": 300,
+    "cache_read": 1500,
+    "output": 20,
+    "reasoning": 0
+   },
+   "track": "sub2"
+  }
+ ],
+ "requests": 9,
+ "request_tracks": [
+  "main",
+  "main",
+  "sub1",
+  "sub1",
+  "main",
+  "main",
+  "sub2",
+  "sub2",
+  "main"
+ ],
+ "script_errors": [],
+ "tools": [
+  "bash",
+  "create_goal",
+  "edit",
+  "get_goal",
+  "glob",
+  "grep",
+  "interrupt_agent",
+  "job_kill",
+  "job_list",
+  "job_output",
+  "list_agents",
+  "read",
+  "read_image",
+  "send_message",
+  "skill",
+  "subagent",
+  "subagent_fork",
+  "todo_write",
+  "update_goal",
+  "workflow",
+  "working_directory",
+  "write"
+ ],
+ "request": {
+  "model": "deepseek-flash",
+  "stream": true,
+  "max_tokens": 256000,
+  "thinking": {
+   "type": "enabled"
+  },
+  "output_config": {
+   "effort": "high"
+  }
+ }
+}
