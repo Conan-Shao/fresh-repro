@@ -169,9 +169,14 @@ docker run -d --name dsh-rec -e DEEPSEEK_API_KEY --network fresh-repro-agents --
 
 做完：
 
-- 轨迹放进 `fixtures/`，提交前查没有 key（`grep -rn "sk-" fixtures/`）。
+- 轨迹放进 `fixtures/`，提交前查没有 key（`grep -rEn "sk-[A-Za-z0-9_-]{20,}" fixtures/`）。
 - 对照 [2.2-agents.md](2.2-agents.md) 最后一节逐条核对日志格式：token 口径、工具调用和出错的事件、子 agent 的会话、超时被杀时什么样。对不上的回网页版按真实轨迹改解析。
 - 1.6 对账：DeepSeek 后台这段时间的用量和 `meta.json` 里算的 token、费用对一下。
+- OpenCode 记不记得上缓存命中：OpenCode 1.19.5 只从 `usage.prompt_tokens_details.cached_tokens` 取命中，不认 DeepSeek 自己的 `prompt_cache_hit_tokens`（11.30 用假模型发现，[2.2-agents.md](2.2-agents.md) 最后一节第 6 条）。直接问一次 DeepSeek，看回来的 `usage` 里有没有 `prompt_tokens_details.cached_tokens`（key 从文件描述符读，不出现在命令行上）。有就没事；没有的话 OpenCode 的命中会全记成未命中、费用算高，原始用量又没存下来，先别往下跑，回网页版定怎么办。
+
+```bash
+curl -s https://api.deepseek.com/chat/completions -H @<(printf 'Authorization: Bearer %s\n' "$DEEPSEEK_API_KEY") -H 'Content-Type: application/json' -d '{"model": "deepseek-flash", "messages": [{"role": "user", "content": "Say ok."}], "max_tokens": 200}' | python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin).get("usage"), indent=1))'
+```
 
 ## 3. 建题目镜像（4.1）
 
@@ -419,7 +424,7 @@ uv run fresh-repro judge bias results/formal-dsh-*-test results/formal-opencode-
 2. Inspect 日志（`logs/`）和轨迹（`trajectories/`）不进 git：打包下载到你自己的电脑，或者传到你指定的地方。打包前查没有 key：
 
 ```bash
-grep -rln "sk-" logs/ trajectories/ || echo "no key found"
+grep -rEln "sk-[A-Za-z0-9_-]{20,}" logs/ trajectories/ || echo "no key found"
 ```
 
 ```bash
