@@ -852,8 +852,8 @@ def _dataset_check(args: argparse.Namespace, tds: list[TaskDir]) -> int:
     found = [dataset.old_issue(td.task, window) for td in tds]
     recorded = sum(x is not None for x in found)
     if recorded:
-        print(f"  issues: {sum(x is True for x in found)} of {recorded} recorded opened before "
-              f"{window} (old issues), {len(found) - recorded} not recorded")  # fmt: skip
+        print(f"  issues: {sum(x is True for x in found)} of {recorded} recorded opened on or "
+              f"before {window} (old issues), {len(found) - recorded} not recorded")  # fmt: skip
     else:
         print("  issues: opening dates not recorded yet (dataset issues --write on the cloud host)")
     return 1 if report.problems else 0
@@ -873,15 +873,15 @@ def _dataset_issues(args: argparse.Namespace, tds: list[TaskDir]) -> int:
         if when is None:
             continue
         now = "same" if t.issue_opened == when else (t.issue_opened or "not recorded")
-        old = "yes" if when < window else "no"
+        old = "yes" if dataset.issue_is_old(when, window) else "no"
         print(f"{t.id:<45} {'#' + str(t.issue):>6}  {when}  {t.merged_at}  {old:<3}  {now}")
     for tid, error in errors.items():
         print(f"{tid}: {error}", file=sys.stderr)
     if errors:
         print(f"nothing written: {len(errors)} issues could not be read", file=sys.stderr)
         return 2
-    old = sum(when < window for when in dates.values())
-    print(f"{old} of {len(dates)} issues opened before {window} (old issues)")
+    old = sum(dataset.issue_is_old(when, window) for when in dates.values())
+    print(f"{old} of {len(dates)} issues opened on or before {window} (old issues)")
     stale = [td.task.id for td in tds if td.task.issue_opened != dates[td.task.id]]
     if not stale:
         print("task.yaml files are up to date")
@@ -1476,6 +1476,7 @@ def _report(args: argparse.Namespace) -> int:
             except FrozenError as exc:
                 print(f"cannot read the release date:\n{exc}", file=sys.stderr)
                 return 1
+            # 只放数据集里的题（真实题目）；玩具题和目录里没有的题，报告里另列“不在数据集里”
             old_issues = {td.task.id: old_issue(td.task, window) for td in real(tds)}
     built = report.build(
         records,

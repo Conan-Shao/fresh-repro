@@ -26,6 +26,7 @@ from freshrepro.dataset import (
     export_rows,
     fill_card,
     hf_card,
+    issue_is_old,
     label_fixes,
     license_table,
     load_domains,
@@ -548,28 +549,33 @@ def test_fill_card_fills_the_license_table_too():
 # --- 4.5 复查：issue 的创建时间 ---------------------------------------------------------
 
 
-def test_old_issue_is_one_opened_before_the_release(tmp_path):
+def test_old_issue_counts_the_release_day_as_old(tmp_path):
+    """和时间窗一样不含发布当天（#105）：当天开的 issue 也可能在模型的数据里，算旧 issue。"""
     root = tmp_path / "tasks"
-    for number, opened in ((1, None), (2, "2026-10-16"), (3, "2026-10-17"), (4, "2026-10-19")):
-        make_task(root, "o/aa", number, issue_opened=opened)
+    opened = ((1, None), (2, "2026-10-16"), (3, "2026-10-17"), (4, "2026-10-18"), (5, "2026-10-19"))
+    for number, when in opened:
+        make_task(root, "o/aa", number, issue_opened=when)
     found = {td.task.id: old_issue(td.task, WINDOW) for td in load_tasks(root)}
-    assert found == {"aa-1": None, "aa-2": True, "aa-3": False, "aa-4": False}
+    assert found == {"aa-1": None, "aa-2": True, "aa-3": True, "aa-4": False, "aa-5": False}
+    assert issue_is_old(WINDOW, WINDOW) and not issue_is_old(date(2026, 10, 18), WINDOW)
 
 
 def test_card_says_when_issue_dates_are_not_recorded(tmp_path):
     _, tds, domains = _card_tasks(tmp_path)
     text = card_stats(tds, domains, window_start=WINDOW)
     assert "issue 的创建时间还没记录" in text and "dataset issues --write" in text
+    assert "issue 开在时间窗起点当天或之前" in text
 
 
 def test_card_counts_old_issues(tmp_path):
     root, _, domains = _card_tasks(tmp_path)
     make_task(root, "o/bb", 4, merged_at="2026-10-30", issue_opened="2017-03-01")
-    make_task(root, "o/bb", 5, merged_at="2026-10-30", issue_opened="2026-10-21")
+    make_task(root, "o/bb", 5, merged_at="2026-10-30", issue_opened="2026-10-18")
+    make_task(root, "o/bb", 6, merged_at="2026-10-30", issue_opened="2026-10-17")  # 发布当天
     text = card_stats(load_tasks(root), domains, window_start=WINDOW)
     assert (
-        "issue 的创建时间：记录了 2 题，其中 1 题的 issue 开在时间窗起点 2026-10-17 之前"
-        "（旧 issue：bb-4），另有 3 题还没记录" in text
+        "issue 的创建时间：记录了 3 题，其中 2 题的 issue 开在时间窗起点 2026-10-17 当天或之前"
+        "（旧 issue：bb-4、bb-6），另有 3 题还没记录" in text
     )
 
 
