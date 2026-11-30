@@ -25,7 +25,8 @@ fixtures/opencode/ 里真二进制录的会话）。配置文件用 OPENCODE_CON
 子 agent 里的工具调用另算）。
 
 行为缺陷（2.8，freshrepro.behavior）用的两个数：出错的工具调用是 tool 块的 state.status 为 error
-的；连续重复按 tool 和 state.input 比，各会话分开数，块按落库时间排。
+的，加上调了没有的工具的（OpenCode 把它改成调 invalid 工具、状态 completed，见 INVALID_TOOL）；
+连续重复按 tool 和 state.input 比，各会话分开数，块按落库时间排。
 
 退出原因：到时间被杀是 timeout；主会话最后一条 assistant 消息带着错误时，限流、5xx、key 不对
 （APIError 的 statusCode 是 401/402/403/429/5xx 或 isRetryable，ProviderAuthError）抛
@@ -138,6 +139,12 @@ def _tokens(tokens: dict) -> Tokens:
     )
 
 
+INVALID_TOOL = "invalid"
+"""模型调了没有的工具时 OpenCode 记的工具名：1.19.5 把调用改成调 invalid 工具，input 是
+{tool: 原来的名字, error: …}，状态是 completed（fixtures/opencode/default-errors）。DSH 同样的情况
+记成出错（tool/result 的 isError），这里也算出错，两边口径一样。"""
+
+
 def parse(rows: dict[str, list[dict]]) -> Parsed:
     roots = [s["id"] for s in rows["sessions"] if not s.get("parent_id")]
     if len(roots) > 1:
@@ -152,7 +159,7 @@ def parse(rows: dict[str, list[dict]]) -> Parsed:
         elif kind == "tool":
             tool_calls += 1
             state = data.get("state") or {}
-            tool_errors += state.get("status") == "error"
+            tool_errors += state.get("status") == "error" or data.get("tool") == INVALID_TOOL
             key = call_key(str(data.get("tool")), state.get("input") or {})
             keys.setdefault(part["session_id"], []).append(key)
         elif kind == "step-finish":

@@ -661,6 +661,45 @@ def test_read_db_and_parse(tmp_path):
     assert parsed.has_root and parsed.error is None
 
 
+def test_opencode_counts_a_call_to_a_missing_tool_as_a_tool_error(tmp_path):
+    # 模型调了没有的工具：OpenCode 1.19.5 把它改成调 invalid 工具、状态 completed
+    # （fixtures/opencode/default-errors）。DSH 那边记成出错，这里也算出错，两边口径一样
+    rows = oc_rows(child=False)
+    invalid = {
+        "type": "tool",
+        "tool": "invalid",
+        "callID": "c9",
+        "state": {
+            "status": "completed",
+            "input": {"tool": "no_such_tool", "error": "x"},
+            "output": "The arguments provided to the tool are invalid: ...",
+        },
+    }
+    failed = {
+        "type": "tool",
+        "tool": "read",
+        "callID": "c8",
+        "state": {"status": "error", "input": {"path": "a"}, "error": "SchemaError"},
+    }
+    nonzero = {
+        "type": "tool",
+        "tool": "bash",
+        "callID": "c7",
+        "state": {
+            "status": "completed",
+            "input": {"command": "false"},
+            "output": "",
+            "metadata": {"exit": 1},
+        },
+    }
+    rows["parts"] += [("p8", "msg_a", "ses_root", T0 + 4, invalid),
+                      ("p9", "msg_a", "ses_root", T0 + 5, failed),
+                      ("p10", "msg_a", "ses_root", T0 + 6, nonzero)]  # fmt: skip
+    parsed = oc_mod.parse(oc_mod.read_db(db_bytes(tmp_path, rows)))
+    assert parsed.tool_calls == 5
+    assert parsed.tool_errors == 2  # invalid、status error；bash 退出码 1 不算
+
+
 def test_read_db_merges_what_is_still_in_the_wal(tmp_path):
     path = tmp_path / "live.db"
     con = sqlite3.connect(path)
