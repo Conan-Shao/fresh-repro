@@ -111,9 +111,9 @@ DSH = {
 }
 OPENCODE = {
     "default-normal": (4, 3, 0, 1, "done", 1),
-    # 出错的：缺参数、edit 找不到原文；bash 退出码 1 是 completed；调没有的工具被 OpenCode 改成
-    # 调 invalid 工具，状态是 completed，也不算
-    "default-errors": (5, 4, 2, 1, "done", 0),
+    # 出错的：缺参数、edit 找不到原文、调没有的工具（OpenCode 改成调 invalid 工具、状态是
+    # completed，和 DSH 一样算出错）；bash 退出码 1 是 completed，不算
+    "default-errors": (5, 4, 3, 1, "done", 0),
     "default-repeat": (7, 6, 0, 5, "done", 0),
     # 被杀的那次调用有 step-start、没有 step-finish：轮数算上，用量记不上
     "default-timeout": (2, 1, 0, 1, "timeout", 0),
