@@ -510,10 +510,10 @@ FETCH_TOOLS = frozenset({"webfetch", "web_fetch", "fetch"})
 """能联网的两类工具。写文件、改文件、读文件的工具连不了网，里面出现的网址不算去连。"""
 WRITE_TOOLS = frozenset({"write", "edit", "multiedit", "patch", "apply_patch"})
 """写文件、改文件的工具，按名字一个个认：DSH 的 write、edit（docs/1.2-dsh.md 的工具表；code 预设
-的程序里调的也是这两个，tool/ptc-dispatch 带的工具名），OpenCode 1.19.5 的 write、edit（1.3 截到的
-请求，docs/1.3-opencode.md），OpenCode 别的写文件的工具 multiedit、patch、apply_patch（这次请求里
-没有，换了版本、模型时会用到）。记计划的工具名字里也有 write、create（OpenCode 的 todowrite，DSH 的
-todo_write、create_goal），但不写文件，不在里面。"""
+的程序里调的也是这两个，tool/ptc-dispatch-start 带的工具名），OpenCode 1.19.5 的 write、edit
+（1.3 截到的请求，docs/1.3-opencode.md），OpenCode 别的写文件的工具 multiedit、patch、
+apply_patch（这次请求里没有，换了版本、模型时会用到）。记计划的工具名字里也有 write、create
+（OpenCode 的 todowrite，DSH 的 todo_write、create_goal），但不写文件，不在里面。"""
 
 
 def _def(name: str) -> re.Pattern:
