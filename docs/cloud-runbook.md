@@ -161,7 +161,7 @@ uv run fresh-repro egress up && uv run fresh-repro egress check
 
 ## 2. 录真实轨迹（1.2、1.3、1.5 第 4 步）
 
-在基础镜像里、接在出网网络上起一个容器，照 [1.2-dsh.md](1.2-dsh.md) 第 4 步起录 DSH 的三个预设，照 [1.3-opencode.md](1.3-opencode.md) 第 2 步起录 OpenCode。装东西的步骤都省掉，镜像里都有。
+在基础镜像里、接在出网网络上起一个容器，照 [1.2-dsh.md](1.2-dsh.md) 第 4 步起录 DSH 的三个预设，照 [1.3-opencode.md](1.3-opencode.md) 第 2 步起录 OpenCode。装东西的步骤都省掉，镜像里都有。工作区 `docker cp` 进容器后先 `docker exec dsh-rec chown -R root:root /work-<名字>`，不然 git 报 dubious ownership、agent 会撞上（12.05）。
 
 ```bash
 docker run -d --name dsh-rec -e DEEPSEEK_API_KEY --network fresh-repro-agents --add-host api.deepseek.com:172.30.250.2 fresh-repro/agent-base:v1 sleep infinity
