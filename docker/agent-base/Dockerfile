@@ -7,7 +7,7 @@
 #
 # 基于 node:24-bookworm：DSH 要求 Node >= 24.9.0；它建在 buildpack-deps:bookworm 上，有 git、curl、
 # C 编译器（node-pty 和题目镜像里少数依赖要现编）。第一次建好后按 docs/1.5-agent-base.md 把它钉到摘要上。
-FROM node:24-bookworm
+FROM node:24-bookworm@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc
 
 ARG DSH=@deepseek-ai/dsh@0.2.2-rc.1
 ARG OPENCODE=opencode-ai@1.19.5
