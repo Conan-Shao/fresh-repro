@@ -34,3 +34,6 @@ trajectories/
 
 # screen_candidates.py make 的草稿，生成成功的会拷进 tasks/
 screening/drafts/
+
+# docs/4.1-images.md 第 1 步的构建日志
+/build-logs/
