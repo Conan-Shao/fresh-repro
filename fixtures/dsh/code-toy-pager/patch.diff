@@ -1,0 +1,47 @@
+diff --git a/tests/test_pages_last_page.py b/tests/test_pages_last_page.py
+new file mode 100644
+index 0000000..d2ded6c
+--- /dev/null
++++ b/tests/test_pages_last_page.py
+@@ -0,0 +1,41 @@
++import pytest
++
++from pager import page, page_count
++
++
++def test_page_count_includes_partial_last_page():
++    # 10 items at 3 per page need 4 pages, not 3.
++    assert page_count(10, 3) == 4
++
++
++def test_last_page_with_remainder_is_returned():
++    items = list(range(1, 11))
++    assert page(items, 4, 3) == [10]
++
++
++@pytest.mark.parametrize(
++    ("total", "per_page", "expected_page_count"),
++    [
++        (1, 10, 1),
++        (10, 3, 4),
++        (11, 5, 3),
++        (25, 10, 3),
++    ],
++)
++def test_page_count_rounds_up_for_non_multiples(total, per_page, expected_page_count):
++    assert page_count(total, per_page) == expected_page_count
++
++
++@pytest.mark.parametrize(
++    ("total", "per_page", "page_number", "expected_items"),
++    [
++        (10, 3, 4, [10]),
++        (11, 5, 3, [11]),
++        (25, 10, 3, list(range(21, 26))),
++    ],
++)
++def test_last_page_with_remainder_is_not_empty(
++    total, per_page, page_number, expected_items
++):
++    items = list(range(1, total + 1))
++    assert page(items, page_number, per_page) == expected_items
