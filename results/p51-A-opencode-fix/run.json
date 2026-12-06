@@ -1,7 +1,7 @@
 {
   "config": "opencode",
   "track": "fix",
-  "epochs": 1,
+  "epochs": 2,
   "tasks": [
     "babel-1401",
     "datamodel-code-generator-5318",
