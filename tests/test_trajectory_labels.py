@@ -646,6 +646,20 @@ def test_agreement_joins_human_and_judge(tmp_path):
     assert not (folder / "agreement.json").exists()  # 评委判定（6.3）的那份不动
 
 
+def test_agreement_records_who_labeled(tmp_path):
+    dirs, tasks, trajectories = labeled_dirs(tmp_path)
+    folder = tmp_path / "labels"
+    sample_for_labeling(dirs, tasks, trajectories_dir=trajectories, labels_dir=folder, n=8)
+    fill(folder, truth(folder, dirs)[:6])
+    assert agreement(folder, min_labels=6)["annotator"] is None
+    assert agreement(folder, min_labels=6, annotator="Claude")["annotator"] == "Claude"
+    assert json.loads((folder / AGREEMENT_FILE).read_text())["annotator"] == "Claude"
+    # 出报告时现算一致性（不写文件），标注者和 min_labels 一样照上次 --agreement 记的
+    assert report_input(dirs, folder)["agreement"]["annotator"] == "Claude"
+    with pytest.raises(JudgeError, match="annotator"):
+        agreement(folder, min_labels=6, annotator="")
+
+
 def test_agreement_needs_enough_labels(tmp_path):
     dirs, tasks, trajectories = labeled_dirs(tmp_path)
     folder = tmp_path / "labels"
@@ -780,6 +794,27 @@ def test_report_shows_the_distribution_when_usable():
     assert "kappa 0.85" in test_section and VERSION in test_section
     assert "| 配置 | 失败运行 | 有标签 |" in fix_section
     json.dumps(built)  # metrics.json 写得出来
+
+
+def test_report_says_who_labeled():
+    records = _report_records()
+    rows = _rows_for(records)
+    text = render(build(records, resamples=50,
+                        trajectory_labels={"agreement": USABLE, "rows": rows}))  # fmt: skip
+    assert "本人盲标 50 条" in _sections(text)[0]
+    by_model = {**USABLE, "annotator": "Claude"}
+    text = render(build(records, resamples=50,
+                        trajectory_labels={"agreement": by_model, "rows": rows}))  # fmt: skip
+    section = _sections(text)[0]
+    assert "Claude 盲标 50 条" in section and "不是人工验证" in section
+    assert "本人盲标" not in section
+    weak = {**by_model, "kappa": 0.32, "usable": False, "reason": "kappa 0.32 below 0.6"}
+    text = render(build(records, resamples=50,
+                        trajectory_labels={"agreement": weak, "rows": rows}))  # fmt: skip
+    section = _sections(text)[0]
+    assert "不出数" in section and "Claude（模型）代标" in section
+    assert "评委和 Claude 盲标的一致性不能用" in section
+    assert "50 条，一致率 90.0%，kappa 0.32" in section
 
 
 # --- 命令行 -------------------------------------------------------------------------------

@@ -226,7 +226,8 @@ def _trajectory_labels(rows: list[RunRecord], given: dict | None, *, boot: dict)
     if given is None:
         return {"usable": False, "reason": "no labels folder given (--trajectory-labels)"}
     a = given["agreement"]
-    keys = ("n", "kappa", "threshold", "min_labels", "prompt_version", "version")
+    keys = ("n", "agreement", "kappa", "threshold", "min_labels", "prompt_version", "version",
+            "annotator")  # fmt: skip
     measured = {k: a.get(k) for k in keys}
     if not a["usable"]:
         return {"usable": False, "reason": a["reason"], "agreement": measured}
@@ -415,7 +416,7 @@ def _judge_part(tests: list[RunRecord], judge: dict, *, boot: dict) -> dict:
     }
     if a is not None:
         keys = ("n", "kappa", "threshold", "min_labels", "usable", "reason", "judge_version",
-                "judge_model")  # fmt: skip
+                "judge_model", "annotator", "agreement")  # fmt: skip
         out["agreement"] = {k: a.get(k) for k in keys}
     if out["reason"]:
         return out
@@ -845,6 +846,27 @@ def _gaming_table(part: dict) -> list[str]:
     ]
 
 
+def _labeler(a: dict) -> str:
+    """一致性是谁标的：默认本人；本人让模型代标的（--annotator）写它的名字。"""
+    return f"{a['annotator']} 盲标" if a.get("annotator") else "本人盲标"
+
+
+def _measured(a: dict) -> str:
+    """不能用时也写实测的一致率和 kappa：几乎都在一档时一致率高、kappa 也低，只看 kappa 会误读。"""
+    if not a.get("n") or a.get("kappa") is None or a.get("agreement") is None:
+        return ""
+    return f"实测 {a['n']} 条，一致率 {100 * a['agreement']:.1f}%，kappa {a['kappa']:.2f}。"
+
+
+def _not_human(a: dict) -> str:
+    if not a.get("annotator"):
+        return ""
+    return (
+        f"盲标是 {a['annotator']}（模型）代标的，不是人工验证：一致性只说明评委和另一个模型判得像，"
+        "不说明评委和人判得像。"
+    )
+
+
 def _judge_lines(j: dict) -> list[str]:
     """“评委判定”一节：不能用时只写原因，能用时出每个配置的表（决定 G3）。"""
     out = [
@@ -857,13 +879,15 @@ def _judge_lines(j: dict) -> list[str]:
             f"不出数：{j['reason']}。决定 G3：评委和人标的一致性能用（至少 {MIN_LABELS} 条"
             f"盲标、kappa ≥ {KAPPA_THRESHOLD}），而且一致性和判定是同一个评委版本时，"
             "才出评委判定的数。"
+            + _measured(j.get("agreement") or {})
+            + _not_human(j.get("agreement") or {})
         ]
     a = j["agreement"]
     lowered = _lowered(a["min_labels"])
     out.append(
         f"评委版本 {j['version']}（{j['model']}）。一致性（`{j['labels']}/agreement.json`）："
-        f"{a['n']} 条盲标，kappa {a['kappa']:.2f}，能用（kappa ≥ {KAPPA_THRESHOLD}，"
-        f"至少 {a['min_labels']} 条{lowered}）。"
+        f"{a['n']} 条{' ' if a.get('annotator') else ''}{_labeler(a)}，kappa {a['kappa']:.2f}，"
+        f"能用（kappa ≥ {KAPPA_THRESHOLD}，至少 {a['min_labels']} 条{lowered}）。{_not_human(a)}"
     )
     rows = []
     for c in j["configs"]:
@@ -1108,8 +1132,17 @@ def _trajectory_label_lines(t: dict) -> list[str]:
                 "不知道评委和本人盲标的一致性"
             )
         else:
-            why = f"评委和本人盲标的一致性不能用（{t['reason']}）"
-        return [f"不出数：{why}。" + what + "一致性能用才出每个配置的标签分布。"]
+            a = t["agreement"]
+            who = f" {_labeler(a)}" if a.get("annotator") else _labeler(a)
+            why = f"评委和{who}的一致性不能用（{t['reason']}）"
+        a = t.get("agreement") or {}
+        return [
+            f"不出数：{why}。"
+            + _measured(a)
+            + what
+            + "一致性能用才出每个配置的标签分布。"
+            + _not_human(a)
+        ]
     names = TRAJECTORY_LABELS
     shown = [k for k in names if any(t["labels"][c][k]["count"] for c in t["configs"])]
     rows = []
@@ -1132,8 +1165,9 @@ def _trajectory_label_lines(t: dict) -> list[str]:
         "只列出现过的标签。"
         "占比先按题算再对题平均（各标签加起来 100%），括号里是按题 bootstrap 的区间（百分数），"
         "区间只有一个值时不写。"
-        f"一致性：本人盲标 {a['n']} 条，kappa {a['kappa']:.2f}（要至少 {a['min_labels']} 条、"
-        f"kappa ≥ {a['threshold']}{_lowered(a['min_labels'])}）。"
+        f"一致性：{_labeler(a)} {a['n']} 条，kappa {a['kappa']:.2f}"
+        f"（要至少 {a['min_labels']} 条、kappa ≥ {a['threshold']}{_lowered(a['min_labels'])}）。"
+        f"{_not_human(a)}"
         "次要标签在 judge/trajectories.jsonl 里，不进表。",
     ]
 

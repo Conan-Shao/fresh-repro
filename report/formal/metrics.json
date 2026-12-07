@@ -834,7 +834,35 @@
       },
       "trajectory_labels": {
         "usable": false,
-        "reason": "no labels folder given (--trajectory-labels)"
+        "reason": "kappa 0.32 below 0.6",
+        "agreement": {
+          "n": 50,
+          "agreement": 0.92,
+          "kappa": 0.31506849315068536,
+          "threshold": 0.6,
+          "min_labels": 50,
+          "prompt_version": "traj-1",
+          "version": "0ff2c4c3bb41",
+          "annotator": "Claude"
+        }
+      },
+      "judge": {
+        "labels": "results/judge-formal-claude",
+        "agreement": {
+          "n": 50,
+          "kappa": 0.0,
+          "threshold": 0.6,
+          "min_labels": 50,
+          "usable": false,
+          "reason": "kappa 0.00 below 0.6",
+          "judge_version": "45c97243938e",
+          "judge_model": "google/vertex/gemini-4-argon",
+          "annotator": "Claude",
+          "agreement": 0.98
+        },
+        "usable": false,
+        "reason": "一致性不能用：kappa 0.00 below 0.6",
+        "version": null
       },
       "fix": {
         "configs": [
@@ -1649,7 +1677,17 @@
         },
         "trajectory_labels": {
           "usable": false,
-          "reason": "no labels folder given (--trajectory-labels)"
+          "reason": "kappa 0.32 below 0.6",
+          "agreement": {
+            "n": 50,
+            "agreement": 0.92,
+            "kappa": 0.31506849315068536,
+            "threshold": 0.6,
+            "min_labels": 50,
+            "prompt_version": "traj-1",
+            "version": "0ff2c4c3bb41",
+            "annotator": "Claude"
+          }
         },
         "difficulty": {
           "tasks": {

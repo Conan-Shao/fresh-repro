@@ -73,6 +73,7 @@ from freshrepro.judge_core import (
     _judged,
     _read_tsv,
     _rows,
+    check_annotator,
     cohen_kappa,
     report_input,
     unusable_reason,
@@ -560,8 +561,12 @@ def agreement(
     *,
     labels_dir: str | Path | None = None,
     min_labels: int = MIN_LABELS,
+    annotator: str | None = None,
 ) -> dict:
     """人标的和评委的比：n、没标的条数、一致率、kappa、混淆矩阵、能不能用。写 agreement.json。
+
+    annotator 是谁标的：None 是本人（PLAN 6.3）；本人让模型代标时给它的名字（比如 Claude），
+    记进 annotator，报告写明不是人工验证。
 
     盲标文件在 labels_dir（几个结果目录一起抽的），或者 run_dir 的 judge/ 下。评委的判定去
     labels-key.tsv 记的结果目录里找；以前抽的 key 没有这一列，就在 run_dir 里找。
@@ -577,6 +582,7 @@ def agreement(
         raise JudgeError("give a results directory or --labels")
     if min_labels < 1:
         raise JudgeError(f"min_labels must be at least 1, got {min_labels}")
+    annotator = check_annotator(annotator)
     folder = Path(labels_dir) if labels_dir is not None else _dir(Path(run_dir))
     key, sources = {}, {}
     for r in _read_tsv(folder / "labels-key.tsv"):
@@ -625,7 +631,8 @@ def agreement(
                     "agreement": None, "kappa": None, "threshold": KAPPA_THRESHOLD,
                     "min_labels": min_labels, "usable": False,
                     "reason": None, "confusion": {}, "judge_version": version,
-                    "judge_model": ", ".join(models) or None}  # fmt: skip
+                    "judge_model": ", ".join(models) or None,
+                    "annotator": annotator}  # fmt: skip
     if human:
         result["agreement"] = sum(h == j for h, j in zip(human, judge, strict=True)) / len(human)
         result["kappa"] = cohen_kappa(human, judge)

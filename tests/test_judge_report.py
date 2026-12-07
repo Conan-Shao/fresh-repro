@@ -105,7 +105,10 @@ def test_unusable_agreement_shows_the_reason_and_no_numbers(tmp_path):
     labels = _labels(tmp_path, n=12, kappa=0.4, usable=False, reason=reason)
     report, text = _report(tmp_path, labels)
     section = _section(text)
-    assert reason in section and "| 配置 |" not in section and "%" not in section
+    assert reason in section and "| 配置 |" not in section
+    # 只写实测的一致率和 kappa（不能用的原因要看得懂），评委判定的比例一个都不出
+    assert "实测 12 条，一致率 90.0%，kappa 0.40" in section
+    assert "%" not in section.replace("一致率 90.0%", "")
     assert "shares" not in report["splits"]["test"]["judge"]
 
 
@@ -300,3 +303,23 @@ def test_cli_report_without_any_verdicts_has_no_judge_section(tmp_path, capsys):
     run_dir, _ = make_results(tmp_path, [run_record("aa-1", "dsh-code", 1)])
     assert main(["report", str(run_dir), "--resamples", "200"]) == 0
     assert "评委判定" not in capsys.readouterr().out
+
+
+def test_report_says_who_labeled(tmp_path):
+    # 默认是本人盲标；--annotator 记了模型的，写明不是人工验证（本人 12.07 定：让 Claude 代标）
+    for sub in ("a", "b"):
+        (tmp_path / sub).mkdir()
+    _, text = _report(tmp_path / "a", _labels(tmp_path / "a"))
+    assert "50 条本人盲标" in _section(text)
+    _, text = _report(tmp_path / "b", _labels(tmp_path / "b", annotator="Claude"))
+    section = _section(text)
+    assert "50 条 Claude 盲标" in section and "不是人工验证" in section
+    assert "本人盲标" not in section
+    # 不能用时也写明是模型代标的
+    (tmp_path / "c").mkdir()
+    weak = _labels(tmp_path / "c", annotator="Claude", kappa=0.0, usable=False,
+                   reason="kappa 0.00 below 0.6")  # fmt: skip
+    section = _section(_report(tmp_path / "c", weak)[1])
+    assert "不出数" in section and "Claude（模型）代标" in section
+    # kappa 低不一定是判得不像：几乎都是一档时一致率高、kappa 也低，两个都写
+    assert "50 条，一致率 90.0%，kappa 0.00" in section

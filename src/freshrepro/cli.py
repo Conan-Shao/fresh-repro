@@ -1321,8 +1321,11 @@ def _judge(args: argparse.Namespace) -> int:
             args.results[0] if args.results else None,
             labels_dir=args.labels,
             min_labels=min_labels,
+            annotator=args.annotator,
         )
         print(f"{result['n']} labeled, {result['unlabeled']} not yet")
+        if result["annotator"]:
+            print(f"labeled by {result['annotator']} (not a person)")
         version = result["judge_version"] or "none (judged before versions were recorded)"
         print(f"judge version {version} ({result['judge_model'] or 'no verdicts found'})")
         if not result["n"]:
@@ -1388,8 +1391,10 @@ def _judge_trajectories(args: argparse.Namespace) -> int:
                 )
             folder = args.labels or args.results[0] / JUDGE_DIR
             min_labels = MIN_LABELS if args.min_labels is None else args.min_labels
-            result = tl.agreement(folder, min_labels=min_labels)
+            result = tl.agreement(folder, min_labels=min_labels, annotator=args.annotator)
             print(f"{result['n']} labeled, {result['unlabeled']} not yet")
+            if result["annotator"]:
+                print(f"labeled by {result['annotator']} (not a person)")
             if not result["n"]:
                 print(f"not usable: {result['reason']}")
                 return 1
@@ -1957,6 +1962,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         help="agreement：至少几条人标了、评委也判了，一致性才能用；"
         "默认 50（PLAN 6.3：本人先盲标 50 条）",
+    )
+    jd.add_argument(
+        "--annotator",
+        help="agreement、trajectories --agreement：盲标的不是本人时写谁标的（比如 Claude），"
+        "记进一致性文件，报告写明不是人工验证；本人标的不给",
     )
     traj = jd.add_mutually_exclusive_group()
     traj.add_argument(

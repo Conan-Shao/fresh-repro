@@ -69,6 +69,15 @@ def cohen_kappa(a: list[str], b: list[str]) -> float:
     return 1.0 if chance == 1 else (agree - chance) / (1 - chance)
 
 
+def check_annotator(annotator: str | None) -> str | None:
+    """盲标的是谁：None 是本人；给了名字（模型代标）不能是空的。"""
+    if annotator is None:
+        return None
+    if not annotator.strip():
+        raise JudgeError("annotator must name who labeled (leave it out when it is you)")
+    return annotator.strip()
+
+
 def unusable_reason(n: int, kappa: float | None, min_labels: int = MIN_LABELS) -> str | None:
     """一致性为什么不能用；能用时 None。条数不够和 kappa 不到阈值都有时两条都写。"""
     reasons = []
@@ -119,6 +128,7 @@ def report_input(paths: Sequence[str | Path], labels_dir: str | Path | None = No
 
 
 __all__ = [
+    "check_annotator",
     "JUDGE_DIR",
     "KAPPA_THRESHOLD",
     "MIN_LABELS",
