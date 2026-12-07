@@ -57,7 +57,7 @@ uv run fresh-repro frozen settings --write
 
 ## 评委（judge.yaml，6.3）
 
-LLM 评委的模型和生成参数。评委（`judge run`、`judge bias`、`judge trajectories`、`judge ping`）和 4.6 的改写（`paraphrase make`）都读它，格式见 `freshrepro.judge_spec`：
+LLM 评委的模型和生成参数。评委（`judge run`、`judge bias`、`judge trajectories`、`judge ping`）和 4.6 的改写（`paraphrase make`）都读它，格式见 `freshrepro.judge_spec`。现在是 Vertex AI 上的 `gemini-4-argon`（11.24 本人定）；原来的 Claude Opus 5.5 留在 `judge-claude.yaml` 当备选（`--judge-config configs/judge-claude.yaml`，要 `ANTHROPIC_API_KEY`）：
 
 | 键 | 是什么 | 算不算进评委版本 |
 | --- | --- | --- |

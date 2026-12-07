@@ -38,7 +38,12 @@ def ready(monkeypatch):
     monkeypatch.setattr(egress, "ready", lambda docker: [])
     monkeypatch.setattr(images, "missing_images", lambda imgs, docker: [])
     return {
-        "env": {"DEEPSEEK_API_KEY": "x", "ANTHROPIC_API_KEY": "y"},
+        "env": {
+            "DEEPSEEK_API_KEY": "x",
+            "GOOGLE_CLOUD_PROJECT": "p",
+            "GOOGLE_CLOUD_LOCATION": "global",
+        },  # fmt: skip
+        "on_gce": lambda: True,  # Google Cloud 的虚拟机：评委用它的服务账号调 Vertex
         "run": fake_run(),
         "which": lambda name: f"/usr/bin/{name}",
         "disk_free": lambda path: 180 * GB,
@@ -66,8 +71,8 @@ def test_keys_are_checked_for_presence_only(ready):
     checks = by_name(doctor.run_checks(**ready))
     assert checks["DEEPSEEK_API_KEY"].status == "ok"
     assert "sk-secret" not in "".join(c.detail for c in checks.values())  # 不打印值
-    assert checks["ANTHROPIC_API_KEY"].status == "todo"  # 第 10 阶段才用
-    assert "10" in checks["ANTHROPIC_API_KEY"].detail
+    assert checks["GOOGLE_CLOUD_PROJECT"].status == "todo"  # 评委第 10 阶段才用
+    assert "10" in checks["GOOGLE_CLOUD_PROJECT"].detail
     ready["env"] = {"DEEPSEEK_API_KEY": "  "}
     assert by_name(doctor.run_checks(**ready))["DEEPSEEK_API_KEY"].status == "fail"
 
@@ -171,8 +176,9 @@ def _judge(ready, tmp_path, text, **extra):
 def test_the_judge_comes_from_configs_judge_yaml(ready):
     checks = by_name(doctor.run_checks(**ready))
     assert checks["judge"].status == "ok"
-    assert checks["judge"].detail.startswith("anthropic/claude-opus-5-5 (configs/judge.yaml)")
-    assert checks["judge package"].detail == "anthropic"  # Inspect 的 Claude 要它
+    assert checks["judge"].detail.startswith("google/vertex/gemini-4-argon (configs/judge.yaml)")
+    assert checks["judge package"].detail == "google-genai"  # Inspect 的 Gemini 要它
+    assert "service account" in checks["Google credentials"].detail
 
 
 def test_a_gemini_judge_on_vertex_needs_project_location_and_credentials(ready, tmp_path):
@@ -180,9 +186,9 @@ def test_a_gemini_judge_on_vertex_needs_project_location_and_credentials(ready, 
     home.mkdir()
     args = _judge(ready, tmp_path, "model: google/vertex/gemini-x\n",
                   has_module=lambda name: False, on_gce=lambda: False)  # fmt: skip
-    args["env"] = {**args["env"], "HOME": str(home)}
+    args["env"] = {"DEEPSEEK_API_KEY": "x", "HOME": str(home)}  # 项目、地域都还没设
     checks = by_name(doctor.run_checks(**args))
-    assert "ANTHROPIC_API_KEY" not in checks  # 换了评委，不再要 Claude 的 key
+    assert "ANTHROPIC_API_KEY" not in checks  # 评委是 Gemini，不要 Claude 的 key
     # 包没装是 fail：pyproject.toml 和评委对不上，到第 10 阶段才发现就晚了
     assert checks["judge package"].status == "fail"
     assert "google-genai" in checks["judge package"].detail

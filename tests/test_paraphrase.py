@@ -541,7 +541,7 @@ def test_cli_make_skips_what_is_made_unless_force(tmp_path, monkeypatch, capsys)
     out = capsys.readouterr().out
     assert "skipping toy-pager--para: already made (--force remakes it)" in out
     assert "written with 1 problems (1 attempt)" in out and "barely reworded" in out
-    assert "0 of 1 written without problems" in out and seen == ["anthropic/claude-opus-5-5"]
+    assert "0 of 1 written without problems" in out and seen == ["google/vertex/gemini-4-argon"]
     assert load_variant(root / "toy-qsparse--para").meta.model == "mockllm/model"
     assert main([*args, "--model", "openai-api/deepseek/x", "--force"]) == 2
     assert "DeepSeek" in capsys.readouterr().err

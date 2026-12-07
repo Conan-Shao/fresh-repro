@@ -35,11 +35,20 @@ def test_the_shipped_config_is_the_default_file():
     assert judge_spec.DEFAULT_FILE == ROOT / "configs" / "judge.yaml"
     spec = load()
     assert spec == load(judge_spec.DEFAULT_FILE)
-    assert spec.model == "anthropic/claude-opus-5-5"  # 11.10 本人定；换成 Gemini 是 PR B
-    # 思考也算在 max_tokens 里，给小了判定会被截断；不设 temperature（新的 Claude 模型不接受）
-    assert spec.generate == {"max_tokens": 16000, "reasoning_effort": "medium"}
+    assert spec.model == "google/vertex/gemini-4-argon"  # 11.24 本人定：Vertex AI 上的 Gemini
+    # 思考也算在 max_tokens 里，给小了判定会被截断：给到非流式一次回答的上限；思考深度 medium
+    # （Gemini 4 的默认档）；不设 temperature（Gemini 4 不认自定的值）
+    assert spec.generate == {"max_tokens": 32768, "reasoning_effort": "medium"}
     assert spec.model_args == {} and spec.runtime.concurrency == 4
     assert (spec.price.input, spec.price.output) == (4.0, 20.0)  # estimate 估评委的钱用
+
+
+def test_claude_stays_as_the_backup_judge():
+    # 原来的评委（11.10 定）留作备选：--judge-config configs/judge-claude.yaml
+    spec = load(ROOT / "configs" / "judge-claude.yaml")
+    assert spec.model == "anthropic/claude-opus-5-5"
+    assert spec.generate == {"max_tokens": 16000, "reasoning_effort": "medium"}
+    assert (spec.price.input, spec.price.output) == (4.0, 20.0)
 
 
 def test_every_judge_config_in_configs_loads():
@@ -109,7 +118,7 @@ def test_with_model_changes_only_the_model():
     other = spec.with_model("google/vertex/gemini-x")  # --model
     assert other.model == "google/vertex/gemini-x"
     assert (other.generate, other.runtime) == (spec.generate, spec.runtime)
-    assert spec.model == "anthropic/claude-opus-5-5"  # 原来的不变
+    assert spec.model == "google/vertex/gemini-4-argon"  # 原来的不变
     with pytest.raises(JudgeSpecError, match="DeepSeek"):
         spec.with_model("deepseek/deepseek-v4-flash")
     with pytest.raises(JudgeSpecError, match="provider/model"):

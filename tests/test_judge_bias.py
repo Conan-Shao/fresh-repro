@@ -423,7 +423,7 @@ def test_cli_judge_bias(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(judge_mod, "get_model", fake_get_model)
     args = ["judge", "bias", str(run_dir), str(fix_dir), "--tasks-dir", str(tasks), "-n", "4",
             "--seed", "3"]  # fmt: skip
-    # judge.jsonl 是 mockllm 判的：configs/judge.yaml 的 Opus 5.5 和它对不上，拒绝
+    # judge.jsonl 是 mockllm 判的：configs/judge.yaml 的评委和它对不上，拒绝
     assert main(args) == 2
     assert "mockllm/model" in capsys.readouterr().err
     assert main([*args, "--model", "mockllm/model"]) == 0

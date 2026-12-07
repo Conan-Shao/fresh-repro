@@ -1,21 +1,22 @@
 # 6.3 LLM 评委的设置。评委（judge run / bias / trajectories / ping）和 4.6 的改写（paraphrase make）都读
-# 这一个文件：换评委只改这里，或者命令行 --judge-config 指另一份，--model 只换模型名。见 configs/README.md
-# “评委”一节。
+# 这一个文件：换评委只改这里，或者命令行 --judge-config 指另一份（configs/judge-claude.yaml 是原来的
+# Claude，留作备选），--model 只换模型名。见 configs/README.md“评委”一节。
 #
 # model、generate、model_args 算进评委版本（freshrepro.judge.judge_version）：改了以后 frozen check 会报
 # evaluation.judge_model / judge_version 对不上，照提示改 frozen.yaml（提交说明写“需要重跑”），评委那一步
 # 重判（agent 的运行不用重跑）。runtime 只管怎么调、price 只用来估钱，都不影响回答，不算进版本。
-# key 和项目 ID 不写在这里，从环境变量读：要哪些看 fresh-repro doctor。
+# key 和项目 ID 不写在这里，从环境变量读：要哪些看 fresh-repro doctor。Vertex 上用虚拟机的服务账号，
+# 设 GOOGLE_CLOUD_PROJECT 和 GOOGLE_CLOUD_LOCATION=global（docs/cloud-runbook.md 第 0 阶段）。
 
-model: anthropic/claude-opus-5-5  # Inspect 的写法；不能是 DeepSeek 的模型（11.10 本人定）
-generate:  # Inspect 的 GenerateConfig；不设 temperature（新的 Claude 模型不接受）
-  max_tokens: 16000  # 思考也算在里面，给小了判定会被截断
-  reasoning_effort: medium  # 各家通用的写法：Inspect 换成 Claude 的 effort、Gemini 的 thinking_level
-model_args: {}  # 原样传给 Inspect 的 get_model（比如 Gemini 的 safety_settings）；不能放 key
+model: google/vertex/gemini-4-argon  # Vertex AI 上的 Gemini 4 Argon（11.24 本人定）：正式版，至少用到 2027-10
+generate:  # Inspect 的 GenerateConfig；不设 temperature（Gemini 4 不认自定的值）
+  max_tokens: 32768  # 思考也算在里面，给小了判定会被截断；32768 是非流式一次回答的上限
+  reasoning_effort: medium  # Inspect 换成 Gemini 的思考档位 MEDIUM（Gemini 4 只认档位，不认思考预算）
+model_args: {}  # 原样传给 Inspect 的 get_model（比如 safety_settings）；不能放 key
 runtime:  # 不算进评委版本
-  concurrency: 4  # 同时调几次模型；命令行 --concurrency 优先
+  concurrency: 4  # 同时调几次模型；命令行 --concurrency 优先。限流时调小
   max_retries: null  # 限流、超时以后重试几次；null 是 Inspect 的默认
   timeout: null  # 一次调用（含重试）最多几秒；null 是 Inspect 的默认
-price:  # 每百万 token 的美元价，fresh-repro estimate 估评委的钱用；不算进评委版本。以服务商的价格页为准
-  input: 4.0
+price:  # 每百万 token 的美元价，fresh-repro estimate 估评委的钱用；不算进评委版本。以 Vertex 控制台为准
+  input: 4.0  # 2026-12-01 起的价（11 月底以前是一半的首发价）
   output: 20.0  # 思考也按输出算
