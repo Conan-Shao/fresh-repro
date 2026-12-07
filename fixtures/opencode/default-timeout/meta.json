@@ -1,0 +1,145 @@
+{
+ "model": "fake: scripts/fake_model.py (no real model was called)",
+ "harness": "opencode",
+ "version": "1.19.5",
+ "preset": "default",
+ "case": "timeout",
+ "what": "第二次调用流到一半停住，timeout 15 秒发 TERM；数据库的内容都还在 WAL 里",
+ "task": "toy-pager",
+ "date": "2026-11-30",
+ "command": "timeout --kill-after=30 15 opencode run --auto --format json < /opt/fresh-repro/run/prompt.txt > /opt/fresh-repro/run/stdout.txt 2> /opt/fresh-repro/run/stderr.txt",
+ "env": {
+  "HOME": "/root",
+  "TMPDIR": "/tmp",
+  "LANG": "C.UTF-8",
+  "XDG_CONFIG_HOME": "/opt/fresh-repro/run/opencode/config",
+  "XDG_DATA_HOME": "/opt/fresh-repro/run/opencode/data",
+  "XDG_CACHE_HOME": "/opt/fresh-repro/run/opencode/cache",
+  "XDG_STATE_HOME": "/opt/fresh-repro/run/opencode/state",
+  "OPENCODE_CONFIG": "/opt/fresh-repro/eval/configs/opencode/opencode.jsonc",
+  "OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX": "256000",
+  "OPENCODE_DISABLE_MODELS_FETCH": "1",
+  "OPENCODE_DISABLE_AUTOUPDATE": "1",
+  "OPENCODE_CONFIG_CONTENT": "{\"provider\": {\"deepseek\": {\"options\": {\"baseURL\": \"http://127.0.0.1:42121/v1\"}}}}"
+ },
+ "paths_rewritten": [
+  "/opt/dsh-sdk/bin/python",
+  "/opt/fresh-repro/eval",
+  "/opt/fresh-repro/run",
+  "/root",
+  "/scratch",
+  "/tmp",
+  "/work"
+ ],
+ "exit_code": 124,
+ "timed_out": true,
+ "seconds": 15.1,
+ "limit_seconds": 15,
+ "leftover_processes_killed": 0,
+ "turns": [
+  {
+   "tools": [
+    {
+     "name": "bash",
+     "input": {
+      "command": "echo started",
+      "description": "echo started"
+     }
+    }
+   ],
+   "usage": {
+    "input": 900,
+    "cache_read": 0,
+    "output": 30,
+    "reasoning": 0
+   }
+  },
+  {
+   "thinking": "Let me think about the page boundary",
+   "stall": true,
+   "usage": {
+    "input": 600,
+    "cache_read": 0,
+    "output": 0,
+    "reasoning": 0
+   }
+  }
+ ],
+ "requests": 2,
+ "request_tracks": [
+  "main",
+  "main"
+ ],
+ "script_errors": [],
+ "tools": [
+  "bash",
+  "edit",
+  "glob",
+  "grep",
+  "read",
+  "skill",
+  "task",
+  "todowrite",
+  "write"
+ ],
+ "request": {
+  "model": "deepseek-flash",
+  "max_tokens": 256000,
+  "reasoning_effort": "high",
+  "tool_choice": "auto",
+  "stream": true,
+  "stream_options": {
+   "include_usage": true
+  }
+ },
+ "db": {
+  "bytes": 4096,
+  "wal_bytes": 1013552,
+  "rows_read_by_adapter": {
+   "sessions": 1,
+   "messages": 3,
+   "parts": 6
+  },
+  "tables": [
+   "workspace",
+   "data_migration",
+   "account_state",
+   "account",
+   "control_account",
+   "credential",
+   "event_sequence",
+   "event",
+   "permission",
+   "project_directory",
+   "project",
+   "message",
+   "part",
+   "session_context_epoch",
+   "session_input",
+   "session_message",
+   "session",
+   "todo",
+   "session_share",
+   "migration"
+  ],
+  "dropped": [
+   "workspace",
+   "data_migration",
+   "account_state",
+   "account",
+   "control_account",
+   "credential",
+   "event_sequence",
+   "event",
+   "permission",
+   "project_directory",
+   "project",
+   "session_context_epoch",
+   "session_input",
+   "session_message",
+   "todo",
+   "session_share",
+   "migration"
+  ]
+ }
+}

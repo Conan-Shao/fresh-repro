@@ -1,0 +1,30 @@
+diff --git a/tests/test_pages.py b/tests/test_pages.py
+index 1e2154c..4d39b24 100644
+--- a/tests/test_pages.py
++++ b/tests/test_pages.py
+@@ -25,3 +25,25 @@ def test_rejects_bad_arguments():
+         page_count(5, 0)
+     with pytest.raises(ValueError):
+         page([1], 0, 10)
++
++
++def test_partial_last_page_is_counted():
++    assert page_count(10, 3) == 4
++
++
++def test_partial_last_page_is_reachable():
++    assert page(list(range(1, 11)), 4, 3) == [10]
++
++
++def test_partial_last_page_follows_full_pages():
++    assert page(list(range(1, 11)), 3, 3) == [7, 8, 9]
++
++
++def test_partial_last_page_with_readme_example():
++    assert page_count(25, 10) == 3
++    assert page(list(range(25)), 3, 10) == [20, 21, 22, 23, 24]
++
++
++def test_one_item_is_one_page():
++    assert page_count(1, 10) == 1
++    assert page([1], 1, 10) == [1]

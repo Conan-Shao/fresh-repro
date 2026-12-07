@@ -1,0 +1,7 @@
+diff --git a/notes/unicode.txt b/notes/unicode.txt
+new file mode 100644
+index 0000000..29be5cb
+--- /dev/null
++++ b/notes/unicode.txt
+@@ -0,0 +1 @@
++行分隔符 段分隔符 NEL结束 ✓ 😀 ünïcødé

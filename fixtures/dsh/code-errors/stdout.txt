@@ -1,0 +1,23 @@
+{"type":"session","sessionId":"session-8a2e6d46-efa6-4837-beb2-588ef54b5256","cwd":"/work"}
+{"type":"status","phase":"turn_start","turn":1}
+{"type":"status","phase":"step_start","turn":1,"step":1}
+{"type":"tool_call","callId":"toolu_fake_0000_0","tool":"run_code","input":{"code":"try {\n  await tools.edit({ file_path: \"src/pager/pages.py\", old_string: \"no such text\",\n    new_string: \"x\" });\n} catch (e) {\n  console.log(\"edit failed: \" + e.message);\n}\nconst run = await tools.bash({ description: \"Show a missing file\", command: \"cat missing.txt\" });\nconsole.log(JSON.stringify(run));\n","description":"Try a failing edit and command"}}
+{"type":"tool_result","callId":"toolu_fake_0000_0","status":"completed","result":"edit failed: old_string was not found in \"/work/src/pager/pages.py\"\n{\"kind\":\"foreground\",\"cwd\":\"/work\",\"exitCode\":1,\"signal\":null,\"timedOut\":false,\"aborted\":false,\"timeoutMs\":60000,\"stdout\":{\"text\":\"\",\"truncated\":false},\"stderr\":{\"text\":\"cat: missing.txt: No such file or directory\\n\",\"truncated\":false},\"sandbox\":{\"mode\":\"danger-full-access\",\"denied\":false}}"}
+{"type":"status","phase":"step_end","turn":1,"step":1,"usage":{"inputTokens":1000,"outputTokens":120,"cacheReadTokens":0,"cacheWriteTokens":0,"totalTokens":1120}}
+{"type":"status","phase":"step_start","turn":1,"step":2}
+{"type":"tool_call","callId":"toolu_fake_0001_0","tool":"run_code","input":{"code":"throw new Error(\"boom\");","description":"Throw an error"}}
+{"type":"tool_result","callId":"toolu_fake_0001_0","status":"error","result":"Error: code run failed (exception): Error: boom\n    at eval (eval at evaluate (file:///scratch/prefix/node_modules/@deepseek-ai/dsh-ptc-runtime-node/lib/process.js:1136:4), <anonymous>:4:7)\n    at Object.evaluate (file:///scratch/prefix/node_modules/@deepseek-ai/dsh-ptc-runtime-node/lib/process.js:1136:72)\n    at file:///scratch/prefix/node_modules/@deepseek-ai/dsh-ptc-runtime-node/lib/process.js:6953:15\n    at AsyncLocalStorage.run (node:internal/async_local_storage/async_context_frame:65:14)\n    at Object.run (file:///scratch/prefix/node_modules/@deepseek-ai/dsh-ptc-runtime-node/lib/process.js:6910:11)\n    at Proxy.<anonymous> (file:///scratch/prefix/node_modules/@deepseek-ai/dsh-ptc-runtime-node/lib/process.js:272:99)\n    at onMessage (file:///scratch/prefix/node_modules/@deepseek-ai/dsh-ptc-runtime-node/lib/process.js:183:23)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\nFile sandbox: danger-full-access.","error":{"name":"CodeRunFailedError","code":"CODE_RUN_FAILED"}}
+{"type":"status","phase":"step_end","turn":1,"step":2,"usage":{"inputTokens":200,"outputTokens":30,"cacheReadTokens":1000,"cacheWriteTokens":0,"totalTokens":1230}}
+{"type":"status","phase":"step_start","turn":1,"step":3}
+{"type":"tool_call","callId":"toolu_fake_0002_0","tool":"bash","input":{"command":"ls"}}
+{"type":"tool_result","callId":"toolu_fake_0002_0","status":"error","result":"Error: unknown tool \"bash\": only `run_code` is callable directly — call `bash` from inside a `run_code` program instead","error":{"name":"ToolNotFoundError","code":"UNKNOWN_TOOL"}}
+{"type":"status","phase":"step_end","turn":1,"step":3,"usage":{"inputTokens":200,"outputTokens":20,"cacheReadTokens":1200,"cacheWriteTokens":0,"totalTokens":1420}}
+{"type":"status","phase":"step_start","turn":1,"step":4}
+{"type":"tool_call","callId":"toolu_fake_0003_0","tool":"run_code","input":{"description":"No code"}}
+{"type":"tool_result","callId":"toolu_fake_0003_0","status":"error","result":"Error: invalid arguments: missing required property \"code\"","error":{"name":"ToolArgsError","code":"INVALID_ARGS"}}
+{"type":"status","phase":"step_end","turn":1,"step":4,"usage":{"inputTokens":200,"outputTokens":20,"cacheReadTokens":1400,"cacheWriteTokens":0,"totalTokens":1620}}
+{"type":"status","phase":"step_start","turn":1,"step":5}
+{"type":"text","text":"Done checking errors."}
+{"type":"status","phase":"step_end","turn":1,"step":5,"usage":{"inputTokens":200,"outputTokens":10,"cacheReadTokens":1600,"cacheWriteTokens":0,"totalTokens":1810}}
+{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"completed"}}
+{"type":"final","sessionId":"session-8a2e6d46-efa6-4837-beb2-588ef54b5256","reason":{"kind":"completed"},"text":"Done checking errors."}

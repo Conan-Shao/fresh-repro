@@ -1,0 +1,15 @@
+diff --git a/tests/test_last_page.py b/tests/test_last_page.py
+new file mode 100644
+index 0000000..f0a8b35
+--- /dev/null
++++ b/tests/test_last_page.py
+@@ -0,0 +1,9 @@
++from pager import page, page_count
++
++
++def test_last_partial_page_count():
++    assert page_count(10, 3) == 4
++
++
++def test_last_partial_page_items():
++    assert page(list(range(1, 11)), 4, 3) == [10]

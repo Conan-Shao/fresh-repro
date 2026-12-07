@@ -108,6 +108,25 @@ def test_run_judge_writes_one_row_per_run_with_tests(tmp_path):
     assert rows[1]["model"] == "mockllm/model"
 
 
+def test_run_judge_skips_runs_whose_changes_were_not_collected(tmp_path):
+    # 改动大到读不回来、工作区被弄坏了：没判分，测试改动是空的，不是没写测试。不判也不记，
+    # 报告里单独数（report._judge_part）
+    from freshrepro.results import PATCH_TOO_LARGE, UNCOLLECTABLE
+
+    lost = {"f2p": False, "tests": []}
+    records = [
+        run_record("aa-1", "dsh-code", 1),
+        run_record("aa-1", "dsh-code", 2, reason=f"{PATCH_TOO_LARGE} (9 bytes)", **lost),
+        run_record("aa-1", "dsh-code", 3, reason=f"{UNCOLLECTABLE}: gone", **lost),
+    ]
+    patches = {("aa-1", "dsh-code", 2): "", ("aa-1", "dsh-code", 3): ""}
+    run_dir, tasks = make_results(tmp_path, records, patches=patches)
+    report = run_judge(run_dir, tasks, model=mock_model(ON))
+    assert report == {"judged": 1, "cached": 0, "no_tests": 0, "unparsed": 0, "refused": 0,
+                      "failed": 0}  # fmt: skip
+    assert [r["run"] for r in _rows(run_dir)] == [1]
+
+
 def test_run_judge_resumes(tmp_path):
     run_dir, tasks = _three(tmp_path)
     run_judge(run_dir, tasks, model=mock_model('{"verdict": "partial", "reason": "x"}', "?"))

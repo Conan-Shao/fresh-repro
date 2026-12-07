@@ -390,6 +390,20 @@ def test_bad_logs():
         dsh_mod.parse_session("s", session(msg(1, 1, {"inputTokens": -1, "outputTokens": 0})))
 
 
+def test_the_session_lock_beside_each_log_is_not_a_log():
+    # DSH 0.2.2-rc.1 在每个会话目录里留一个空的 session.lock，退出以后也不删（fixtures/dsh/ 里
+    # 真二进制录的日志）。以前它被当成压缩过的日志，每次运行都记成基础设施错误
+    root = session(msg(1, 1, usage(i=10, o=2)), STEP_END, end())
+    log = "--work--/session-1/session.v4.jsonl"
+    files = {"--work--/session-1/session.lock": b"", log: root}
+    parsed = dsh_mod.parse_sessions(files)
+    assert parsed.has_root and parsed.steps == 1 and parsed.turn_end == {"kind": "completed"}
+    assert dsh_mod.trace(files) == dsh_mod.trace({log: root})
+    # 压缩过的日志照样拒绝
+    with pytest.raises(dsh_mod.SessionLogError, match="JSONL"):
+        dsh_mod.parse_sessions({**files, "--work--/s2/session.v4.jsonl.zstd": b"\x28\xb5"})
+
+
 def test_a_half_written_last_line_is_ignored():
     data = session(msg(1, 1, usage(i=3)), STEP_END) + b'{"type": "turn/e'
     s = dsh_mod.parse_session("s", data)
@@ -553,7 +567,9 @@ def test_dsh_adapter_checks_the_key_first(ctx):
 def test_opencode_launch_follows_frozen_yaml():
     settings = load_frozen(ROOT / "configs/frozen.yaml").harnesses.opencode
     command, env, files = oc_mod.launch()
-    assert command == f'opencode {" ".join(settings.args)} "$(cat {harness.PROMPT})"'
+    # 提示从标准输入给，不作为参数：opencode run 把带空格的参数套上双引号、里面的双引号转义成 \"，
+    # 模型拿到的提示就和 DSH 的不一样了（fixtures/opencode/ 里真二进制录的会话）
+    assert command == f"opencode {' '.join(settings.args)}"
     assert env["OPENCODE_CONFIG"] == f"{harness.EVAL}/{settings.config}"
     assert {k: env[k] for k in settings.env} == settings.env
     assert all(env[k].startswith(harness.RUN) for k in oc_mod.XDG)
@@ -643,6 +659,45 @@ def test_read_db_and_parse(tmp_path):
     assert parsed.calls[1].at == datetime.fromtimestamp((T0 + 9) / 1000, tz=UTC)
     assert (parsed.steps, parsed.tool_calls) == (2, 3)
     assert parsed.has_root and parsed.error is None
+
+
+def test_opencode_counts_a_call_to_a_missing_tool_as_a_tool_error(tmp_path):
+    # 模型调了没有的工具：OpenCode 1.19.5 把它改成调 invalid 工具、状态 completed
+    # （fixtures/opencode/default-errors）。DSH 那边记成出错，这里也算出错，两边口径一样
+    rows = oc_rows(child=False)
+    invalid = {
+        "type": "tool",
+        "tool": "invalid",
+        "callID": "c9",
+        "state": {
+            "status": "completed",
+            "input": {"tool": "no_such_tool", "error": "x"},
+            "output": "The arguments provided to the tool are invalid: ...",
+        },
+    }
+    failed = {
+        "type": "tool",
+        "tool": "read",
+        "callID": "c8",
+        "state": {"status": "error", "input": {"path": "a"}, "error": "SchemaError"},
+    }
+    nonzero = {
+        "type": "tool",
+        "tool": "bash",
+        "callID": "c7",
+        "state": {
+            "status": "completed",
+            "input": {"command": "false"},
+            "output": "",
+            "metadata": {"exit": 1},
+        },
+    }
+    rows["parts"] += [("p8", "msg_a", "ses_root", T0 + 4, invalid),
+                      ("p9", "msg_a", "ses_root", T0 + 5, failed),
+                      ("p10", "msg_a", "ses_root", T0 + 6, nonzero)]  # fmt: skip
+    parsed = oc_mod.parse(oc_mod.read_db(db_bytes(tmp_path, rows)))
+    assert parsed.tool_calls == 5
+    assert parsed.tool_errors == 2  # invalid、status error；bash 退出码 1 不算
 
 
 def test_read_db_merges_what_is_still_in_the_wal(tmp_path):
@@ -743,9 +798,10 @@ def test_opencode_adapter_end_to_end(ctx, tmp_path):
     assert (usage_.turns, usage_.tool_calls) == (2, 3)
     assert (usage_.tool_errors, usage_.longest_repeat) == (0, 1)  # 2.8 行为缺陷
     assert sum(e.kind == "call" for e in usage_.events) == 3  # S.2 安全风险用的事件
-    # 提示作为参数，标准输入关掉
+    # 提示放进容器，从标准输入给（作为参数时 opencode run 会给它套上引号）
+    assert sb.files[harness.PROMPT] == c.prompt.encode()
     script = sb.harness_exec()["cmd"][2]
-    assert f'"$(cat {harness.PROMPT})"' in script and "< /dev/null" in script
+    assert f"< {harness.PROMPT}" in script and "$(cat" not in script
     meta = json.loads((c.trajectory_dir / "meta.json").read_text())
     assert meta["harness"] == "opencode" and meta["exit_reason"] == "done"
     assert meta["tokens"] == usage_.tokens.model_dump()

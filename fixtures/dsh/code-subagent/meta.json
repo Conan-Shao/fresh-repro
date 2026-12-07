@@ -1,0 +1,124 @@
+{
+ "model": "fake: scripts/fake_model.py (no real model was called)",
+ "harness": "dsh",
+ "version": "0.2.2-rc.1",
+ "preset": "code",
+ "case": "subagent",
+ "what": "程序里起子 agent（tool/ptc-dispatch 的 name 是 subagent），子 agent 也只有 run_code",
+ "task": "toy-pager",
+ "date": "2026-11-30",
+ "command": "timeout --kill-after=30 120 dsh --profile headless --patch /opt/fresh-repro/eval/configs/dsh/common.patch.yml --patch /opt/fresh-repro/eval/configs/dsh/headless.patch.yml --patch /opt/fresh-repro/eval/configs/dsh/no-web.patch.yml --patch /opt/fresh-repro/eval/configs/dsh/ptc.patch.yml --permission-mode danger-full-access --json - < /opt/fresh-repro/run/prompt.txt > /opt/fresh-repro/run/stdout.txt 2> /opt/fresh-repro/run/stderr.txt",
+ "env": {
+  "HOME": "/root",
+  "TMPDIR": "/tmp",
+  "LANG": "C.UTF-8",
+  "XDG_CONFIG_HOME": "/scratch/dsh-code-subagent/xdg/config",
+  "XDG_DATA_HOME": "/scratch/dsh-code-subagent/xdg/data",
+  "XDG_CACHE_HOME": "/scratch/dsh-code-subagent/xdg/cache",
+  "XDG_STATE_HOME": "/scratch/dsh-code-subagent/xdg/state",
+  "DSH_HOME": "/opt/fresh-repro/run/dsh-home",
+  "DEEPSEEK_BASE_URL": "http://127.0.0.1:33297/anthropic"
+ },
+ "paths_rewritten": [
+  "/opt/dsh-sdk/bin/python",
+  "/opt/fresh-repro/eval",
+  "/opt/fresh-repro/run",
+  "/root",
+  "/scratch",
+  "/tmp",
+  "/work"
+ ],
+ "exit_code": 0,
+ "timed_out": false,
+ "seconds": 2.6,
+ "limit_seconds": 120,
+ "leftover_processes_killed": 0,
+ "turns": [
+  {
+   "tools": [
+    {
+     "name": "run_code",
+     "input": {
+      "code": "return await tools.subagent({ description: \"List package files\",\n  prompt: \"List the files in src/pager and report their names.\" });\n",
+      "description": "Start a subagent"
+     }
+    }
+   ],
+   "usage": {
+    "input": 1000,
+    "cache_read": 0,
+    "output": 60,
+    "reasoning": 0
+   }
+  },
+  {
+   "text": "Started a subagent; waiting for it.",
+   "usage": {
+    "input": 200,
+    "cache_read": 1000,
+    "output": 15,
+    "reasoning": 0
+   }
+  },
+  {
+   "text": "The subagent found __init__.py and pages.py.",
+   "usage": {
+    "input": 250,
+    "cache_read": 1200,
+    "output": 25,
+    "reasoning": 0
+   }
+  },
+  {
+   "tools": [
+    {
+     "name": "run_code",
+     "input": {
+      "code": "return await tools.bash({ description: \"List package files\", command: \"ls src/pager\" });",
+      "description": "List package files"
+     }
+    }
+   ],
+   "usage": {
+    "input": 700,
+    "cache_read": 0,
+    "output": 30,
+    "reasoning": 0
+   },
+   "track": "sub1"
+  },
+  {
+   "text": "src/pager has __init__.py and pages.py.",
+   "usage": {
+    "input": 300,
+    "cache_read": 700,
+    "output": 20,
+    "reasoning": 0
+   },
+   "track": "sub1"
+  }
+ ],
+ "requests": 5,
+ "request_tracks": [
+  "main",
+  "main",
+  "sub1",
+  "sub1",
+  "main"
+ ],
+ "script_errors": [],
+ "tools": [
+  "run_code"
+ ],
+ "request": {
+  "model": "deepseek-flash",
+  "stream": true,
+  "max_tokens": 256000,
+  "thinking": {
+   "type": "enabled"
+  },
+  "output_config": {
+   "effort": "high"
+  }
+ }
+}
