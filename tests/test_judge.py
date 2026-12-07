@@ -913,6 +913,20 @@ def test_agreement_records_the_judge_version(tmp_path):
                                                               "mockllm/model")  # fmt: skip
 
 
+def test_agreement_records_who_labeled(tmp_path):
+    # 盲标默认是本人（PLAN 6.3）；本人让模型代标时记下是谁，报告不能写成人工验证
+    run_dir = make_judged_results(tmp_path)
+    picked = sample_for_labeling(run_dir, tmp_path / "tasks", n=6, seed=0)
+    judge = {(r["task"], r["config"], r["run"]): r["verdict"] for r in _rows(run_dir)}
+    _label(run_dir, [judge[(p["task"], p["config"], p["run"])] for p in picked])
+    assert agreement(run_dir, min_labels=6)["annotator"] is None
+    assert agreement(run_dir, min_labels=6, annotator="Claude")["annotator"] == "Claude"
+    saved = json.loads((run_dir / JUDGE_DIR / "agreement.json").read_text())
+    assert saved["annotator"] == "Claude"
+    with pytest.raises(JudgeError, match="annotator"):
+        agreement(run_dir, min_labels=6, annotator="  ")
+
+
 def test_agreement_leaves_out_samples_the_judge_gave_no_verdict(tmp_path):
     # 换评委版本重判后，抽到的某次答不出或拒答（verdict 是 null）：不算进 n 和 kappa，单独记数
     run_dir = make_judged_results(tmp_path)
@@ -956,3 +970,6 @@ def test_cli_agreement_prints_the_judge_version(tmp_path, capsys):
     assert main(["judge", "agreement", str(run_dir), "--min-labels", "4"]) == 0
     version = _rows(run_dir)[0]["version"]
     assert f"judge version {version} (mockllm/model)" in capsys.readouterr().out
+    assert main(["judge", "agreement", str(run_dir), "--min-labels", "4", "--annotator",
+                 "Claude"]) == 0  # fmt: skip
+    assert "labeled by Claude (not a person)" in capsys.readouterr().out

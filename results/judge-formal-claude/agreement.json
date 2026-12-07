@@ -1,0 +1,18 @@
+{
+  "n": 50,
+  "unlabeled": 0,
+  "no_verdict": 0,
+  "agreement": 0.98,
+  "kappa": 0.0,
+  "threshold": 0.6,
+  "min_labels": 50,
+  "usable": false,
+  "reason": "kappa 0.00 below 0.6",
+  "confusion": {
+    "on_target / on_target": 49,
+    "on_target / partial": 1
+  },
+  "judge_version": "45c97243938e",
+  "judge_model": "google/vertex/gemini-4-argon",
+  "annotator": "Claude"
+}

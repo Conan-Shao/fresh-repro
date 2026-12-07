@@ -47,8 +47,9 @@ filterwarnings = ["ignore:The 'initial' parameter is deprecated:DeprecationWarni
 [tool.ruff]
 target-version = "py312"
 line-length = 100
-# 题目仓库的字节由 base_commit 和补丁钉死，格式化会让它们对不上
-extend-exclude = ["tasks"]
+# 题目仓库的字节由 base_commit 和补丁钉死，格式化会让它们对不上；results/ 是脚本生成的结果，
+# 盲标的 .md 原样引用 issue 里的代码，格式化会改掉给人看的内容
+extend-exclude = ["tasks", "results"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
