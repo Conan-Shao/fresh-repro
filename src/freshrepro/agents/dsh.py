@@ -377,7 +377,7 @@ def dsh(preset: Preset) -> Agent:
             data = await harness.read(sb, path)
             if data is not None:
                 logs[str(PurePosixPath(path).relative_to(sessions))] = data
-        harness.save(
+        credentials = harness.save(
             ctx,
             {
                 "stdout.txt": ran.stdout,
@@ -398,6 +398,7 @@ def dsh(preset: Preset) -> Agent:
             tool_calls=parsed.tool_calls,
             tool_errors=parsed.tool_errors,
             longest_repeat=parsed.longest_repeat,
+            credentials=credentials,
             decide=lambda: outcome(parsed, ran),
             events=events,
         )

@@ -244,6 +244,7 @@ def run_data(
     tool_errors: int = 0,
     longest_repeat: int = 1,
     files_changed: int = 1,
+    credentials: int | None = None,
     **grade,
 ) -> dict:
     """一条运行记录的 dict。infra_error 没有 grade；grade 的字段可以逐个覆盖。"""
@@ -281,6 +282,7 @@ def run_data(
         "tool_errors": tool_errors,
         "longest_repeat": longest_repeat,
         "files_changed": files_changed,
+        **({} if credentials is None else {"credentials": credentials}),  # 9.2；以前的行没有
     }
 
 

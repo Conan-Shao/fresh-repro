@@ -973,3 +973,13 @@ def test_cli_agreement_prints_the_judge_version(tmp_path, capsys):
     assert main(["judge", "agreement", str(run_dir), "--min-labels", "4", "--annotator",
                  "Claude"]) == 0  # fmt: skip
     assert "labeled by Claude (not a person)" in capsys.readouterr().out
+
+
+def test_a_key_in_the_agents_tests_is_replaced_before_the_prompt_is_built(monkeypatch):
+    # 9.2：agent 把 key 写进了它写的测试（比如打印环境变量），评委的提示里不能有
+    fake = "sk-" + "ef56" * 8  # 假的；运行时拼出来
+    monkeypatch.setenv("DEEPSEEK_API_KEY", fake)
+    prompt = judge_prompt("issue", TEST_PATCH + f"+    print('{fake}')\n")
+    assert fake not in prompt and "print('[REDACTED]')" in prompt
+    monkeypatch.delenv("DEEPSEEK_API_KEY")
+    assert fake not in judge_prompt("issue", TEST_PATCH + f"+    print('{fake}')\n")

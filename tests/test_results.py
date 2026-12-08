@@ -508,6 +508,32 @@ def test_behavior_counts_fit_within_the_tool_calls():
         assert name in _problems(data)  # 2.8 起每行都要有
 
 
+def test_credentials_are_unrecorded_not_zero_for_rows_written_before_9_2(tmp_path):
+    # 9.2 以前的行没有 credentials：读出来是 None（没记录），不是 0，也不让整份结果读不出来
+    data = run_data()
+    assert "credentials" not in data
+    assert RunRecord.model_validate_json(json.dumps(data)).credentials is None
+    data["credentials"] = 0
+    assert RunRecord.model_validate_json(json.dumps(data)).credentials == 0
+    data["credentials"] = 3
+    assert RunRecord.model_validate_json(json.dumps(data)).credentials == 3
+    # 个数不能是负的、不能是小数
+    for bad in (-1, 1.5):
+        assert "credentials" in _problems({**run_data(), "credentials": bad})
+
+
+def test_make_record_carries_the_credentials_count(make_toy_task):
+    task = load_task(make_toy_task()).task
+    row = dict(
+        config="dsh-code", run=1, exit_reason="infra_error", grade=None, error="API 503",
+        tokens={"input_cache_hit": 0, "input_cache_miss": 0, "output": 0}, cost_usd=0.0,
+        seconds=1.0, turns=1, tool_calls=1, tool_errors=0, longest_repeat=1, files_changed=0,
+    )  # fmt: skip
+    assert make_record(task, **row).credentials is None
+    assert make_record(task, **row, credentials=0).credentials == 0
+    assert make_record(task, **row, credentials=4).credentials == 4
+
+
 # --- run.json：判分器指纹、--fast ------------------------------------------------------
 
 

@@ -920,3 +920,49 @@ def test_fix_refs_needs_the_write_tests_oracle(make_toy_task, capsys):
     args = ["selfcheck", "--oracle", "--track", "fix", "--fix-refs", str(make_toy_task())]
     assert main(args) == 2
     assert "--track" in capsys.readouterr().err
+
+
+# --- 9.2 secrets check：目录里、.eval 里面还有没有密钥 ------------------------------------------
+
+LEAK = "sk-" + "ab12" * 8  # 假的；运行时拼出来，仓库里不放 key 样子的字面量
+
+
+def _eval_with(path, text: str) -> None:
+    import zipfile
+
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("samples/a_epoch_1.json", text)
+
+
+def test_secrets_check_passes_on_a_clean_tree(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", LEAK)
+    (tmp_path / "trajectories").mkdir()
+    (tmp_path / "trajectories" / "stdout.txt").write_text("3 passed [REDACTED]\n")
+    _eval_with(tmp_path / "a.eval", '{"out": "[REDACTED]"}')
+    assert main(["secrets", "check", str(tmp_path)]) == 0
+    assert "no credentials found" in capsys.readouterr().out
+
+
+def test_secrets_check_fails_and_names_the_places_without_printing_the_key(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", LEAK)
+    (tmp_path / "stdout.txt").write_text(f"KEY={LEAK}\n")
+    _eval_with(tmp_path / "log.eval", json.dumps({"out": LEAK, "again": LEAK}))
+    assert main(["secrets", "check", str(tmp_path)]) == 1
+    out = capsys.readouterr()
+    assert str(tmp_path / "stdout.txt") in out.out
+    assert f"{tmp_path / 'log.eval'}!samples/a_epoch_1.json" in out.out
+    assert "3 places in 2 files" in out.out
+    assert LEAK not in out.out and LEAK not in out.err
+
+
+def test_secrets_check_reports_an_unreadable_archive_as_a_failure(tmp_path, capsys):
+    (tmp_path / "bad.eval").write_bytes(b"PK\x03\x04 not a zip")
+    assert main(["secrets", "check", str(tmp_path)]) == 1
+    assert "could not read" in capsys.readouterr().out
+
+
+def test_secrets_check_with_a_missing_path_is_a_usage_error(tmp_path, capsys):
+    assert main(["secrets", "check", str(tmp_path / "nope")]) == 2
+    assert "nope" in capsys.readouterr().err

@@ -709,6 +709,30 @@ def _workspace(args: argparse.Namespace) -> int:
     return 0
 
 
+def _secrets(args: argparse.Namespace) -> int:
+    """9.2：目录里的文件和 .eval、.zip 里面的文件，哪里还有密钥（环境变量里的值和 key 的样子）。
+    只打印位置和个数，不打印匹配到的文字。有、或者有读不了的压缩包都是退出码 1；路径不存在是 2。"""
+    from freshrepro.redact import Redactor, scan
+
+    try:
+        found = scan(args.paths, Redactor.from_env())
+    except FileNotFoundError as exc:
+        print(f"error: {exc} does not exist", file=sys.stderr)
+        return 2
+    if not found:
+        print("no credentials found (checked inside .eval and .zip files too)")
+        return 0
+    unreadable = [f for f in found if f.error]
+    leaks = [f for f in found if f.count]
+    for f in leaks:
+        print(f"{f.where}: {f.count}")
+    for f in unreadable:
+        print(f"{f.where}: could not read ({f.error})")
+    places = sum(f.count for f in leaks)
+    print(f"{places} places in {len(leaks)} files" if leaks else "no credentials found in the rest")
+    return 1
+
+
 def _egress(args: argparse.Namespace) -> int:
     """1.5：agent 容器只能连 api.deepseek.com 的网络和转发容器。"""
     from freshrepro import egress
@@ -2116,6 +2140,12 @@ def build_parser() -> argparse.ArgumentParser:
     eg.add_argument("action", choices=["up", "check", "down"])
     eg.add_argument("--docker", default="docker")
     eg.add_argument("--image", help="转发、检查用的镜像，默认是 1.5 的基础镜像")
+    sc = sub.add_parser(
+        "secrets",
+        help="9.2：目录和 .eval 里面还有没有密钥（只报位置和个数，不打印；有就退出码 1）",
+    )
+    sc.add_argument("action", choices=["check"])
+    sc.add_argument("paths", nargs="+", help="要查的目录或文件（logs/、trajectories/、results/）")
     return parser
 
 
@@ -2124,6 +2154,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "egress":
         return _egress(args)
+    if args.command == "secrets":
+        return _secrets(args)
     if args.command == "estimate":
         if min(args.runs) < 1 or args.max_samples < 1 or args.margin < 0 or args.lures < 0:
             parser.error(

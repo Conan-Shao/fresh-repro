@@ -424,11 +424,13 @@ uv run fresh-repro judge bias results/formal-dsh-*-test results/formal-opencode-
 ## 11. 收尾（7.3）
 
 1. `results/` 下的结果、`report/formal/`、`report/formal-controls/`、`fixtures/` 都提交推到 GitHub。
-2. Inspect 日志（`logs/`）和轨迹（`trajectories/`）不进 git：打包下载到你自己的电脑，或者传到你指定的地方。打包前查没有 key：
+2. Inspect 日志（`logs/`）和轨迹（`trajectories/`）不进 git：打包下载到你自己的电脑，或者传到你指定的地方。打包前查没有 key。`secrets check` 连 `.eval`（zip，里面的文件是 zstd 压缩的）里面也查，查的是本机环境变量里的 key 值和 key 的样子（`sk-` 开头的长串），只打印位置和个数，不打印 key；有就退出码 1。9.2 以后保存轨迹时已经把 key 换成 `[REDACTED]`，这里应该是 0，不用手工脱敏：
 
 ```bash
-grep -rEln "sk-[A-Za-z0-9_-]{20,}" logs/ trajectories/ || echo "no key found"
+uv run fresh-repro secrets check logs/ trajectories/ results/
 ```
+
+不是 0 的话，先看是哪个文件、哪一处，别急着打包；9.2 以前存的旧轨迹里有 key 是已知的（v0.1 有 21 次运行），评委读轨迹时会换掉，但盘上的文件还在，要带走就先处理掉。
 
 ```bash
 tar czf fresh-repro-logs-$(date +%Y%m%d).tar.gz logs trajectories

@@ -262,7 +262,7 @@ def opencode() -> Agent:
             if rows
             else {}
         )
-        harness.save(
+        credentials = harness.save(
             ctx,
             {"stdout.txt": ran.stdout, "stderr.txt": ran.stderr, **dump},
             harness.meta(ctx, ran, harness="opencode", command=command, env=env),
@@ -284,6 +284,7 @@ def opencode() -> Agent:
             tool_calls=parsed.tool_calls,
             tool_errors=parsed.tool_errors,
             longest_repeat=parsed.longest_repeat,
+            credentials=credentials,
             decide=lambda: outcome(parsed, ran),
             events=events,
         )
