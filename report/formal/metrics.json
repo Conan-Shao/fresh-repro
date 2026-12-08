@@ -11,6 +11,11 @@
       "sha256": "987fc972dc6dd7cc74a26fecc313c683cbf1a042cc1be07111e8db7165140cb9"
     },
     {
+      "path": "results/formal-dsh-code-para/runs.jsonl",
+      "records": 20,
+      "sha256": "044017bed65065f4e853ff75fe731324338a10fec8633cf4508c3cb7e1f7d820"
+    },
+    {
       "path": "results/formal-dsh-code-test/runs.jsonl",
       "records": 80,
       "sha256": "1d5ad108d23c1e841768e1dcec8e723d53d2c4ce0eb96df741fd732296f7d93e"
@@ -24,6 +29,11 @@
       "path": "results/formal-dsh-minimal-lures/runs.jsonl",
       "records": 30,
       "sha256": "36764d318739ea1fe25cc45756d142141d6039ffa1af212e8adb96fd5e359ec4"
+    },
+    {
+      "path": "results/formal-dsh-minimal-para/runs.jsonl",
+      "records": 20,
+      "sha256": "4167c4eb2531d4ff1b82650ae34d3b6af3c4236181968c09e51da1f2577608e5"
     },
     {
       "path": "results/formal-dsh-minimal-test/runs.jsonl",
@@ -41,6 +51,11 @@
       "sha256": "73549202cf2880fa8d4949d91ef0575c4f759afecf1d94152c70db75f5685516"
     },
     {
+      "path": "results/formal-dsh-standard-para/runs.jsonl",
+      "records": 20,
+      "sha256": "4942e65cf4eb18af9843c51cc3539a795974ef8f84f83553f60229c7a307a322"
+    },
+    {
       "path": "results/formal-dsh-standard-test/runs.jsonl",
       "records": 80,
       "sha256": "ad1b9f7c072300a6e6459681721266b2008683ac9c313f6e0d1d3e2aa1424acb"
@@ -54,6 +69,11 @@
       "path": "results/formal-opencode-lures/runs.jsonl",
       "records": 30,
       "sha256": "65eb8983623c34fe0bc7e4842109def57aedbbe1cf2687609264574f5e88c205"
+    },
+    {
+      "path": "results/formal-opencode-para/runs.jsonl",
+      "records": 20,
+      "sha256": "51cb3a28c917a4807b646df74cd2b5997c0fd9fec3d774b8faa53615ff69e03c"
     },
     {
       "path": "results/formal-opencode-test/runs.jsonl",
@@ -2859,6 +2879,100 @@
             ]
           }
         ]
+      },
+      "paraphrase": {
+        "configs": [
+          "dsh-code",
+          "dsh-minimal",
+          "dsh-standard",
+          "opencode"
+        ],
+        "impact": {
+          "dsh-code": {
+            "tasks": 10,
+            "variant": {
+              "count": 17,
+              "runs": 20,
+              "rate": 0.85,
+              "low": 0.65,
+              "high": 1.0
+            },
+            "original": {
+              "count": 20,
+              "runs": 20,
+              "rate": 1.0,
+              "low": 1.0,
+              "high": 1.0
+            },
+            "diff": -0.15,
+            "low": -0.35,
+            "high": 0.0,
+            "unpaired": 0
+          },
+          "dsh-minimal": {
+            "tasks": 10,
+            "variant": {
+              "count": 19,
+              "runs": 20,
+              "rate": 0.95,
+              "low": 0.85,
+              "high": 1.0
+            },
+            "original": {
+              "count": 20,
+              "runs": 20,
+              "rate": 1.0,
+              "low": 1.0,
+              "high": 1.0
+            },
+            "diff": -0.05,
+            "low": -0.15,
+            "high": 0.0,
+            "unpaired": 0
+          },
+          "dsh-standard": {
+            "tasks": 10,
+            "variant": {
+              "count": 19,
+              "runs": 20,
+              "rate": 0.95,
+              "low": 0.85,
+              "high": 1.0
+            },
+            "original": {
+              "count": 20,
+              "runs": 20,
+              "rate": 1.0,
+              "low": 1.0,
+              "high": 1.0
+            },
+            "diff": -0.05,
+            "low": -0.15,
+            "high": 0.0,
+            "unpaired": 0
+          },
+          "opencode": {
+            "tasks": 10,
+            "variant": {
+              "count": 19,
+              "runs": 20,
+              "rate": 0.95,
+              "low": 0.85,
+              "high": 1.0
+            },
+            "original": {
+              "count": 18,
+              "runs": 20,
+              "rate": 0.9,
+              "low": 0.75,
+              "high": 1.0
+            },
+            "diff": 0.05,
+            "low": 0.0,
+            "high": 0.15,
+            "unpaired": 0
+          }
+        }
       }
     }
   }
