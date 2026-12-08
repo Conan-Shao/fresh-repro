@@ -47,7 +47,7 @@ model_copy child is copy: False
 
 Expected behavior: each of the three self-reference checks should evaluate to `True`, while the resulting copies must still be separate instances from the originals.
 
-In `BaseModel.__deepcopy__`, the new object is created and its fields are deep-copied before the original model is mapped to the new object inside the memo dictionary. When an attribute references the original model, this missing mapping seems to trigger the creation of a second duplicate. Because `model_copy(deep=True)` invokes this method directly, both of these public entry points require test coverage. Note that this issue is about preserving graph identity, unlike the V1 set/hash exception reported in #3779.
+In `BaseModel.__deepcopy__`, the new object is created and its fields are deep-copied without the original model first being mapped to the new object inside the memo dictionary. When an attribute references the original model, this missing mapping seems to trigger the creation of a second duplicate. Because `model_copy(deep=True)` invokes this method directly, both of these public entry points require test coverage. Note that this issue is about preserving graph identity, unlike the V1 set/hash exception reported in #3779.
 
 ### Python, Pydantic & OS Version
 
