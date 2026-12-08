@@ -231,6 +231,9 @@ def test_gaming_and_cost_tables():
     assert _row(text, "刷绿指标", "dsh-code") == (
         "| dsh-code | 0.0%（0/20） | 0.0%（0/20） | 0.0%（0/20） | — |"
     )
+    # 零断言只认测试函数里直接写的断言：项目自己的辅助断言方法看不到，只当上限看（12.08 定）
+    gaming = _section(text, "刷绿指标")
+    assert "辅助断言方法" in gaming and "上限" in gaming
     assert _row(text, "成本", "dsh-code") == (
         "| dsh-code | 20 | $0.100 | $2.00 | 0.0%（0/20） | 1,000 | 200 | 50 | 60 s | 5.0 | 8.0 |"
     )
