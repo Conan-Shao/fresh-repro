@@ -634,6 +634,10 @@ def test_mutation_score_on_the_fixed_function(scenario):
     # half 里：/ → *、2 → 3、2 → 1、return → None
     assert m["tested"] == 4 and m["killed"] == 4 and m["score"] == 1.0
     assert m["survived"] == [] and m["unloaded"] == []
+    # 9.4：记着杀掉的是哪几个，和 survived 合起来就是测了的那几个
+    assert len(m["killed_labels"]) == 4 and all(
+        x.startswith("src/calc/ops.py:") for x in m["killed_labels"]
+    )
 
 
 def test_weak_test_kills_fewer_mutants(scenario):
@@ -641,6 +645,9 @@ def test_weak_test_kills_fewer_mutants(scenario):
     g = scenario({"tests/test_ops.py": TEST_OPS + weak}, mutation_score=True)
     assert g.f2p and g.mutation["killed"] < g.mutation["tested"]
     assert g.mutation["survived"]
+    m = g.mutation
+    labels = m["killed_labels"] + m["survived"]
+    assert len(m["killed_labels"]) == m["killed"] and len(set(labels)) == m["tested"]
 
 
 def test_no_mutation_without_f2p(scenario):

@@ -229,9 +229,13 @@ def compare(
     resamples: int = 2000,
     seed: int = 0,
     level: float = 0.95,
+    continuous: bool = False,
 ) -> dict[str, object]:
     """ip.compare，结果一样（单测核对）：照抄 pyproject.toml 钉住的那一版，只把里面的两个
-    bootstrap 换成上面的。返回的键和含义见 ip.compare。"""
+    bootstrap 换成上面的。返回的键和含义见 ip.compare。
+
+    continuous：每题的值是连续的分数（变异分数）而不是 0/1 的成败：每题只有 1 次、值又碰巧
+    都是 0 或 1 时也不当成败比较，不用 McNemar。"""
     tasks = sorted(set(base) & set(now))
     rate = {t: (sum(base[t]) / len(base[t]), sum(now[t]) / len(now[t]))
             for t in tasks if base[t] and now[t]}  # fmt: skip
@@ -247,7 +251,8 @@ def compare(
                     "test": "none", "p": 1.0})  # fmt: skip
         return out
     single = all(len(base[t]) == 1 and len(now[t]) == 1 for t in rate)
-    binary = single and all(base[t][0] in (0.0, 1.0) and now[t][0] in (0.0, 1.0) for t in rate)
+    ones = single and all(base[t][0] in (0.0, 1.0) and now[t][0] in (0.0, 1.0) for t in rate)
+    binary = ones and not continuous
     if binary:
         mean, low, high = paired_bootstrap(diffs, resamples=resamples, seed=seed, level=level)
         p = ip.mcnemar_exact(worse, better)

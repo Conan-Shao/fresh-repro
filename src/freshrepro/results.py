@@ -135,12 +135,19 @@ class MutationRecord(BaseModel):
     """测试没从工作区加载的文件，没有变异。"""
     unparsed: list[str] = []
     """解析不了的文件（语法判分器的 Python 不认识、不是 UTF-8），没有变异。旧的结果里没有这一项。"""
+    killed_labels: list[str] = []
+    """杀掉的变异体（survived 是没杀掉的），合起来就是实际跑了的那几个（9.4：按参考测试杀得掉的
+    变异体重算分数要用）。旧的结果里没有，是空的：killed > 0 而这里空着就是没记录，不是没杀掉。"""
 
     @model_validator(mode="after")
     def _consistent(self) -> MutationRecord:
         if not self.killed <= self.tested <= self.total:
             raise ValueError(
                 f"need killed <= tested <= total, got {self.killed}, {self.tested}, {self.total}"
+            )
+        if self.killed_labels and len(self.killed_labels) != self.killed:
+            raise ValueError(
+                f"killed_labels: {len(self.killed_labels)} listed, killed is {self.killed}"
             )
         if len(self.survived) != self.tested - self.killed:
             raise ValueError(
