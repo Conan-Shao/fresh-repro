@@ -43,6 +43,20 @@ def test_the_shipped_config_is_the_default_file():
     assert (spec.price.input, spec.price.output) == (4.0, 20.0)  # estimate 估评委的钱用
 
 
+def test_shipped_judge_configs_cap_a_call_at_ten_minutes():
+    # 9.3：6.3 遇到过一次调用十几分钟不返回；runtime 不算进评委版本，加上不用重判
+    for name in ("judge.yaml", "judge-claude.yaml"):
+        spec = load(ROOT / "configs" / name)
+        assert spec.runtime.timeout == 600, name
+        assert spec.runtime.inspect_args()["timeout"] == 600
+    from freshrepro.judge import judge_version
+
+    spec = load()
+    runtime = spec.runtime.model_copy(update={"timeout": None})
+    uncapped = spec.model_copy(update={"runtime": runtime})
+    assert judge_version(spec) == judge_version(uncapped)
+
+
 def test_claude_stays_as_the_backup_judge():
     # 原来的评委（11.10 定）留作备选：--judge-config configs/judge-claude.yaml
     spec = load(ROOT / "configs" / "judge-claude.yaml")

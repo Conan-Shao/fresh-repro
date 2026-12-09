@@ -966,3 +966,45 @@ def test_secrets_check_reports_an_unreadable_archive_as_a_failure(tmp_path, caps
 def test_secrets_check_with_a_missing_path_is_a_usage_error(tmp_path, capsys):
     assert main(["secrets", "check", str(tmp_path / "nope")]) == 2
     assert "nope" in capsys.readouterr().err
+
+
+# --- 连续基础设施错误就停下（9.3）---------------------------------------------------------
+
+
+def _balance_gone(monkeypatch):
+    async def agent(sb, ctx):
+        raise ConnectionError("API 402: insufficient balance")
+
+    monkeypatch.setattr("freshrepro.agents.agent_for", lambda config: agent)
+
+
+def test_run_stops_with_exit_1_after_repeated_infra_errors(
+    make_toy_task, tmp_path, capsys, monkeypatch
+):
+    """6.1 遇到的：DeepSeek 余额用完，以前照常退出 0。现在累计到 --max-infra-errors 个就停下，
+    退出码 1，已经出错的行照样记下，--resume 能补。"""
+    _balance_gone(monkeypatch)
+    cfg, common = _run_setup(make_toy_task, tmp_path)
+    args = ["run", "--config", str(cfg), "--run-id", "r1", "--fast", "--epochs", "6", *common]
+    assert main([*args, "--max-infra-errors", "2", "--max-samples", "1"]) == 1
+    err = capsys.readouterr().err
+    assert "did not finish" in err
+    rows = _rows(tmp_path / "results/r1/runs.jsonl")
+    assert 2 <= len(rows) < 6 and {r["exit_reason"] for r in rows} == {"infra_error"}
+
+
+def test_run_with_max_infra_errors_zero_never_stops(make_toy_task, tmp_path, monkeypatch):
+    _balance_gone(monkeypatch)
+    cfg, common = _run_setup(make_toy_task, tmp_path)
+    args = ["run", "--config", str(cfg), "--run-id", "r1", "--fast", "--epochs", "3", *common]
+    assert main([*args, "--max-infra-errors", "0", "--max-samples", "1"]) == 0
+    assert len(_rows(tmp_path / "results/r1/runs.jsonl")) == 3
+
+
+def test_run_rejects_a_negative_max_infra_errors(make_toy_task, tmp_path, capsys):
+    import pytest
+
+    cfg, common = _run_setup(make_toy_task, tmp_path)
+    with pytest.raises(SystemExit):
+        main(["run", "--config", str(cfg), "--max-infra-errors", "-1", *common])
+    assert "--max-infra-errors" in capsys.readouterr().err

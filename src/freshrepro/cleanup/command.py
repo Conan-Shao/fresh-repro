@@ -313,6 +313,7 @@ def run_command(args: argparse.Namespace, info: dict | None, loaded: list) -> in
         trajectories=None if config.agent in CONTROLS else args.trajectories_dir / run_id,
         max_samples=args.max_samples,
         retries=args.retries,
+        max_infra_errors=args.max_infra_errors,
         display=args.display,
         runs=plan,
         scale=scale,

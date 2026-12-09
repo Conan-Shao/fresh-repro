@@ -12,7 +12,7 @@ model_args: {}
 runtime:
   concurrency: 4
   max_retries: null
-  timeout: null
+  timeout: 600
 price:  # 每百万 token 的美元价（estimate 估钱用，不算进评委版本）；以 Anthropic 的价格页为准
   input: 4.0
   output: 20.0  # 思考也按输出算

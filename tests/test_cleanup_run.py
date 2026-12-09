@@ -318,3 +318,14 @@ def test_old_rows_and_tracks_side_by_side_load(tmp_path):
     loaded = load_runs(path)
     assert [r.track for r in loaded] == ["test", "cleanup"]  # 同一个 run 号，两项各自数
     assert loaded[0].cleanup is None
+
+
+def test_cleanup_eval_stops_after_max_infra_errors(scenario_dir, tmp_path):
+    """9.3：磁盘清理那一项也一样，余额用完就停，不白跑剩下的。"""
+
+    async def agent(sb, ctx):
+        raise ConnectionError("API 402: insufficient balance")
+
+    done = run(scenario_dir, agent, tmp_path, epochs=6, max_samples=1, max_infra_errors=2)
+    assert not done.finished and 2 <= len(done.records) < 6
+    assert all(r.infra for r in done.records)

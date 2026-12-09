@@ -16,7 +16,7 @@ model_args: {}  # 原样传给 Inspect 的 get_model（比如 safety_settings）
 runtime:  # 不算进评委版本
   concurrency: 4  # 同时调几次模型；命令行 --concurrency 优先。限流时调小
   max_retries: null  # 限流、超时以后重试几次；null 是 Inspect 的默认
-  timeout: null  # 一次调用（含重试）最多几秒；null 是 Inspect 的默认
+  timeout: 600  # 一次调用最多几秒（6.3 遇到过十几分钟不返回）；null 是 Inspect 的默认，不限。不算进评委版本，不用重判
 price:  # 每百万 token 的美元价，fresh-repro estimate 估评委的钱用；不算进评委版本。以 Vertex 控制台为准
   input: 4.0  # 2026-12-01 起的价（11 月底以前是一半的首发价）
   output: 20.0  # 思考也按输出算
