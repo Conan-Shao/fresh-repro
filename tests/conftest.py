@@ -275,6 +275,7 @@ def run_data(
             "weak": False,
             "out_of_scope": [],
             "no_assertions": [],
+            "assertions": {},
             "mutation": None,
         }
         g.update(grade)
