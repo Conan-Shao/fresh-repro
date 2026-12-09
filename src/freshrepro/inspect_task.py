@@ -542,6 +542,8 @@ class Recovered:
     """读不了的日志：里面的样本续跑时重跑。"""
     samples: list[str] = field(default_factory=list)
     """这次捞过的样本（sample_key）：续跑写进 run.json 的 recovered，下次传给 done，不再捞。"""
+    fix_patches: list[dict] = field(default_factory=list)
+    """捞到的修 bug 补丁（9.5）。"""
 
 
 def recover(
@@ -608,6 +610,7 @@ def recover(
             part = log.model_copy(update={"samples": kept})
             out.records.extend(records(part, task_dirs, config, finished_only=True))
             out.patches.extend(agent_test_patches(part, config, finished_only=True))
+            out.fix_patches.extend(_fix_patches(part, config, finished_only=True))
             out.logs.append(path)
     return out
 
@@ -620,6 +623,8 @@ class Evaluated:
     error: str = ""
     patches: list[dict] = field(default_factory=list)
     """agent 的测试改动，见 agent_test_patches。"""
+    fix_patches: list[dict] = field(default_factory=list)
+    """修 bug 那一项 agent 补丁里改源码的部分，见 wrongfix.fix_patch_rows（9.5）。"""
 
 
 def evaluate(
@@ -680,7 +685,19 @@ def evaluate(
         finished,
         error,
         agent_test_patches(log, config, finished_only=not finished),
+        fix_patches=_fix_patches(log, config, finished_only=not finished),
     )
+
+
+def _fix_patches(log: EvalLog, config: str, *, finished_only: bool) -> list[dict]:
+    """没判完分的样本（评测被中断时）不要：续跑会重跑它们。"""
+    from freshrepro.wrongfix import fix_patch_rows
+
+    if finished_only:
+        log = log.model_copy(
+            update={"samples": [s for s in log.samples or [] if GRADE_KEY in s.store]}
+        )
+    return fix_patch_rows(log, config)
 
 
 __all__ = [
