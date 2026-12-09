@@ -461,6 +461,7 @@ async def _mutation(
         "killed": 0,
         "score": None,
         "survived": [],
+        "killed_labels": [],
         "unloaded": [],
         "unparsed": [],
     }
@@ -504,6 +505,7 @@ async def _mutation(
             out["survived"].append(m.label)
         else:
             out["killed"] += 1
+            out["killed_labels"].append(m.label)
     if out["tested"]:
         out["score"] = out["killed"] / out["tested"]
     return out

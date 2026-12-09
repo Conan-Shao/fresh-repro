@@ -36,12 +36,11 @@ from collections.abc import Iterable
 from freshrepro.fixgrader import ENV_REASONS as FIX_ENV_REASONS
 from freshrepro.fixgrader import FLAKY, NO_FIX, NO_TARGETS, NOT_FIXED
 from freshrepro.grader import ENV_REASONS, NO_TESTS, TIMEOUT
+from freshrepro.mutation_score import MIN_MUTANTS, Profile, restricted
 from freshrepro.results import RunRecord
 
 DEFAULT_WEAK_SCORE = 0.5
 """变异分数低于它算断言太弱。PLAN 没定具体值，先取 0.5，报告里写明。"""
-MIN_MUTANTS = 5
-"""测过的变异体少于这么多时不判断言太弱：1、2 个变异体的分数只有 0、0.5、1 几个值。"""
 
 CATEGORIES: dict[str, str] = {
     "env": "环境问题",
@@ -99,7 +98,22 @@ def _one_track(records: Iterable[RunRecord], track: str) -> list[RunRecord]:
     return rows
 
 
-def attribute(r: RunRecord, *, weak_score: float = DEFAULT_WEAK_SCORE) -> str:
+def _mutation_weak(r: RunRecord, weak_score: float, profile: Profile | None) -> bool:
+    """F→P 的断言是不是太弱：变异分数低于 weak_score，而且测到的变异体够多。给了杀得掉清单（9.4）
+    时分数和个数只算参考测试杀得掉的变异体，这次运行没记杀掉的是哪几个的按原来的算。"""
+    m = r.grade.mutation if r.grade else None
+    if m is None:
+        return False
+    if profile is not None and r.task in profile:
+        score = restricted(m, profile[r.task].killable)
+        if score is not None:
+            return score.tested >= MIN_MUTANTS and score.value < weak_score
+    return m.score is not None and m.tested >= MIN_MUTANTS and m.score < weak_score
+
+
+def attribute(
+    r: RunRecord, *, weak_score: float = DEFAULT_WEAK_SCORE, profile: Profile | None = None
+) -> str:
     """一次运行的主要原因：写测试是 CATEGORIES 的键，修 bug 是 FIX_CATEGORIES 的键。"""
     if r.track == "fix":
         return _attribute_fix(r)
@@ -109,8 +123,7 @@ def attribute(r: RunRecord, *, weak_score: float = DEFAULT_WEAK_SCORE) -> str:
     if g.f2p:
         if g.no_assertions:
             return "f2p_no_assertions"
-        m = g.mutation
-        if m and m.score is not None and m.tested >= MIN_MUTANTS and m.score < weak_score:
+        if _mutation_weak(r, weak_score, profile):
             return "f2p_weak_assertions"
         return "f2p"
     if r.exit_reason == "timeout":
@@ -168,11 +181,15 @@ def final_runs(records: Iterable[RunRecord]) -> list[RunRecord]:
 
 
 def distribution(
-    records: Iterable[RunRecord], *, weak_score: float = DEFAULT_WEAK_SCORE, track: str = "test"
+    records: Iterable[RunRecord],
+    *,
+    weak_score: float = DEFAULT_WEAK_SCORE,
+    track: str = "test",
+    profile: Profile | None = None,
 ) -> dict[str, int]:
     """一项任务的每类几次运行（重试算同一次）；键按 categories(track) 的顺序，没有的记 0。"""
     rows = final_runs(_one_track(records, track))
-    tally = Counter(attribute(r, weak_score=weak_score) for r in rows)
+    tally = Counter(attribute(r, weak_score=weak_score, profile=profile) for r in rows)
     return {key: tally[key] for key in categories(track)}
 
 
@@ -183,6 +200,7 @@ def examples(
     seed: int = 0,
     weak_score: float = DEFAULT_WEAK_SCORE,
     track: str = "test",
+    profile: Profile | None = None,
 ) -> dict[str, list[dict]]:
     """一项任务每类（正常的 F→P、修好除外）按种子抽几次运行，给 6.4 挑轨迹细看。
 
@@ -192,7 +210,7 @@ def examples(
     """
     groups: dict[str, dict[str, list[RunRecord]]] = {}
     for r in final_runs(_one_track(records, track)):  # 已经按 (题, 配置, 第几次) 排好
-        key = attribute(r, weak_score=weak_score)
+        key = attribute(r, weak_score=weak_score, profile=profile)
         if key != SUCCESS[track]:
             groups.setdefault(key, {}).setdefault(r.config, []).append(r)
     rng = random.Random(seed)

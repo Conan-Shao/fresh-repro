@@ -213,6 +213,21 @@ def spent_error(cost_usd: float, message: str = "API 429") -> dict:
 # --- results/ 的一行：按需覆盖字段，经过和读文件时同样的校验 -----------------------
 
 
+def labeled_mutation(killed: list[str], survived: list[str], total: int | None = None) -> dict:
+    """9.2 以后的 Grade.mutation：记着杀掉的、没杀掉的各是哪几个变异体（9.4 重算分数用）。"""
+    tested = len(killed) + len(survived)
+    return {
+        "functions": {"src/calc/ops.py": ["half"]},
+        "total": tested if total is None else total,
+        "tested": tested,
+        "killed": len(killed),
+        "score": len(killed) / tested if tested else None,
+        "survived": list(survived),
+        "killed_labels": list(killed),
+        "unloaded": [],
+    }
+
+
 def mutation_record(killed: int, tested: int, total: int | None = None) -> dict:
     """判分器 Grade.mutation 的样子。"""
     return {
