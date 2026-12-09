@@ -114,6 +114,7 @@ def test_usage_is_passed_through(make_toy_task, tmp_path):
             tool_calls=9,
             tool_errors=2,
             longest_repeat=6,
+            credentials=3,
             exit_reason="timeout",
         )
 
@@ -123,6 +124,7 @@ def test_usage_is_passed_through(make_toy_task, tmp_path):
     assert r.cost_usd == 0.3 and r.over_budget  # 题目的 max_usd 是 0.2
     assert (r.turns, r.tool_calls) == (4, 9) and r.seconds >= 0
     assert (r.tool_errors, r.longest_repeat) == (2, 6)
+    assert r.credentials == 3  # 9.2：密钥出现在 agent 输出里的次数
 
 
 # --- 大的改动 -------------------------------------------------------------------------
@@ -511,8 +513,9 @@ def test_spent_tag_is_split_off_the_error_message():
 
     spent = Spent(
         tokens=Tokens(input_cache_hit=1, input_cache_miss=2, output=3), cost_usd=0.5, turns=1,
-        tool_calls=2, tool_errors=0, longest_repeat=1, seconds=9.5,
+        tool_calls=2, tool_errors=0, longest_repeat=1, credentials=2, seconds=9.5,
     )  # fmt: skip
+    assert Spent.model_validate_json(spent.model_dump_json()).credentials == 2
     error = AttemptError(ConnectionError("API 503"), spent)
     assert error.spent == spent and str(error) == error.message
     assert split_spent(error.message) == ("ConnectionError('API 503')", spent)

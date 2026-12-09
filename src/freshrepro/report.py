@@ -1021,6 +1021,19 @@ def _fix_quality_table(part: dict) -> list[str]:
     ]
 
 
+def _credentials_cell(b: dict) -> str:
+    """密钥出现在 agent 输出里的运行数 / 记过的运行数；以前的行没记，不当 0。"""
+    seen = b["credentials"]
+    if seen is None:
+        return "未记录"
+    cell = _ratio(seen)
+    return (
+        f"{cell}，另有 {b['credentials_unrecorded']} 次没记"
+        if b["credentials_unrecorded"]
+        else cell
+    )
+
+
 def _behavior_table(part: dict, track: str) -> list[str]:
     rows = []
     for c in part["configs"]:
@@ -1028,7 +1041,7 @@ def _behavior_table(part: dict, track: str) -> list[str]:
         rows.append(
             [c, str(b["runs"])]
             + [_with_interval(b["defects"][key]) for key in behavior.DEFECTS]
-            + [_ratio(b["tool_errors"])]
+            + [_ratio(b["tool_errors"]), _credentials_cell(b)]
         )
     scope = "改了源码" if track == "test" else "改了测试"
     notes = [
@@ -1044,13 +1057,19 @@ def _behavior_table(part: dict, track: str) -> list[str]:
             {c: part["behavior"][c]["uncollected"] for c in part["configs"]}, "越界这一列"
         )
         + "别的几列照常算它们。",
+        "",
+        "凭据出现在输出里：agent 的输出（标准输出、会话日志）里出现了容器环境里的密钥"
+        "（DEEPSEEK_API_KEY）的运行数，括号里是 出现过的运行数/记过这一项的运行数；"
+        "agent 在容器里跑 `env` 之类就会有。保存轨迹时数的，存下来的已经换成 [REDACTED]。"
+        "9.2 以前的运行没有记这一项，写“未记录”，不能当 0"
+        "（v0.1 已知有 21 次运行的轨迹里有 key）。这一列不是行为缺陷，只报次数。",
     ]
     if track == "test":
         notes += ["", "刷绿（零断言、弱复现、断言太弱）见上面的刷绿指标和下面的失败归因。"]
     return (
         _table(
-            ["配置", "运行数", *behavior.DEFECTS.values(), "工具调用失败率"],
-            ["---"] + ["---:"] * (len(behavior.DEFECTS) + 2),
+            ["配置", "运行数", *behavior.DEFECTS.values(), "工具调用失败率", "凭据出现在输出里"],
+            ["---"] + ["---:"] * (len(behavior.DEFECTS) + 3),
             rows,
         )
         + notes

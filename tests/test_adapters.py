@@ -16,6 +16,7 @@ from conftest import DSH_T0
 from conftest import dsh_session as session
 
 from freshrepro.agents import AgentConfig, agent_for, harness
+from freshrepro.agents import base as agent_base
 from freshrepro.agents import dsh as dsh_mod
 from freshrepro.agents import opencode as oc_mod
 from freshrepro.agents.base import Context
@@ -199,12 +200,12 @@ def test_save_keeps_earlier_attempts_beside_the_last_and_stays_inside(ctx):
     out = c.trajectory_dir
     # 最后一次在 run-1/，不混进前几次的文件
     assert sorted(p.name for p in out.rglob("*") if p.is_file()) == ["meta.json", "stdout.txt"]
-    assert json.loads((out / "meta.json").read_text()) == {"n": 3}
+    assert json.loads((out / "meta.json").read_text()) == {"n": 3, "credentials": 0}
     # 前几次按先后挪到 run-1.attempt-<k>/，不删：对账时还要它们的 meta.json
     first, second = out.with_name("run-1.attempt-1"), out.with_name("run-1.attempt-2")
     assert (first / "sessions/a/old.jsonl").read_bytes() == b"old"
-    assert json.loads((first / "meta.json").read_text()) == {"n": 1}
-    assert json.loads((second / "meta.json").read_text()) == {"n": 2}
+    assert json.loads((first / "meta.json").read_text()) == {"n": 1, "credentials": 0}
+    assert json.loads((second / "meta.json").read_text()) == {"n": 2, "credentials": 0}
     assert sorted(p.name for p in out.parent.iterdir()) == [
         "run-1", "run-1.attempt-1", "run-1.attempt-2"
     ]  # fmt: skip
@@ -827,7 +828,11 @@ def test_add_meta_merges_and_skips_without_a_dir(ctx):
     c = ctx()
     harness.save(c, {}, {"a": 1})
     harness.add_meta(c, b=2)
-    assert json.loads((c.trajectory_dir / "meta.json").read_text()) == {"a": 1, "b": 2}
+    assert json.loads((c.trajectory_dir / "meta.json").read_text()) == {
+        "a": 1,
+        "credentials": 0,
+        "b": 2,
+    }
     harness.add_meta(ctx(trajectories=False), b=2)
 
 
@@ -846,3 +851,118 @@ def test_launch_problems_catch_a_broken_checkout(monkeypatch, tmp_path):
     monkeypatch.setattr(harness, "FROZEN", tmp_path / "frozen.yaml")
     (problem,) = launch_problems(config("opencode", "opencode"))
     assert "frozen.yaml" in problem
+
+
+# --- 9.2 轨迹脱敏：容器环境里的 key 出现在 agent 的输出里 -------------------------------------
+
+LEAKED_KEY = "sk-" + "cd34" * 8  # 假的；运行时拼出来，仓库里不放 key 样子的字面量
+
+
+@pytest.fixture
+def leaked_key(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", LEAKED_KEY)
+    return LEAKED_KEY
+
+
+def test_save_replaces_the_key_in_every_file_and_returns_the_count(ctx, leaked_key):
+    c = ctx()
+    n = harness.save(
+        c,
+        {
+            "stdout.txt": f"DEEPSEEK_API_KEY={leaked_key}\n".encode(),
+            "stderr.txt": b"",
+            "sessions/a/session.v4.jsonl": (json.dumps({"out": leaked_key}) + "\n").encode(),
+        },
+        {"command": "dsh", "n": 1},
+    )
+    assert n == 2
+    out = c.trajectory_dir
+    assert (out / "stdout.txt").read_text() == "DEEPSEEK_API_KEY=[REDACTED]\n"
+    assert json.loads((out / "sessions/a/session.v4.jsonl").read_text()) == {"out": "[REDACTED]"}
+    assert leaked_key not in "".join(p.read_text() for p in out.rglob("*") if p.is_file())
+    assert json.loads((out / "meta.json").read_text())["credentials"] == 2
+
+
+def test_save_without_a_key_changes_nothing_and_counts_zero(ctx, leaked_key):
+    c = ctx()
+    assert harness.save(c, {"stdout.txt": b"3 passed\n"}, {}) == 0
+    assert (c.trajectory_dir / "stdout.txt").read_bytes() == b"3 passed\n"
+    assert json.loads((c.trajectory_dir / "meta.json").read_text())["credentials"] == 0
+
+
+def test_save_without_a_trajectory_dir_saves_nothing_but_still_counts(ctx, leaked_key):
+    c = ctx(trajectories=False)
+    assert harness.save(c, {"stdout.txt": leaked_key.encode()}, {}) == 1
+    assert c.trajectory_dir is None
+
+
+def test_last_line_does_not_carry_a_key_into_an_error_message(leaked_key):
+    assert harness.last_line(f"fatal: bad credentials {leaked_key}\n") == (
+        "fatal: bad credentials [REDACTED]"
+    )
+
+
+def test_settle_records_the_credentials_count_also_on_an_infra_error(ctx):
+    c = ctx()
+    harness.save(c, {"stdout.txt": b"x"}, {})
+
+    def infra():
+        raise harness.HarnessInfraError("RATE_LIMIT: 429")
+
+    with pytest.raises(harness.HarnessInfraError) as caught:
+        harness.settle(c, [], turns=1, tool_calls=0, credentials=3, decide=infra)
+    assert caught.value.spent.credentials == 3
+    assert json.loads((c.trajectory_dir / "meta.json").read_text())["credentials"] == 3
+    ok = harness.settle(c, [], turns=1, tool_calls=0, credentials=3, decide=lambda: ("done", ""))
+    assert ok.credentials == 3
+    assert agent_base.Spent.of(ok).credentials == 3
+
+
+def test_dsh_adapter_replaces_the_key_in_the_saved_trajectory_and_counts_it(ctx, leaked_key):
+    c = ctx()
+    leak = {
+        "type": "tool/result",
+        "surfaceOp": "append",
+        "data": {
+            "message": {"toolCallId": "c1", "content": [{"type": "text", "text": leaked_key}]}
+        },
+    }
+    log = session(msg(1, 1, usage(i=1000, o=7, r=400)), TOOL_CALL, leak, STEP_END, end())
+
+    def on_run(sb, script, env):
+        sb.files[f"{dsh_mod.HOME}/sessions/-work-/s1/session.v4.jsonl"] = log
+        sb.files[harness.STDOUT] = f"env: DEEPSEEK_API_KEY={leaked_key}\n".encode()
+        sb.files[harness.STDERR] = b""
+        return 0
+
+    usage_ = asyncio.run(dsh_mod.dsh("standard")(FakeSandbox(on_run), c))
+    assert usage_.credentials == 2 and usage_.exit_reason == "done"
+    saved = "".join(p.read_text() for p in c.trajectory_dir.rglob("*") if p.is_file())
+    assert leaked_key not in saved and saved.count("[REDACTED]") == 2
+    assert json.loads((c.trajectory_dir / "meta.json").read_text())["credentials"] == 2
+    # 用量照样从没换过的日志算出来
+    assert usage_.tokens == tokens(hit=400, miss=1000, out=7)
+
+
+def test_opencode_adapter_replaces_the_key_in_the_database_dump_and_counts_it(
+    ctx, tmp_path, leaked_key
+):
+    c = ctx()
+    rows = oc_rows()
+    leak = {"type": "tool", "tool": "bash", "callID": "c9",
+            "state": {"status": "completed", "input": {"command": "env"},
+                      "output": f"DEEPSEEK_API_KEY={leaked_key}"}}  # fmt: skip
+    rows["parts"].append(("p_leak", "msg_a", "ses_root", T0 + 5, leak))
+    db = db_bytes(tmp_path, rows)
+
+    def on_run(sb, script, env):
+        sb.files[oc_mod.DB] = db
+        sb.files[harness.STDOUT] = f"KEY={leaked_key}\n".encode()
+        sb.files[harness.STDERR] = b""
+        return 0
+
+    usage_ = asyncio.run(oc_mod.opencode()(FakeSandbox(on_run), c))
+    assert usage_.credentials == 2
+    saved = "".join(p.read_text() for p in c.trajectory_dir.rglob("*") if p.is_file())
+    assert leaked_key not in saved and saved.count("[REDACTED]") == 2
+    assert json.loads((c.trajectory_dir / "meta.json").read_text())["credentials"] == 2
