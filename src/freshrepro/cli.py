@@ -624,6 +624,7 @@ def _run(args: argparse.Namespace) -> int:
             trajectories=None if config.agent in CONTROLS else args.trajectories_dir / run_id,
             max_samples=args.max_samples,
             retries=args.retries,
+            max_infra_errors=args.max_infra_errors,
             grade_options=grading or None,
             display=args.display,
             track=args.track,
@@ -1814,6 +1815,11 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--max-samples", type=int, default=4, help="同时跑几个样本")
     run.add_argument("--retries", type=int, default=0, help="样本出错（基础设施错误）重试几次")
     run.add_argument(
+        "--max-infra-errors", type=int, default=5,
+        help="重试用完还是基础设施错误的样本累计到这么多就停下评测、退出码 1（比如 DeepSeek 余额"
+        "用完，剩下的也会错）；已经跑完的照样记进 results/，用 --resume 补；0 是不停",
+    )  # fmt: skip
+    run.add_argument(
         "--resume", action="store_true",
         help="接着跑 results/<--run-id>：题号、--epochs、--track 不给就按 run.json；先把以前被强行"
         "杀掉的评测在 Inspect 日志里判完分的样本补进来，再每道题只补 1..--epochs 里还没有有效运行"
@@ -2205,6 +2211,8 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error(f"--{name.replace('_', '-')} must be at least 1")
         if args.retries < 0:
             parser.error("--retries must not be negative")
+        if args.max_infra_errors < 0:
+            parser.error("--max-infra-errors must not be negative")
         return _run(args)
     if args.command in ("compare", "gate", "regressions"):
         if not 0 <= args.min_rate <= 1:
