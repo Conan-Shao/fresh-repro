@@ -2,6 +2,7 @@
 
 import json
 import shutil
+from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -16,6 +17,7 @@ from freshrepro.screening import (
     outline,
     read_decisions,
     read_rough,
+    read_vague,
     split_diff,
     write_sheet,
 )
@@ -91,6 +93,7 @@ def _candidate(**extra):
 
 
 ISSUE = {
+    "created_at": "2026-09-01T08:00:00Z",
     "number": 7,
     "title": "half(3) returns 1",
     "body": "Calling `half(3)` returns `1`.\r\nExpected `1.5`.",
@@ -361,8 +364,8 @@ def test_sheet_shows_what_a_reviewer_needs(tmp_path, pr_diff):
     assert "还没拉到 issue 和 diff" in text  # widget-14 没 fetch
     assert "unverified" in text and "src/calc/_speed.c" in text and "#8、#9" in text
     rows = decisions.read_text().splitlines()
-    assert rows[0] == "id\trepo\tkeep\tbug_type\tnote\tclaude"
-    assert rows[1:] == ["widget-12\tacme/widget\t\t\t\t", "widget-14\tacme/widget\t\t\t\t"]
+    assert rows[0] == "id\trepo\tkeep\tbug_type\tnote\tclaude\tvague"
+    assert rows[1:] == ["widget-12\tacme/widget\t\t\t\t\t", "widget-14\tacme/widget\t\t\t\t\t"]
     assert "Claude 粗筛" not in text  # 没有 rough.tsv 就不显示
 
 
@@ -431,8 +434,8 @@ def test_sheet_shows_rough_suggestions_and_sorts_by_them(tmp_path, pr_diff):
         "gadget-3", "widget-15", "widget-14", "widget-12", "widget-16"
     ]  # fmt: skip
     # keep 留给人填，bug_type 也不预填；粗筛结果放在最后一列
-    assert rows[2] == "widget-15\tacme/widget\t\t\t\ty 5 boundary"
-    assert rows[4] == "widget-12\tacme/widget\t\t\t\tn"
+    assert rows[2] == "widget-15\tacme/widget\t\t\t\ty 5 boundary\t"
+    assert rows[4] == "widget-12\tacme/widget\t\t\t\tn\t"
     assert read_decisions(decisions)["widget-15"] == ("", "", "")
 
 
@@ -648,3 +651,96 @@ def test_fetch_interrupted_while_writing_the_diff_fetches_it_again(tmp_path, pr_
     assert report == {"fetched": 1, "cached": 0, "failed": []}
     assert (out / "widget-12" / "pr.diff").read_bytes() == pr_diff[1].encode()
     assert not list(out.rglob("*.part"))
+
+
+# --- 9.10 扩题：描述模糊、哪一版加的、issue 开在什么时候 ----------------------------------
+
+
+def test_fetch_keeps_when_the_issue_was_opened(tmp_path, pr_diff):
+    out, _, _ = _fetched(tmp_path, pr_diff)
+    saved = json.loads((out / "widget-12" / "issues" / "7.json").read_text())
+    assert saved["created_at"] == "2026-09-01T08:00:00Z"
+
+
+def test_new_decisions_files_have_a_vague_column(tmp_path, pr_diff):
+    out, _, _ = _fetched(tmp_path, pr_diff)
+    _, decisions = write_sheet([_candidate()], out)
+    header, row = decisions.read_text().splitlines()
+    assert header.split("\t") == ["id", "repo", "keep", "bug_type", "note", "claude", "vague"]
+    assert row.split("\t") == ["widget-12", "acme/widget", "", "", "", "", ""]
+
+
+def test_read_vague_checks_values(tmp_path):
+    path = tmp_path / "decisions.tsv"
+    path.write_text("id\trepo\tkeep\tbug_type\tnote\na-1\tx/a\ty\tlogic\t\n")
+    assert read_vague(path) == set()  # 老的表没有这一列
+    path.write_text(
+        "id\trepo\tkeep\tbug_type\tnote\tvague\na-1\tx/a\ty\tlogic\t\ty\na-2\tx/a\ty\tlogic\t\t\n"
+    )
+    assert read_vague(path) == {"a-1"}
+    path.write_text("id\trepo\tkeep\tbug_type\tnote\tvague\na-1\tx/a\ty\tlogic\t\tyes\n")
+    with pytest.raises(ValueError, match="a-1: vague must be y or empty"):
+        read_vague(path)
+
+
+def _make(tmp_path, pr_diff, decision, candidate=None, **options):
+    out, _, _ = _fetched(tmp_path, pr_diff)
+    (out / "decisions.tsv").write_text(
+        "id\trepo\tkeep\tbug_type\tnote\tclaude\tvague\n" + decision + "\n"
+    )
+    tasks = tmp_path / "tasks"
+    report = make_tasks([candidate or _candidate()], out, tasks, **options)
+    return report, tasks
+
+
+def test_make_marks_vague_and_added_and_records_the_issue_date(tmp_path, pr_diff):
+    report, tasks = _make(
+        tmp_path, pr_diff, "widget-12\tacme/widget\ty\tlogic\t\t\ty", added="v0.2"
+    )
+    assert report["made"] == ["widget-12"], report["problems"]
+    t = load_task(tasks / "widget-12").task
+    assert t.labels.vague and t.added == "v0.2"
+    assert t.issue_opened.isoformat() == "2026-09-01"
+
+
+def test_make_without_added_writes_a_plain_task(tmp_path, pr_diff):
+    report, tasks = _make(tmp_path, pr_diff, "widget-12\tacme/widget\ty\tlogic\t\t\t")
+    t = load_task(tasks / "widget-12").task
+    assert not t.labels.vague and t.added == "v0.1"
+    text = (tasks / "widget-12" / "task.yaml").read_text()
+    assert "vague" not in text and "added" not in text
+
+
+def test_make_marks_tasks_over_the_strict_file_limit_as_vague(tmp_path, pr_diff, monkeypatch):
+    """放宽了“改动不超过 3 个文件”收进来的题（挖题时 --max-src-files 调大）自动打描述模糊。"""
+    monkeypatch.setattr("freshrepro.screening.STRICT_SRC_FILES", 0)  # 这道题改了 1 个文件
+    report, tasks = _make(tmp_path, pr_diff, "widget-12\tacme/widget\ty\tlogic\t\t\t")
+    assert report["made"] == ["widget-12"]
+    assert load_task(tasks / "widget-12").task.labels.vague
+
+
+def test_make_refuses_old_issues_when_given_the_window(tmp_path, pr_diff):
+    """9.10：只收 issue 也开在时间窗起点以后的题。issue 2026-09-01 开的。"""
+    decision = "widget-12\tacme/widget\ty\tlogic\t\t\t"
+    report, tasks = _make(tmp_path, pr_diff, decision, window_start=date(2026, 9, 1))
+    assert report["problems"] == {
+        "widget-12": ["issue #7 opened 2026-09-01, not after 2026-09-01 (window start)"]
+    }
+    assert not (tasks / "widget-12").exists()
+    report, _ = _make(tmp_path / "ok", pr_diff, decision, window_start=date(2026, 8, 31))
+    assert report["made"] == ["widget-12"]
+
+
+def test_make_refuses_issues_without_a_date_when_given_the_window(tmp_path, pr_diff):
+    out, _, _ = _fetched(tmp_path, pr_diff)
+    path = out / "widget-12" / "issues" / "7.json"
+    issue = json.loads(path.read_text())
+    del issue["created_at"]  # 9.10 以前拉的缓存没有
+    path.write_text(json.dumps(issue))
+    (out / "decisions.tsv").write_text(
+        "id\trepo\tkeep\tbug_type\tnote\nwidget-12\tacme/widget\ty\tlogic\t\n"
+    )
+    report = make_tasks([_candidate()], out, tmp_path / "tasks", window_start=date(2026, 8, 31))
+    assert report["problems"] == {
+        "widget-12": ["issue #7: no creation date in the cache; delete it and fetch again"]
+    }
