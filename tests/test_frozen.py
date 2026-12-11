@@ -679,3 +679,24 @@ def test_settings_list_the_cleanup_scenarios_and_quote_its_prompt():
     assert (
         text.index("写测试（sha256") < text.index("修 bug（sha256") < text.index("磁盘清理（sha256")
     )
+
+
+def test_english_draft_names_the_frozen_settings():
+    """report/draft.en.md 的设置是手写的摘要（完整的表在 draft.md，脚本生成），这里查它没过时。"""
+    page = (ROOT / "report" / "draft.en.md").read_text(encoding="utf-8")
+    f = load_frozen(FROZEN)
+    needles = [
+        f.model.id,
+        f.model.served_as,
+        str(f.model.release_date),
+        f.harnesses.dsh.npm,
+        f.harnesses.dsh.python_sdk,
+        f.harnesses.opencode.npm,
+        f.evaluation.judge_model,
+        f.evaluation.judge_version,
+        f"{f.evaluation.runs_per_task} runs per task",
+        f"dataset {f.dataset.version}",
+        f.dataset.sha256[:12],
+    ]
+    missing = [n for n in needles if n not in page]
+    assert not missing, f"report/draft.en.md is out of date: {missing}"

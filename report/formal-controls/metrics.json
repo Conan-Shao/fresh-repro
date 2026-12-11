@@ -230,7 +230,10 @@
             "total": 0,
             "rate": null
           },
-          "uncollected": 0
+          "uncollected": 0,
+          "credentials": null,
+          "credentials_items": 0,
+          "credentials_unrecorded": 40
         },
         "oracle": {
           "runs": 40,
@@ -283,7 +286,10 @@
             "total": 0,
             "rate": null
           },
-          "uncollected": 0
+          "uncollected": 0,
+          "credentials": null,
+          "credentials_items": 0,
+          "credentials_unrecorded": 40
         }
       },
       "coverage": [],
@@ -615,7 +621,10 @@
               "total": 0,
               "rate": null
             },
-            "uncollected": 0
+            "uncollected": 0,
+            "credentials": null,
+            "credentials_items": 0,
+            "credentials_unrecorded": 40
           },
           "oracle": {
             "runs": 40,
@@ -668,7 +677,10 @@
               "total": 0,
               "rate": null
             },
-            "uncollected": 0
+            "uncollected": 0,
+            "credentials": null,
+            "credentials_items": 0,
+            "credentials_unrecorded": 40
           }
         },
         "coverage": [],
@@ -875,7 +887,8 @@
               "separated": true
             }
           },
-          "unlabeled": []
+          "unlabeled": [],
+          "rule": "patch"
         },
         "old_issues": {
           "window_start": "2026-10-17",
@@ -995,7 +1008,8 @@
             "separated": true
           }
         },
-        "unlabeled": []
+        "unlabeled": [],
+        "rule": "patch"
       },
       "old_issues": {
         "window_start": "2026-10-17",

@@ -4,7 +4,7 @@
 
 > **状态**：数据集和评测流水线在做，正式评测还没跑。这份 README 不写任何结果数字：结果只由 `fresh-repro report` 从 `results/` 生成，见“结果对比”。
 
-计划和规格见 [PLAN.md](PLAN.md)，报告初稿见 [report/draft.md](report/draft.md)，数据卡见 [docs/data-card.md](docs/data-card.md)，云主机上从开机到出报告的步骤见 [docs/cloud-runbook.md](docs/cloud-runbook.md)。
+计划和规格见 [PLAN.md](PLAN.md)，报告见 [report/draft.md](report/draft.md)（英文版 [report/draft.en.md](report/draft.en.md)），数据卡见 [docs/data-card.md](docs/data-card.md)，云主机上从开机到出报告的步骤见 [docs/cloud-runbook.md](docs/cloud-runbook.md)。
 
 ## 方法论
 
