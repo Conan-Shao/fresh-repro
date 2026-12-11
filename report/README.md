@@ -2,7 +2,8 @@
 
 评测报告。里面的数字和图全部由脚本从 `results/` 生成，不手填。
 
-- `draft.md`：报告初稿（7.1）。现在只有不依赖结果的部分（问题、数据集、方法、局限、复现步骤），结果、刷绿分析、失败案例、成本标着【待结果】，跑完以后引用下面生成的 `report.md` 里的表和图，不手抄数字。方法一节的设置由 `uv run fresh-repro frozen settings --write` 从 `configs/frozen.yaml` 和提示生成，改了要重跑（`tests/test_frozen.py` 会查）
+- `draft.md`：报告正文（7.1 初稿，8.1 定稿中）。结果、刷绿分析、失败案例、成本只写读法，表和数字引用下面生成的 `report.md`，不手抄数字。方法一节的设置由 `uv run fresh-repro frozen settings --write` 从 `configs/frozen.yaml` 和提示生成，改了要重跑（`tests/test_frozen.py` 会查）
+- `draft.en.md`：英文版，和 `draft.md` 同步改；设置一节是手写的摘要，`tests/test_frozen.py` 查它写的模型、版本、每题次数、数据集指纹和 frozen.yaml 对得上
 - `<run_id>/`：`fresh-repro report` 生成的结果，见下面
 
 ```bash

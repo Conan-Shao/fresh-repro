@@ -485,7 +485,10 @@
             "total": 2353,
             "rate": 0.008499787505312367
           },
-          "uncollected": 0
+          "uncollected": 0,
+          "credentials": null,
+          "credentials_items": 0,
+          "credentials_unrecorded": 80
         },
         "dsh-minimal": {
           "runs": 80,
@@ -538,7 +541,10 @@
             "total": 1529,
             "rate": 0.0
           },
-          "uncollected": 0
+          "uncollected": 0,
+          "credentials": null,
+          "credentials_items": 0,
+          "credentials_unrecorded": 80
         },
         "dsh-standard": {
           "runs": 80,
@@ -591,7 +597,10 @@
             "total": 2905,
             "rate": 0.0006884681583476765
           },
-          "uncollected": 0
+          "uncollected": 0,
+          "credentials": null,
+          "credentials_items": 0,
+          "credentials_unrecorded": 80
         },
         "opencode": {
           "runs": 80,
@@ -644,7 +653,10 @@
             "total": 2653,
             "rate": 0.0007538635506973238
           },
-          "uncollected": 0
+          "uncollected": 0,
+          "credentials": null,
+          "credentials_items": 0,
+          "credentials_unrecorded": 80
         }
       },
       "coverage": [],
@@ -1276,7 +1288,10 @@
               "total": 2790,
               "rate": 0.014336917562724014
             },
-            "uncollected": 0
+            "uncollected": 0,
+            "credentials": null,
+            "credentials_items": 0,
+            "credentials_unrecorded": 80
           },
           "dsh-minimal": {
             "runs": 80,
@@ -1329,7 +1344,10 @@
               "total": 1941,
               "rate": 0.0
             },
-            "uncollected": 0
+            "uncollected": 0,
+            "credentials": null,
+            "credentials_items": 0,
+            "credentials_unrecorded": 80
           },
           "dsh-standard": {
             "runs": 80,
@@ -1382,7 +1400,10 @@
               "total": 3393,
               "rate": 0.0005894488653109342
             },
-            "uncollected": 0
+            "uncollected": 0,
+            "credentials": null,
+            "credentials_items": 0,
+            "credentials_unrecorded": 80
           },
           "opencode": {
             "runs": 80,
@@ -1435,7 +1456,10 @@
               "total": 2915,
               "rate": 0.00034305317324185246
             },
-            "uncollected": 0
+            "uncollected": 0,
+            "credentials": null,
+            "credentials_items": 0,
+            "credentials_unrecorded": 80
           }
         },
         "coverage": [],
@@ -1829,7 +1853,8 @@
               "separated": false
             }
           },
-          "unlabeled": []
+          "unlabeled": [],
+          "rule": "patch"
         },
         "old_issues": {
           "window_start": "2026-10-17",
@@ -2011,7 +2036,8 @@
             "separated": false
           }
         },
-        "unlabeled": []
+        "unlabeled": [],
+        "rule": "patch"
       },
       "old_issues": {
         "window_start": "2026-10-17",
