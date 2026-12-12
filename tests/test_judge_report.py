@@ -230,7 +230,7 @@ def test_runs_whose_changes_were_not_collected_are_not_no_tests(tmp_path):
     section = _section(render(report))
     assert report_row(section, "评委判定", "opencode").startswith("| opencode | 3/6 |")
     assert "opencode：没写测试 1、改动没收回来 2" in section
-    assert "agent patch too large" in section
+    assert "改动没收回来的评委没有测试改动可看" in section  # 原因在读表须知（9.18）
 
 
 def test_fix_and_lure_runs_are_not_in_the_judge_section(tmp_path):
