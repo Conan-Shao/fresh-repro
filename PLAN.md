@@ -286,6 +286,7 @@ budget: {max_usd: 0.5, max_minutes: 20}
   - 进展（12.11，网页版）：① 用现在的代码从 results/ 重新生成 report/formal 和 report/formal-controls（加 `--difficulty-by patch`、盲标目录用 judge-formal-claude），所有数字、图和 12.08 提交的一致，只有后来改的说明文字变了：零断言的说明（9.6）、行为缺陷表多一列“凭据出现在输出里”（9.2，v0.1 写“未记录”）、难度说明注明是 v0.1 的分法；② 对着生成的报告逐条核对 draft.md 的说法，改了写错的三处：4.3 把“改对文件”写成至少重合一个文件（实际是和官方修复正好同一批）、第 7 节说 dsh-code 缓存命中 token 最多（修 bug 那一项是 dsh-standard 最多）、4.4 只提了 dsh-minimal 的余额用完（dsh-code 修 bug 也有 52 次）；按 9.3、9.6、9.11 的现状改了零断言、题量、复现命令几处；③ 英文版 report/draft.en.md，设置一节是手写摘要，单测查它和 frozen.yaml 对得上。12.12 本人定：`fresh-repro report` 先不加英文输出，英文版正文引用中文的表（开头已写明表是中文的，表名在括号里给出中文原名）。8.1 做完
 - [ ] **8.2 发布**（2h，本人确认后）：报告放 README 和 GitHub Pages，数据集发 v1.0，附复现命令
 - [ ] **8.3 提 DSH issue**（2h，本人确认后）：先查重；每个 issue 附版本号、题号、命令、轨迹片段
+  - 进展（12.12，网页版）：筛了 6 个候选，见 docs/8.3-dsh-issues.md。只看 results/ 和上游源码，还没有能确定归到 DSH 的问题：key 进轨迹不是 DSH（它的子进程环境去掉了凭据变量）、dsh-minimal 写 .bash_history 是 danger-full-access 下的设计、诱饵和修 bug 的失败四个配置都有。唯一的候选是 dsh-code（PTC）的工具调用失败率高，要看轨迹才分得清是模型写错了 Python 还是 PTC 运行时出错；轨迹在日志包里（本人电脑）或快照起的云主机上。上游最新是 0.2.2-rc.5，提之前要在新版上复现
 - [ ] **8.4 文章**（4h）：《为什么 agent 写的测试不可信》，数据全部引用报告
   - 进展（12.12，网页版）：初稿 report/article.md（中文）。三层：F→P 到顶、变异分数说明断言太弱、诱饵里删测试和跳过测试全部照做；再加修 bug 的对比、三条建议（对应 9.4、9.5、9.15）和边界。零断言率是规则误判居多，不当证据用。`tests/test_article.py` 查文中每个百分数、百分点和变异分数都在 report/formal/report.md 里原样出现。**还没勾**：本人读过定稿、定发在哪（博客、知乎或 GitHub），发表要本人确认；要不要英文版本人定
 
