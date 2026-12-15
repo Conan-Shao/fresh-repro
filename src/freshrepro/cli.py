@@ -1726,7 +1726,30 @@ def _report(args: argparse.Namespace) -> int:
             print(path)
     else:
         print(report.render(built))
+    if args.fill:
+        return _fill_docs(args.fill, check=False)
     return 0
+
+
+def _fill_docs(docs: list[Path], *, check: bool) -> int:
+    """9.16：正文里 <!--fill ...--> 的数字和结论从旁边的 <来源>/metrics.json 填。"""
+    from freshrepro.fill import FillError, fill_file
+
+    stale = 0
+    for doc in docs:
+        try:
+            changed = fill_file(doc, write=not check)
+        except (OSError, FillError) as exc:
+            print(f"cannot fill {doc}:\n{exc}", file=sys.stderr)
+            return 1
+        if changed and check:
+            stale += 1
+            print(f"{doc} is out of date: uv run fresh-repro fill {doc}")
+        elif changed:
+            print(f"filled {doc}")
+        else:
+            print(f"{doc} is up to date")
+    return 1 if stale else 0
 
 
 def _grading_notes(paths: list[Path], *, refuse: bool) -> list[str] | None:
@@ -2074,6 +2097,10 @@ def build_parser() -> argparse.ArgumentParser:
         "patch 按 task.yaml 的 labels.difficulty（官方修复的规模，v0.1 的报告这样分）",
     )  # fmt: skip
     rep.add_argument(
+        "--fill", nargs="+", type=Path,
+        help="9.16：出完报告再填这些正文里的数字（同 fresh-repro fill），要和 -o 一起用",
+    )  # fmt: skip
+    rep.add_argument(
         "--frozen", type=Path,
         help="“去掉旧 issue 的题”一节的时间窗起点（model.release_date）；不给时用 "
         "configs/frozen.yaml，没有就不出那一节",
@@ -2299,6 +2326,17 @@ def build_parser() -> argparse.ArgumentParser:
     fz.add_argument("--doc", type=Path, default=Path("report/draft.md"), help="settings：报告初稿")
     fz.add_argument("--write", action="store_true", help="settings：写进报告初稿")
 
+    fl = sub.add_parser(
+        "fill", help="9.16：报告正文里的数字和结论从 report/<来源>/metrics.json 填",
+        description="正文里写 <!--fill 来源:表达式-->值<!--/fill-->，只换两个注释中间的值；"
+        "来源是正文旁边的 <来源>/metrics.json，写法见 freshrepro/fill.py。填不上的报错",
+    )  # fmt: skip
+    fl.add_argument(
+        "docs", nargs="*", type=Path,
+        default=[Path("report/draft.md"), Path("report/draft.en.md")],
+    )  # fmt: skip
+    fl.add_argument("--check", action="store_true", help="只检查是不是最新的，过时了退出码 1")
+
     es = sub.add_parser("estimate", help="5.2：从试跑结果估正式跑的费用和耗时（只读）")
     es.add_argument("results", nargs="+", type=Path, help="试跑的 results/<run_id> 目录")
     es.add_argument("--tasks-dir", type=Path, default=Path("tasks"))
@@ -2457,7 +2495,11 @@ def main(argv: list[str] | None = None) -> int:
         return _gate(args)
     if args.command == "workspace":
         return _workspace(args)
+    if args.command == "fill":
+        return _fill_docs(args.docs, check=args.check)
     if args.command == "report":
+        if args.fill and not args.out:
+            parser.error("--fill needs -o (the report's metrics.json has to be written first)")
         if min(args.ks) < 1:
             parser.error("--k must be at least 1")
         if args.resamples < 1:
