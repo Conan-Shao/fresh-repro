@@ -23,14 +23,17 @@ from freshrepro.judge import (
     VERDICTS,
     JudgeError,
     agreement,
+    allocate,
     check_model,
     cohen_kappa,
+    judge_negatives,
     judge_prompt,
     judge_version,
     parse_verdict,
     run_judge,
     sample_for_labeling,
 )
+from freshrepro.judge_protocol import NEGATIVES_FILE, PROTOCOL_FILE, Protocol
 from freshrepro.judge_spec import JudgeSpec, JudgeSpecError, Price, Runtime, load
 from freshrepro.results import PATCHES_FILE
 
@@ -195,9 +198,15 @@ def _label(run_dir, answers):
             f.write(f"{row['sample']}\t\t\n")
 
 
+def _old(run_dir):
+    """当成 9.8 以前抽的一批：盲标目录里没有 protocol.json。"""
+    (run_dir / JUDGE_DIR / PROTOCOL_FILE).unlink()
+
+
 def test_agreement_joins_human_and_judge(tmp_path):
     run_dir = make_judged_results(tmp_path)
     picked = sample_for_labeling(run_dir, tmp_path / "tasks", n=8, seed=0)
+    _old(run_dir)  # 9.8 以前抽的：没有定死的口径，照旧按 kappa 算
     judge = {(r["task"], r["config"], r["run"]): r["verdict"] for r in _rows(run_dir)}
     truth = [judge[(p["task"], p["config"], p["run"])] for p in picked]
     _label(run_dir, truth[:6])  # 标了 6 条，全和评委一样
@@ -230,6 +239,7 @@ def test_agreement_needs_enough_labels(tmp_path):
 def test_agreement_below_threshold_is_not_usable(tmp_path):
     run_dir = make_judged_results(tmp_path)
     picked = sample_for_labeling(run_dir, tmp_path / "tasks", n=6, seed=0)
+    _old(run_dir)  # 9.8 以前抽的：没有定死的口径，照旧按 kappa 算
     judge = {(r["task"], r["config"], r["run"]): r["verdict"] for r in _rows(run_dir)}
     flipped = {"on_target": "off_target", "off_target": "partial", "partial": "on_target"}
     _label(run_dir, [flipped[judge[(p["task"], p["config"], p["run"])]] for p in picked])
@@ -244,6 +254,7 @@ def test_agreement_below_threshold_is_not_usable(tmp_path):
 def test_agreement_min_labels_must_be_positive(tmp_path):
     run_dir = make_judged_results(tmp_path)
     sample_for_labeling(run_dir, tmp_path / "tasks", n=3, seed=0)
+    _old(run_dir)  # 9.8 以前抽的：没有定死的口径，照旧按 kappa 算
     with pytest.raises(JudgeError, match="min_labels"):
         agreement(run_dir, min_labels=0)
 
@@ -903,6 +914,7 @@ def test_rows_from_before_versions_count_as_another_version(tmp_path):
 def test_agreement_records_the_judge_version(tmp_path):
     run_dir = make_judged_results(tmp_path)
     picked = sample_for_labeling(run_dir, tmp_path / "tasks", n=6, seed=0)
+    _old(run_dir)  # 9.8 以前抽的：没有定死的口径，照旧按 kappa 算
     judge = {(r["task"], r["config"], r["run"]): r["verdict"] for r in _rows(run_dir)}
     _label(run_dir, [judge[(p["task"], p["config"], p["run"])] for p in picked])
     result = agreement(run_dir, min_labels=6)
@@ -917,6 +929,7 @@ def test_agreement_records_who_labeled(tmp_path):
     # 盲标默认是本人（PLAN 6.3）；本人让模型代标时记下是谁，报告不能写成人工验证
     run_dir = make_judged_results(tmp_path)
     picked = sample_for_labeling(run_dir, tmp_path / "tasks", n=6, seed=0)
+    _old(run_dir)  # 9.8 以前抽的：没有定死的口径，照旧按 kappa 算
     judge = {(r["task"], r["config"], r["run"]): r["verdict"] for r in _rows(run_dir)}
     _label(run_dir, [judge[(p["task"], p["config"], p["run"])] for p in picked])
     assert agreement(run_dir, min_labels=6)["annotator"] is None
@@ -931,6 +944,7 @@ def test_agreement_leaves_out_samples_the_judge_gave_no_verdict(tmp_path):
     # 换评委版本重判后，抽到的某次答不出或拒答（verdict 是 null）：不算进 n 和 kappa，单独记数
     run_dir = make_judged_results(tmp_path)
     picked = sample_for_labeling(run_dir, tmp_path / "tasks", n=8, seed=0)
+    _old(run_dir)  # 9.8 以前抽的：没有定死的口径，照旧按 kappa 算
     judge = {(r["task"], r["config"], r["run"]): r["verdict"] for r in _rows(run_dir)}
     _label(run_dir, [judge[(p["task"], p["config"], p["run"])] for p in picked])
     path = run_dir / JUDGE_DIR / "judge.jsonl"
@@ -965,6 +979,7 @@ def test_cli_agreement_prints_the_judge_version(tmp_path, capsys):
 
     run_dir = make_judged_results(tmp_path)
     picked = sample_for_labeling(run_dir, tmp_path / "tasks", n=4, seed=0)
+    _old(run_dir)  # 9.8 以前抽的：没有定死的口径，照旧按 kappa 算
     judge = {(r["task"], r["config"], r["run"]): r["verdict"] for r in _rows(run_dir)}
     _label(run_dir, [judge[(p["task"], p["config"], p["run"])] for p in picked])
     assert main(["judge", "agreement", str(run_dir), "--min-labels", "4"]) == 0
@@ -983,3 +998,144 @@ def test_a_key_in_the_agents_tests_is_replaced_before_the_prompt_is_built(monkey
     assert fake not in prompt and "print('[REDACTED]')" in prompt
     monkeypatch.delenv("DEEPSEEK_API_KEY")
     assert fake not in judge_prompt("issue", TEST_PATCH + f"+    print('{fake}')\n")
+
+
+# --- 9.8：口径定死、按判定分层带权重、负样本 -----------------------------------------------
+
+
+def test_allocate_gives_each_verdict_a_floor_then_shares_the_rest():
+    sizes = {("on_target", "a", True): 80, ("on_target", "b", True): 100,
+             ("partial", "a", True): 4, ("off_target", "b", False): 16}  # fmt: skip
+    seats = allocate(sizes, 30, 10)
+    assert seats[("partial", "a", True)] == 4  # 不到 10 条：全抽
+    assert seats[("off_target", "b", False)] == 10 + 0  # 保底 10，剩下的按没分到的运行数分
+    assert sum(seats.values()) == 30
+    assert seats[("on_target", "a", True)] + seats[("on_target", "b", True)] == 16
+    assert seats[("on_target", "b", True)] > seats[("on_target", "a", True)]  # 一档之内按比例
+    assert allocate(sizes, 500, 10) == sizes  # 不少于总数：全取
+    small = allocate(sizes, 6, 10)  # 不够每档的保底：保底按比例缩
+    assert sum(small.values()) == 6 and small[("partial", "a", True)] >= 1
+
+
+def _skewed(tmp_path, on=40, partial=3):
+    """评委几乎都判 on_target（v0.1 的样子）：on 次 on_target、partial 次 partial。"""
+    records = [run_record(f"aa-{i}", "dsh-code", 1) for i in range(1, on + partial + 1)]
+    run_dir, tasks = make_results(tmp_path, records)
+    answers = [json.dumps({"verdict": "on_target", "reason": "r"})] * on
+    answers += [json.dumps({"verdict": "partial", "reason": "r"})] * partial
+    run_judge(run_dir, tasks, model=mock_model(*answers), concurrency=1)
+    return run_dir, tasks
+
+
+def test_sample_oversamples_rare_verdicts_and_records_weights(tmp_path):
+    run_dir, tasks = _skewed(tmp_path)
+    picked = sample_for_labeling(run_dir, tasks, n=10, seed=0, protocol=Protocol(min_per_verdict=3))
+    verdict = {(r["task"], r["config"], r["run"]): r["verdict"] for r in _rows(run_dir)}
+    got = [verdict[(p["task"], p["config"], p["run"])] for p in picked]
+    assert got.count("partial") == 3 and got.count("on_target") == 7  # 按比例只会抽到 1 条
+    weights = {verdict[(p["task"], p["config"], p["run"])]: p["weight"] for p in picked}
+    assert weights == {"partial": 1.0, "on_target": pytest.approx(40 / 7, abs=1e-6)}
+    key = list(csv.DictReader((run_dir / JUDGE_DIR / "labels-key.tsv").open(), delimiter="\t"))
+    assert all(float(r["weight"]) > 0 for r in key)
+    for hidden in ("weight", "partial (judge)"):  # 给人看的文件里没有权重
+        assert hidden not in (run_dir / JUDGE_DIR / "labels.tsv").read_text()
+    frozen = json.loads((run_dir / JUDGE_DIR / PROTOCOL_FILE).read_text())
+    assert frozen["min_per_verdict"] == 3 and frozen["metric"] == "ac1" and frozen["digest"]
+
+
+def _label_as_judge(run_dir, picked, change=None):
+    verdict = {(r["task"], r["config"], r["run"]): r["verdict"] for r in _rows(run_dir)}
+    labels = [verdict[(p["task"], p["config"], p["run"])] for p in picked]
+    _label(run_dir, [change(v) if change else v for v in labels])
+
+
+def test_agreement_follows_the_frozen_protocol(tmp_path):
+    run_dir, tasks = _skewed(tmp_path)
+    protocol = Protocol(min_labels=10, min_per_verdict=3, class_min_n=3, negatives=0)
+    picked = sample_for_labeling(run_dir, tasks, n=10, seed=0, protocol=protocol)
+    _label_as_judge(run_dir, picked)
+    result = agreement(run_dir)
+    assert result["usable"] is True and result["reason"] is None
+    assert result["metric"] == "ac1" and result["ac1"] == pytest.approx(1.0)
+    assert result["weighted"] is True and result["min_labels"] == 10
+    assert result["per_class"]["partial"]["recall"] == 1.0
+    assert result["protocol"]["digest"] == protocol.digest()
+    with pytest.raises(JudgeError, match="fixed at 10"):
+        agreement(run_dir, min_labels=4)  # 看了结果再改条数：不行
+    # 评委把 partial 都判成了 on_target（人标的是 partial）：partial 召回率 0，不能用
+    _label(run_dir, [])
+    _label_as_judge(run_dir, picked, change=lambda v: v)
+    rows = _rows(run_dir)
+    path = run_dir / JUDGE_DIR / "judge.jsonl"
+    path.write_text("".join(json.dumps({**r, "verdict": "on_target"}) + "\n" for r in rows))
+    bad = agreement(run_dir)
+    assert bad["usable"] is False and "partial recall 0.00 below 0.6" in bad["reason"]
+    assert bad["agreement"] == pytest.approx(40 / 43)  # 按权重还原到总体
+
+
+def test_agreement_with_negatives(tmp_path):
+    records = [run_record(t, "dsh-code", 1) for t in ("aa-1", "bb-2", "cc-3")]
+    run_dir, tasks = make_results(tmp_path, records)
+    run_judge(run_dir, tasks, model=mock_model(ON, ON, ON), concurrency=1)
+    protocol = Protocol(min_labels=3, negatives=4, negatives_min_off_target=0.75)
+    picked = sample_for_labeling(run_dir, tasks, n=3, seed=0, protocol=protocol)
+    _label_as_judge(run_dir, picked)
+    first = agreement(run_dir)
+    assert first["usable"] is False and "too few negatives judged: 0 < 4" in first["reason"]
+    off = json.dumps({"verdict": "off_target", "reason": "other repo"})
+    report = judge_negatives(run_dir, tasks, model=mock_model(off, off, off, "?"), concurrency=1)
+    assert report == {"judged": 4, "cached": 0, "unparsed": 1, "failed": 0}
+    rows = [json.loads(x) for x in (run_dir / JUDGE_DIR / NEGATIVES_FILE).read_text().splitlines()]
+    for r in rows:  # issue 和测试一定来自不同的仓库
+        assert r["issue_task"].split("-")[0] != r["task"].split("-")[0]
+    assert len({(r["issue_task"], r["task"]) for r in rows}) == 4
+    result = agreement(run_dir)
+    assert result["negatives"]["n"] == 3 and result["negatives"]["unparsed"] == 1
+    assert "too few negatives judged: 3 < 4" in result["reason"]  # 没判出来的不算
+    # 再跑只补缺的？没判出来的也记了，不重判；全判过时不调模型
+    again = judge_negatives(run_dir, tasks, model=mock_model(), concurrency=1)
+    assert again == {"judged": 0, "cached": 4, "unparsed": 0, "failed": 0}
+
+
+def test_negatives_need_a_frozen_protocol_and_one_judge_version(tmp_path):
+    records = [run_record(t, "dsh-code", 1) for t in ("aa-1", "bb-2")]
+    run_dir, tasks = make_results(tmp_path, records)
+    run_judge(run_dir, tasks, model=mock_model(ON, ON), concurrency=1)
+    with pytest.raises(JudgeError, match="run judge sample first"):
+        judge_negatives(run_dir, tasks, model=mock_model())
+    sample_for_labeling(run_dir, tasks, n=2, seed=0, protocol=Protocol(negatives=2))
+    off = json.dumps({"verdict": "off_target", "reason": "x"})
+    judge_negatives(run_dir, tasks, model=mock_model(off, off), concurrency=1)
+    other = mock_model(off, config=GenerateConfig(max_tokens=99))  # 另一个评委版本
+    path = run_dir / JUDGE_DIR / NEGATIVES_FILE
+    path.write_text(path.read_text().splitlines()[0] + "\n")  # 留一行，另一行要重判
+    with pytest.raises(JudgeError, match="another judge version"):
+        judge_negatives(run_dir, tasks, model=other)
+    with pytest.raises(JudgeError, match="need 3"):
+        sample_dir = tmp_path / "labels"
+        sample_for_labeling(run_dir, tasks, n=2, seed=0, labels_dir=sample_dir,
+                            protocol=Protocol(negatives=3))  # fmt: skip
+        judge_negatives(run_dir, tasks, labels_dir=sample_dir, model=mock_model())
+
+
+def test_cli_sample_negatives_and_agreement_with_a_protocol(tmp_path, capsys):
+    from freshrepro.cli import main
+
+    records = [run_record(t, "dsh-code", 1) for t in ("aa-1", "bb-2", "cc-3")]
+    run_dir, tasks = make_results(tmp_path, records)
+    run_judge(run_dir, tasks, model=mock_model(ON, ON, ON), concurrency=1)
+    protocol = tmp_path / "protocol.yaml"
+    protocol.write_text("min_labels: 3\nnegatives: 2\n")
+    args = [str(run_dir), "--tasks-dir", str(tasks)]
+    assert main(["judge", "sample", *args, "-n", "3", "--protocol", str(protocol)]) == 0
+    assert "ac1 >= 0.6, 3 labels, 2 negatives" in capsys.readouterr().out
+    key = list(csv.DictReader((run_dir / JUDGE_DIR / "labels-key.tsv").open(), delimiter="\t"))
+    _label(run_dir, ["on_target"] * len(key))
+    assert main(["judge", "agreement", str(run_dir)]) == 0
+    out = capsys.readouterr().out
+    assert "AC1 1.00" in out and "too few negatives judged: 0 < 2" in out
+    config = mock_judge_config(tmp_path)  # mockllm 回答不出三档：判了、没判出来
+    assert main(["judge", "negatives", *args, "--judge-config", str(config)]) == 0
+    assert "negatives: judged 2 (unparsed 2)" in capsys.readouterr().out
+    assert main(["judge", "agreement", str(run_dir), "--min-labels", "5"]) == 2
+    assert "fixed at 3" in capsys.readouterr().err

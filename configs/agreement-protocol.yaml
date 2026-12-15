@@ -1,0 +1,24 @@
+# 9.8：评委和人标的一致性怎么算、什么时候能用。标注之前定死，不看结果再改：
+# fresh-repro judge sample 把这份抄进盲标目录（protocol.json），judge agreement 只按那份算，
+# 抽完以后再改这里不影响已经抽的那一批。要改就在下一批抽样之前改，提交说明写原因。
+# 说明见 docs/9.8-judge-agreement.md。
+
+# 主指标：ac1（Gwet's AC1）、pabak 或 kappa（Cohen's kappa）。v0.1 判定几乎都在一档，
+# kappa 被期望一致率压到 0，换成对类别不均衡不敏感的 AC1
+metric: ac1
+threshold: 0.6          # 主指标至少多少（按抽样权重还原到总体以后算）
+min_labels: 50          # 至少几条人标了、评委也判了
+
+# 抽样：按评委的判定分层，每档至少抽几条（这一档不够就全抽），剩下的名额按比例分，
+# 每条记下权重（这一层的运行数 / 抽到的条数），算一致性时按权重还原到总体
+min_per_verdict: 10
+
+# 每一档（人标的）至少有几条，才查这一档评委的精确率、召回率；查的时候都要到下面的数
+class_min_n: 5
+class_min_precision: 0.6
+class_min_recall: 0.6
+
+# 已知答案的负样本：一道题的 issue 配上别的仓库一道题的测试，答案一定是 off_target。
+# 不给人标，只给评委判；评委判成 off_target 的比例要到下面的数。0 是不要负样本
+negatives: 30
+negatives_min_off_target: 0.8
