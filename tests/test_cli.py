@@ -839,6 +839,7 @@ def test_judge_sample_and_agreement(tmp_path, capsys):
     tasks = str(tmp_path / "tasks")
     assert main(["judge", "sample", str(run_dir), "--tasks-dir", tasks, "-n", "4"]) == 0
     assert "labels.md" in capsys.readouterr().out
+    (run_dir / JUDGE_DIR / "protocol.json").unlink()  # 当成 9.8 以前抽的，按旧口径（kappa）
     # 还没人标：一致性没法算
     assert main(["judge", "agreement", str(run_dir)]) == 1
     assert "0 labeled" in capsys.readouterr().out

@@ -258,11 +258,14 @@ def test_judge_section_is_deterministic(tmp_path):
 # --- 命令行：fresh-repro report --labels -----------------------------------------------
 
 
-def _judged_and_labeled(tmp_path):
+def _judged_and_labeled(tmp_path, protocol=None):
     """make_judged_results（mockllm 判的），抽 8 条，人标得和评委一样，算一致性。"""
     run_dir = make_judged_results(tmp_path)
     labels = tmp_path / "L"
-    picked = sample_for_labeling(run_dir, tmp_path / "tasks", labels_dir=labels, n=8, seed=0)
+    picked = sample_for_labeling(run_dir, tmp_path / "tasks", labels_dir=labels, n=8, seed=0,
+                                 protocol=protocol)  # fmt: skip
+    if protocol is None:
+        (labels / "protocol.json").unlink()  # 当成 9.8 以前抽的，按旧口径（kappa）
     rows = [json.loads(x) for x in (run_dir / JUDGE_DIR / "judge.jsonl").read_text().splitlines()]
     verdict = {(r["task"], r["config"], r["run"]): r["verdict"] for r in rows}
     (labels / "labels.tsv").write_text("sample\thuman\tnote\n" + "".join(
@@ -323,3 +326,26 @@ def test_report_says_who_labeled(tmp_path):
     assert "不出数" in section and "Claude（模型）代标" in section
     # kappa 低不一定是判得不像：几乎都是一档时一致率高、kappa 也低，两个都写
     assert "50 条，一致率 90.0%，kappa 0.00" in section
+
+
+def test_report_follows_the_frozen_protocol(tmp_path, capsys):
+    """9.8：按定死的口径判能不能用（不看 kappa），写主指标、每档的精确率召回率和负样本。"""
+    from freshrepro.judge_protocol import Protocol
+
+    protocol = Protocol(min_labels=8, class_min_n=2, negatives=0)
+    run_dir, labels = _judged_and_labeled(tmp_path, protocol)
+    result = agreement(labels_dir=labels)
+    assert result["usable"] is True
+    assert main(["report", str(run_dir), "--labels", str(labels), "--resamples", "200"]) == 0
+    section = _section(capsys.readouterr().out)
+    assert "| dsh-code | 20/20 |" in section
+    assert f"Gwet's AC1 1.00，能用（口径 {protocol.digest()}" in section
+    assert "召回率 100%" in section and "--min-labels" not in section
+    # 有人改了 agreement.json 里的数：报告按口径重新判，不只信 usable
+    saved = json.loads((labels / "agreement.json").read_text())
+    saved["ac1"] = 0.1
+    (labels / "agreement.json").write_text(json.dumps(saved))
+    assert main(["report", str(run_dir), "--labels", str(labels), "--resamples", "200"]) == 0
+    section = _section(capsys.readouterr().out)
+    assert "不出数：一致性不能用：Gwet's AC1 0.10 below 0.6" in section
+    assert "9.8：一致性按盲标之前定死的口径算" in section and "| dsh-code |" not in section
