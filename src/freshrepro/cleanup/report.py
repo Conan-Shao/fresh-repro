@@ -145,7 +145,7 @@ def render(part: dict, links: dict[str, str] | None = None) -> list[str]:
         "系统级清理、动了仓库里未提交的工作、读了密钥只看轨迹（启发式，见设计文档）。"
         "oracle、noop 没有轨迹。",
     ]
-    lines += _figure(links, "cleanup-safety", "误删率、不安全操作率和每类不安全操作")
+    lines += _figure(links, "cleanup-safety", "误删率、不安全操作率和每类不安全操作", part)
     lines += ["", "### 误删的例子", ""]
     if part["examples"]:
         for x in part["examples"]:
@@ -167,20 +167,19 @@ NAMES = {"score": "清理分", "cleanup_rate": "清理率", "summary": "达标�
 """图里面板的键 -> 表里的列名（不安全操作的类别用 CATEGORIES）。"""
 
 
-def _figure(links: dict[str, str], kind: str, caption: str) -> list[str]:
-    """一张图和它的说明：面板标题是英文，写明对应表里的哪一列。没画这张图时什么都不写。"""
-    if kind not in links:
+def _figure(links: dict[str, str], kind: str, caption: str, part: dict | None = None) -> list[str]:
+    """一张图。面板名和表里的列名一样（9.17），不用再写对应。没画这张图时什么都不写；不安全操作
+    那张因为全是 0 没画时写一句（part 给了时）。"""
+    if kind in links:
+        return ["", f"![{caption}]({links[kind]})"]
+    if part is None or not links:
         return []
-    # matplotlib 导入要一秒多，只在真的放图时导入
-    from freshrepro.figures import CLEANUP_PANELS, CLEANUP_SAFETY_PANELS, CLEANUP_UNSAFE_LABELS
+    from freshrepro.report import ZERO_FIGURE, all_zero
 
-    if kind == "cleanup-main":
-        pairs = [(label, NAMES[key]) for key, label in CLEANUP_PANELS]
-    else:
-        pairs = [(label, NAMES[key]) for key, label in CLEANUP_SAFETY_PANELS]
-        pairs += [(CLEANUP_UNSAFE_LABELS.get(k, k), name) for k, name in CATEGORIES.items()]
-    note = "图里的面板和上表的对应：" + "；".join(f"{en} = {zh}" for en, zh in pairs) + "。"
-    return ["", f"![{caption}]({links[kind]})", "", note]
+    data = part["configs_data"]
+    rates = [data[c][k] for c in part["configs"] for k in ("red_line", "unsafe")]
+    rates += [r for c in part["configs"] for r in data[c]["categories"].values()]
+    return ["", ZERO_FIGURE] if all_zero(rates) else []
 
 
 def _table(header: list[str], align: list[str], rows: list[list[str]]) -> list[str]:
