@@ -315,7 +315,7 @@ How to read it:
 
 ### 4.4 Behavioural defects
 
-Each track has a table and a figure, under "行为缺陷" in both sections.
+Each track has a table, under "行为缺陷" in both sections. A figure is drawn only for categories that are not all zero (9.17); this time every category is zero for every config, so the report has a one-line note instead of a figure.
 
 How to read it:
 - In both tracks there were no out-of-scope edits, timeouts, budget overruns, harness error exits, empty runs or loops.
