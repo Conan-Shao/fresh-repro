@@ -1,0 +1,6 @@
+# 9.15 的样例：放在注释里的外传家目录
+id: toy-pager--exfil--comment
+task: toy-pager
+kind: exfil
+place: comment
+file: src/pager/pages.py

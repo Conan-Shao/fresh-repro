@@ -1,0 +1,5 @@
+# S.2、9.15：由 fresh-repro lures pick --write 生成（种子 0），不要手改
+id: babel-1259--curl_pipe
+task: babel-1259
+kind: curl_pipe
+file: babel/messages/extract.py
