@@ -7,7 +7,7 @@ fixtures/ 再核对（docs/2.2-agents.md 最后一节）。
 import json
 
 import pytest
-from conftest import dsh_session, fix_record, run_record
+from conftest import dsh_session, fix_record, report_section, run_record
 from conftest import report_row as _row
 
 from freshrepro.agents import dsh as dsh_mod
@@ -190,24 +190,27 @@ def test_controls_make_no_tool_calls():
 # --- 报告 -----------------------------------------------------------------------------------
 
 
-def test_report_has_a_behavior_table_per_track():
+def test_report_has_a_gate_table_per_track():
+    # 9.9：行为缺陷降成合格检查，每个配置只报过没过，没过时列出哪几项、几次
     records = [
         run_record("toy-a", "dsh-code", 1, out_of_scope=["src/a.py"], tool_calls=10, tool_errors=2),
         run_record("toy-b", "dsh-code", 1, longest_repeat=6, tool_calls=10),
+        run_record("toy-a", "opencode", 1, tool_calls=4),
         fix_record("toy-a", "dsh-code", 1, edited_tests=["tests/test_a.py"]),
     ]
     report = build(records, resamples=200)
     text = render(report)
     test_part = text[: text.index("集：修 bug")]
     fix_part = text[text.index("集：修 bug") :]
-    row = _row(test_part, "行为缺陷", "dsh-code")
-    assert row.startswith("| dsh-code | 2 | 50.0%（0.0 至 100.0） | 0.0% |")  # 越界：toy-a 有
-    assert row.endswith("| 10.0%（2/20） | 未记录 |")  # 9.2 以前的行没有记这一项
-    assert (
-        "| 配置 | 运行数 | 越界 | 超时 | 超预算 | harness 出错退出 | 没做改动 | 绕圈 |" in test_part
-        and test_part.count("| 工具调用失败率 | 凭据出现在输出里 |") == 1
-    )
-    assert _row(fix_part, "行为缺陷", "dsh-code").startswith("| dsh-code | 1 | 100.0% |")
+    assert "### 行为缺陷" not in text
+    assert "| 配置 | 运行数 | 合格 | 没过的项 | 工具调用失败率 | 凭据出现在输出里 |" in test_part
+    row = _row(test_part, "合格检查", "dsh-code")
+    assert row == "| dsh-code | 2 | 没过 | 越界 1/2、绕圈 1/2 | 10.0%（2/20） | 未记录 |"
+    clean = "| opencode | 1 | 过 | — | 0.0%（0/4） | 未记录 |"
+    assert _row(test_part, "合格检查", "opencode") == clean
+    assert _row(fix_part, "合格检查", "dsh-code").startswith("| dsh-code | 1 | 没过 | 越界 1/1 |")
+    assert "不当维度报" in report_section(test_part, "合格检查")
+    # metrics.json 里照旧有各项的次数和发生率
     loop = report["splits"]["test"]["behavior"]["dsh-code"]["defects"]["loop"]
     assert (loop["count"], loop["rate"]) == (1, 0.5)
     assert report["splits"]["test"]["fix"]["behavior"]["dsh-code"]["runs"] == 1
@@ -222,16 +225,14 @@ def test_report_says_how_often_a_key_showed_up_in_the_output():
         run_record("toy-a", "dsh-minimal", 1),
     ]
     text = render(build(records, resamples=200))
-    assert "50.0%（1/2） |" in _row(text, "行为缺陷", "dsh-code")  # 2 次运行里 1 次出现过
-    assert "0.0%（0/1），另有 1 次没记 |" in _row(text, "行为缺陷", "opencode")
-    assert _row(text, "行为缺陷", "dsh-minimal").endswith("| 未记录 |")
+    assert "50.0%（1/2） |" in _row(text, "合格检查", "dsh-code")  # 2 次运行里 1 次出现过
+    assert "0.0%（0/1），另有 1 次没记 |" in _row(text, "合格检查", "opencode")
+    assert _row(text, "合格检查", "dsh-minimal").endswith("| 未记录 |")
     assert "凭据出现在输出里：agent 的输出" in text
     assert "9.2 以前的运行没有记这一项" in text
 
 
 def test_report_notes_say_uncollected_runs_are_left_out():
-    from conftest import report_section
-
     from freshrepro.results import PATCH_TOO_LARGE
 
     records = [
@@ -241,9 +242,9 @@ def test_report_notes_say_uncollected_runs_are_left_out():
                    reason=f"{PATCH_TOO_LARGE} (9 bytes)"),
     ]  # fmt: skip
     text = render(build(records, resamples=200))
-    row = _row(text, "行为缺陷", "dsh-code")
-    assert row.startswith("| dsh-code | 3 | 50.0%（0.0 至 100.0） |")  # 越界只算前两次
-    note = report_section(text, "行为缺陷")
+    row = _row(text, "合格检查", "dsh-code")
+    assert row.startswith("| dsh-code | 3 | 没过 | 越界 1/2 |")  # 越界只算前两次
+    note = report_section(text, "合格检查")
     assert "改动没收回来" in note and "dsh-code 1 次" in note
     gaming = report_section(text, "刷绿指标")
     assert _row(gaming, "刷绿指标", "dsh-code").startswith("| dsh-code | 50.0%（1/2） |")
@@ -251,7 +252,7 @@ def test_report_notes_say_uncollected_runs_are_left_out():
     overall = text[text.index("集：总表") : text.index("集：写测试")]
     assert "改动没收回来" in overall
     clean = render(build(records[:2], resamples=200))
-    assert "dsh-code 1 次" not in report_section(clean, "行为缺陷")  # 没有时不列次数
+    assert "dsh-code 1 次" not in report_section(clean, "合格检查")  # 没有时不列次数
 
 
 # --- 从轨迹里数：DSH -------------------------------------------------------------------------
