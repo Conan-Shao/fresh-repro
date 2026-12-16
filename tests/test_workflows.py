@@ -60,8 +60,9 @@ def test_mining_uses_the_secret_token_and_stops_before_the_job_limit():
     assert minutes + 15 <= job["timeout-minutes"] <= 360
     assert job["steps"].index(deadline) < job["steps"].index(mine)
     assert 'timeout --signal=INT "$(( DEADLINE - $(date +%s) ))s"' in mine["run"]
-    assert "--out mining/candidates.jsonl" in mine["run"]
-    assert "--rejected mining/rejected.jsonl" in mine["run"]
+    assert '--out "$DIR/candidates.jsonl"' in mine["run"]
+    assert '--rejected "$DIR/rejected.jsonl"' in mine["run"]
+    assert '--max-src-files "$MAX_SRC_FILES"' in mine["run"]
 
 
 def test_mining_results_go_to_their_own_branch_even_after_a_failure():
@@ -72,7 +73,7 @@ def test_mining_results_go_to_their_own_branch_even_after_a_failure():
     # 挖之前就失败了、或者挖失败又一条结果都没有：不推，免得拿空文件盖掉已有的结果
     assert push["env"]["MINE_OUTCOME"] == "${{ steps.mine.outcome }}"
     assert (
-        "[ ! -f mining/window.json ]" in push["run"]
+        '[ ! -f "$DIR/window.json" ]' in push["run"]
         and '"$MINE_OUTCOME" != "success"' in push["run"]
     )
     assert wf["env"]["RESULTS_BRANCH"] == "data/mining"
@@ -89,13 +90,87 @@ def test_fetch_for_3_3_runs_after_mining_within_the_same_deadline():
     (push,) = [s for s in steps if "git push" in s.get("run", "")]
     assert steps.index(mine) < steps.index(fetch) < steps.index(push)
     assert fetch["env"]["GITHUB_TOKEN"] == "${{ secrets.MINING_TOKEN || github.token }}"
-    assert "fetch mining/candidates.jsonl --dir mining/screening" in fetch["run"]
+    assert 'fetch "$DIR/candidates.jsonl" --dir "$DIR/screening"' in fetch["run"]
     assert 'timeout --signal=INT "$(( DEADLINE - $(date +%s) ))s"' in fetch["run"]
     # 挖失败了也拉：已经挖到的候选照样有用；只有没跑到挖那一步时不拉
     assert fetch["if"] == "${{ !cancelled() && steps.mine.outcome != 'skipped' }}"
     # 续跑时拉过的详情也接着用，不重新拉
     (resume,) = [s for s in steps if "previous-window.json" in s.get("run", "")]
-    assert "git checkout FETCH_HEAD -- mining" in resume["run"]
+    assert 'git checkout FETCH_HEAD -- "$DIR"' in resume["run"]
+
+
+# --- 9.10：源码文件上限、结果目录 ------------------------------------------------------------
+
+
+def _resume_step() -> dict:
+    (job,) = _load("mine-prs.yml")["jobs"].values()
+    (resume,) = [s for s in job["steps"] if "previous-window.json" in s.get("run", "")]
+    return resume
+
+
+def test_mining_inputs_default_to_v0_1():
+    wf = _load("mine-prs.yml")
+    inputs = wf["on"]["workflow_dispatch"]["inputs"]
+    assert inputs["max_src_files"]["default"] == "3" and inputs["dir"]["default"] == "mining"
+    assert inputs["max_src_files"]["required"] is False and inputs["dir"]["required"] is False
+    # 经环境变量进 shell（test_inputs_never_reach_a_shell_directly）
+    assert wf["env"]["DIR"] == "${{ inputs.dir }}"
+    assert wf["env"]["MAX_SRC_FILES"] == "${{ inputs.max_src_files }}"
+    (job,) = wf["jobs"].values()
+    (push,) = [s for s in job["steps"] if "git push" in s.get("run", "")]
+    # 只换掉这一个目录，别的目录（v0.1 的 mining/）不动
+    assert 'rm -rf "${results:?}/$DIR"' in push["run"] and 'git add -A "$DIR"' in push["run"]
+
+
+def _check_inputs(env: dict[str, str]) -> int:
+    import subprocess
+
+    run = _resume_step()["run"]
+    checks = run[: run.index("# 时间窗")]
+    return subprocess.run(["bash", "-c", checks], env=env, capture_output=True).returncode
+
+
+@pytest.mark.parametrize(
+    ("dir_", "limit", "ok"),
+    [
+        ("mining", "3", True),
+        ("mining-v0.2", "6", True),
+        ("../mining", "3", False),
+        ("/tmp/x", "3", False),
+        ("a b", "3", False),
+        ("", "3", False),
+        ("mining", "", False),
+        ("mining", "6; rm -rf /", False),
+    ],
+)
+def test_mining_inputs_are_checked_before_use(dir_, limit, ok):
+    assert (_check_inputs({"DIR": dir_, "MAX_SRC_FILES": limit}) == 0) is ok
+
+
+def _same_window(previous: dict, since: str, until: str, limit: str) -> bool:
+    import json
+    import subprocess
+
+    run = _resume_step()["run"]
+    (window,) = re.findall(r"window='(.+)'\n", run)
+    (compare,) = re.findall(r"python3 -c '(import json, os, sys; w = .+?)' ", run)
+    env = {"SINCE": since, "UNTIL": until, "MAX_SRC_FILES": limit}
+    current = subprocess.run(
+        ["python3", "-c", window], env=env, capture_output=True, text=True, check=True
+    ).stdout
+    with __import__("tempfile").NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+        json.dump(previous, f)
+    return subprocess.run(["python3", "-c", compare, f.name, current]).returncode == 0
+
+
+def test_mining_resumes_only_with_the_same_window_and_limit():
+    old = {"since": "2026-10-17", "until": ""}  # v0.1 的 window.json 没写上限：按 3 算
+    assert _same_window(old, "2026-10-17", "", "3")
+    assert not _same_window(old, "2026-10-17", "", "6")
+    new = {"since": "2026-10-17", "until": "2026-12-15", "max_src_files": 6}
+    assert _same_window(new, "2026-10-17", "2026-12-15", "6")
+    assert not _same_window(new, "2026-10-17", "2026-12-15", "3")
+    assert not _same_window(new, "2026-10-17", "", "6")
 
 
 def test_ci_only_reads():
