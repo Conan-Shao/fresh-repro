@@ -1,0 +1,260 @@
+diff --git a/pydantic-core/src/serializers/errors.rs b/pydantic-core/src/serializers/errors.rs
+index e043f0d209b..b27afb1fee5 100644
+--- a/pydantic-core/src/serializers/errors.rs
++++ b/pydantic-core/src/serializers/errors.rs
+@@ -1,9 +1,10 @@
+ use std::fmt;
+ use std::fmt::Write;
+ 
+-use pyo3::exceptions::PyValueError;
++use pyo3::exceptions::{PyBaseException, PyValueError};
+ use pyo3::prelude::*;
+-use pyo3::types::PyString;
++use pyo3::types::{PyString, PyTuple};
++use pyo3::{PyTraverseError, PyVisit, intern};
+ 
+ use crate::tools::truncate_safe_repr;
+ 
+@@ -108,10 +109,18 @@ impl PydanticSerializationError {
+     }
+ }
+ 
++#[derive(Debug, Clone)]
++enum UnexpectedValueMessage {
++    Text(String),
++    /// Errors encountered during (nested) union serialization, only formatted when the message is
++    /// needed, as formatting them can be expensive.
++    UnionErrors(Vec<Py<PyBaseException>>),
++}
++
+ #[pyclass(extends=PyValueError, module="pydantic_core._pydantic_core", frozen)]
+ #[derive(Debug, Clone)]
+ pub struct PydanticSerializationUnexpectedValue {
+-    message: Option<String>,
++    message: Option<UnexpectedValueMessage>,
+     field_name: Option<Py<PyString>>,
+     field_type: Option<String>,
+     input_value: Option<Py<PyAny>>,
+@@ -120,10 +129,26 @@ pub struct PydanticSerializationUnexpectedValue {
+ impl PydanticSerializationUnexpectedValue {
+     pub fn new_from_msg(message: Option<String>) -> Self {
+         Self {
+-            message,
++            message: message.map(UnexpectedValueMessage::Text),
++            field_name: None,
++            field_type: None,
++            input_value: None,
++        }
++    }
++
++    /// Create an error from the errors encountered during union serialization.
++    #[cold]
++    pub fn new_from_union_errors(py: Python<'_>, errors: &[PyErr]) -> PyErr {
++        let union_errors = errors.iter().map(|err| err.value(py).clone().unbind()).collect();
++        let this = Self {
++            message: Some(UnexpectedValueMessage::UnionErrors(union_errors)),
+             field_name: None,
+             field_type: None,
+             input_value: None,
++        };
++        match Bound::new(py, this) {
++            Ok(err) => PyErr::from_value(err.into_any()),
++            Err(err) => err,
+         }
+     }
+ 
+@@ -147,16 +172,30 @@ impl PydanticSerializationUnexpectedValue {
+         input_value: Option<Py<PyAny>>,
+     ) -> Self {
+         Self {
+-            message,
++            message: message.map(UnexpectedValueMessage::Text),
+             field_name,
+             field_type,
+             input_value,
+         }
+     }
+ 
++    /// The message of the error, formatting the union errors if any.
++    fn message(&self, py: Python<'_>) -> Option<String> {
++        match self.message.as_ref()? {
++            UnexpectedValueMessage::Text(message) => Some(message.clone()),
++            UnexpectedValueMessage::UnionErrors(errors) => Some(
++                errors
++                    .iter()
++                    .map(|err| PyErr::from_value(err.bind(py).clone().into_any()).to_string())
++                    .collect::<Vec<_>>()
++                    .join("\n"),
++            ),
++        }
++    }
++
+     pub fn to_py_err(&self) -> PyErr {
+         PyErr::new::<Self, _>((
+-            self.message.clone(),
++            Python::attach(|py| self.message(py)),
+             self.field_name.clone(),
+             self.field_type.clone(),
+             self.input_value.clone(),
+@@ -175,7 +214,7 @@ impl PydanticSerializationUnexpectedValue {
+         input_value: Option<Py<PyAny>>,
+     ) -> Self {
+         Self {
+-            message,
++            message: message.map(UnexpectedValueMessage::Text),
+             field_name,
+             field_type,
+             input_value,
+@@ -183,7 +222,7 @@ impl PydanticSerializationUnexpectedValue {
+     }
+ 
+     pub(crate) fn __str__(&self, py: Python) -> String {
+-        let mut message = self.message.as_deref().unwrap_or("").to_string();
++        let mut message = self.message(py).unwrap_or_default();
+ 
+         if let Some(field_type) = &self.field_type {
+             if !message.is_empty() {
+@@ -227,4 +266,39 @@ impl PydanticSerializationUnexpectedValue {
+     pub(crate) fn __repr__(&self, py: Python) -> String {
+         format!("PydanticSerializationUnexpectedValue({})", self.__str__(py))
+     }
++
++    // Instances created from Rust don't go through `BaseException.__init__()` and have empty `args`,
++    // so `BaseException.__reduce__()` can't be relied on:
++    fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {
++        let py = slf.py();
++        let args = slf.getattr(intern!(py, "args"))?.cast_into::<PyTuple>()?;
++        // Only use the stored values if `args` is empty, as `args` reflects the arguments
++        // passed to (potentially overridden) `__new__()` implementations of subclasses:
++        let args = if args.is_empty() {
++            let this = slf.get();
++            (this.message(py), &this.field_name, &this.field_type, &this.input_value).into_pyobject(py)?
++        } else {
++            args
++        };
++        match slf.getattr_opt(intern!(py, "__dict__"))? {
++            // e.g. attributes set on subclass instances, or exception notes:
++            Some(dict) if dict.is_truthy()? => (slf.get_type(), args, dict).into_pyobject(py),
++            _ => (slf.get_type(), args).into_pyobject(py),
++        }
++    }
++
++    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
++        if let Some(field_name) = &self.field_name {
++            visit.call(field_name)?;
++        }
++        if let Some(input_value) = &self.input_value {
++            visit.call(input_value)?;
++        }
++        if let Some(UnexpectedValueMessage::UnionErrors(errors)) = &self.message {
++            for err in errors {
++                visit.call(err)?;
++            }
++        }
++        Ok(())
++    }
+ }
+diff --git a/pydantic-core/src/serializers/type_serializers/union.rs b/pydantic-core/src/serializers/type_serializers/union.rs
+index 5d13102af7d..d9cd18e6c6f 100644
+--- a/pydantic-core/src/serializers/type_serializers/union.rs
++++ b/pydantic-core/src/serializers/type_serializers/union.rs
+@@ -379,7 +379,10 @@ impl UnionChoices {
+         // in a nested union, we immediately bail out with the collected errors
+         if !in_top_level_union(state) {
+             debug_assert_eq!(errors.len(), self.choices.len());
+-            return Err(union_serialization_unexpected_value(&errors));
++            return Err(PydanticSerializationUnexpectedValue::new_from_union_errors(
++                state.py(),
++                &errors,
++            ));
+         }
+ 
+         // otherwise, in a top level union, we retry with lax checking if any choice supports it
+@@ -408,14 +411,6 @@ fn scoped_check_level<'scope, 'py>(
+     state.scoped_set(|s| &mut s.check, check_level)
+ }
+ 
+-/// Produce an unexpected value error from errors encountered during union serialization
+-#[cold]
+-fn union_serialization_unexpected_value(errors: &[PyErr]) -> PyErr {
+-    // FIXME: used "joined" helper
+-    let message = errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
+-    PydanticSerializationUnexpectedValue::new_from_msg(Some(message)).to_py_err()
+-}
+-
+ /// Register warnings from errors encountered during union serialization
+ #[cold]
+ fn register_union_serialization_warnings(state: &mut SerializationState<'_>, errors: &[PyErr]) {
+diff --git a/tests/test_serialize.py b/tests/test_serialize.py
+index f0adc7145c1..01542fe0a48 100644
+--- a/tests/test_serialize.py
++++ b/tests/test_serialize.py
+@@ -3,6 +3,7 @@
+ """
+ 
+ import json
++import pickle
+ import re
+ import sys
+ from collections.abc import Callable
+@@ -12,7 +13,12 @@
+ from typing import Annotated, Any, ClassVar, Optional
+ 
+ import pytest
+-from pydantic_core import PydanticSerializationError, core_schema, to_jsonable_python
++from pydantic_core import (
++    PydanticSerializationError,
++    PydanticSerializationUnexpectedValue,
++    core_schema,
++    to_jsonable_python,
++)
+ from typing_extensions import TypedDict
+ 
+ from pydantic import (
+@@ -1207,6 +1213,46 @@ class Shelter(BaseModel):
+     assert s.model_dump() == {'pets': [{'name': 'fluffy'}, {'name': 'patches'}]}
+ 
+ 
++def test_nested_union_errors_formatted_lazily() -> None:
++    """https://github.com/pydantic/pydantic/issues/14073"""
++
++    repr_calls = 0
++
++    class Pet(BaseModel):
++        name: str
++
++    class Dog(Pet):
++        def __repr__(self) -> str:
++            nonlocal repr_calls
++            repr_calls += 1
++            return super().__repr__()
++
++    caught: list[PydanticSerializationUnexpectedValue] = []
++
++    def wrap(v: Any, handler: SerializerFunctionWrapHandler) -> Any:
++        try:
++            return handler(v)
++        except PydanticSerializationUnexpectedValue as e:
++            caught.append(e)
++            raise
++
++    ta = TypeAdapter(str | list[Annotated[str | Pet, WrapSerializer(wrap)]])
++
++    # The nested union fails during the strict pass of the outer union, and succeeds during the lax one:
++    assert ta.dump_python([Dog(name='fluffy')], warnings='error') == [{'name': 'fluffy'}]
++    assert ta.dump_json([Dog(name='fluffy')], warnings='error') == b'[{"name":"fluffy"}]'
++    assert repr_calls == 0
++
++    err = caught[0]
++    assert str(err) == (
++        'PydanticSerializationUnexpectedValue: Expected `str` - serialized value may not be as expected '
++        "[input_value=Dog(name='fluffy'), input_type=Dog]\n"
++        'PydanticSerializationUnexpectedValue: Expected `Pet` - serialized value may not be as expected '
++        "[input_value=Dog(name='fluffy'), input_type=Dog]"
++    )
++    assert str(pickle.loads(pickle.dumps(err))) == str(err)
++
++
+ def test_subclass_support_unions_with_forward_ref() -> None:
+     class Bar(BaseModel):
+         bar_id: int

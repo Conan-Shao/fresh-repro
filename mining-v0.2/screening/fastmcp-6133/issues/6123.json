@@ -1,0 +1,20 @@
+{
+ "number": 6123,
+ "title": "json_schema_to_type rejects a valid object when a property's default doesn't match its own type",
+ "body": "### What happened?\n\nFor an object schema without `additionalProperties`, a property whose `default` doesn't satisfy its own type makes `json_schema_to_type` reject instances that omit that property.\n\n`{\"type\": \"object\", \"properties\": {\"name\": {\"type\": \"string\", \"default\": null}}}` rejects `{}`. Pydantic emits exactly this schema for `name: str = None`. The same schema with `\"additionalProperties\": true` accepts `{}`, so the two object paths disagree. Through the client, a tool with this output schema returning `{}` gets `result.data == None`.\n\nFound with an automated property-based tester. This report was written with AI assistance.\n\n### Example Code\n\n```Python\nfrom pydantic import TypeAdapter\n\nfrom fastmcp.utilities.json_schema_type import json_schema_to_type\n\nprop = {\"name\": {\"type\": \"string\", \"default\": None}}\nfor schema in (\n    {\"type\": \"object\", \"properties\": prop, \"additionalProperties\": True},\n    {\"type\": \"object\", \"properties\": prop},\n):\n    try:\n        TypeAdapter(json_schema_to_type(schema)).validate_python({})\n        print(\"ok\")\n    except Exception as e:\n        print(type(e).__name__, str(e).splitlines()[1:3])\n```\n\nOutput:\n\n```\nok\nValidationError ['name', '  Input should be a valid string [type=string_type, input_value=None, input_type=NoneType]']\n```\n\n### Version Information\n\n```Text\nFastMCP version:   4.1.4 (also reproduces on main at 92c4c8d7)\nMCP version:       2.3.0\nPython version:    3.12.15\nPlatform:          macOS-26.7-arm64\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6123",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-28T05:30:38Z"
+}

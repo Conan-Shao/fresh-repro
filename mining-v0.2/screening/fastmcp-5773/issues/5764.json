@@ -1,0 +1,31 @@
+{
+ "number": 5764,
+ "title": "Unauthenticated /authorize returns HTTP 500 when the client_id URL has a malformed port (validate_url raises bare ValueError instead of SSRFError)",
+ "body": "### What happened?\n\nOn a default `OAuthProxy` deployment (CIMD is enabled by default), an **unauthenticated** `GET /authorize?client_id=...` — or `POST /token` — whose `client_id` is a URL with a malformed port returns **HTTP 500** instead of the clean OAuth rejection every other invalid `client_id` gets.\n\nObserved on `main` @ `e2fcc412`:\n\n- `https://example.com:70000/doc.json` (port out of range) → `HTTP 500` `Internal Server Error`\n- `https://example.com:abc/doc.json` (non-numeric port) → same failure (`Port could not be cast to integer value as 'abc'`)\n- control, unfetchable host (e.g. `https://invalid.cimd.example/doc.json`) → clean `HTTP 400` `invalid_request` (\"Client ID ... is not registered\")\n\nExpected: a malformed port is just an invalid URL, and `validate_url` documents that invalid URLs raise `SSRFError` (`fastmcp_slim/fastmcp/server/auth/ssrf.py:288-291`). The `urlparse()` call is already wrapped for exactly this (`ssrf.py:294-297` turns its `ValueError` into `SSRFError`, e.g. `Invalid IPv6 URL`), but `ssrf.py:307` reads `parsed.port` outside that guard, so `urllib.parse`'s `ValueError: Port out of range 0-65535` escapes as a bare `ValueError`. Downstream, `CIMDFetcher.fetch` only converts `SSRFError`/`SSRFFetchError` (`cimd.py:362-365`) and `CIMDClientManager.get_client` only catches `CIMDFetchError`/`CIMDValidationError` (`cimd.py:766`), so the error propagates out of `OAuthProxy.get_client` (`oauth_proxy/proxy.py:951`) as an unhandled 500.\n\nHappy to open a PR with the small fix (guarding the `parsed.port` access the same way `urlparse` is guarded).\n\nRelated: searched open issues/PRs, nothing found for this; nearest is #5508 (SSRF fetch timeout vs slow DNS), a different problem.\n\n_Report prepared with AI assistance following the contributing conventions; the reproduction below was run against the commit above and its output is pasted verbatim._\n\n### Example Code\n\n```python\nimport fastmcp\n\nfastmcp.settings.test_mode = True\n\nfrom fastmcp.server.auth.oauth_proxy import OAuthProxy  # noqa: E402\nfrom fastmcp.server.auth.providers.jwt import StaticTokenVerifier  # noqa: E402\nfrom starlette.applications import Starlette  # noqa: E402\nfrom starlette.testclient import TestClient  # noqa: E402\n\nauth = OAuthProxy(\n    upstream_authorization_endpoint=\"https://idp.example.com/authorize\",\n    upstream_token_endpoint=\"https://idp.example.com/token\",\n    upstream_client_id=\"upstream-id\",\n    upstream_client_secret=\"upstream-secret\",\n    base_url=\"https://mcp.example.com\",\n    require_authorization_consent=False,\n    jwt_signing_key=\"test-signing-key\",\n    token_verifier=StaticTokenVerifier({\"tok\": {\"client_id\": \"c\", \"scopes\": []}}),\n)\n\napp = Starlette(routes=auth.get_routes(mcp_path=\"/mcp\"))\napp.state.fastmcp_server = None\nclient = TestClient(app, raise_server_exceptions=False)\n\n# Control: CIMD client_id that fails DNS -> clean OAuth 400\nr = client.get(\n    \"/authorize\",\n    params={\n        \"client_id\": \"https://invalid.cimd.example/doc.json\",\n        \"response_type\": \"code\",\n        \"redirect_uri\": \"http://localhost:3030/cb\",\n        \"state\": \"s1\",\n    },\n    follow_redirects=False,\n)\nprint(f\"control (unfetchable CIMD host): HTTP {r.status_code}\")\n\n# Malformed port: unhandled ValueError -> HTTP 500\nr = client.get(\n    \"/authorize\",\n    params={\n        \"client_id\": \"https://example.com:70000/doc.json\",\n        \"response_type\": \"code\",\n        \"redirect_uri\": \"http://localhost:3030/cb\",\n        \"state\": \"s1\",\n    },\n    follow_redirects=False,\n)\nprint(f\"out-of-range port client_id:    HTTP {r.status_code}\")\nprint(f\"body: {r.text[:120]!r}\")\n```\n\nOutput (unauthenticated, default `OAuthProxy`, `enable_cimd=True`):\n\n```text\ncontrol (unfetchable CIMD host): HTTP 400\nout-of-range port client_id:    HTTP 500\nbody: 'Internal Server Error'\n```\n\n`POST /token` with the same `client_id` behaves identically (`HTTP 500  body='Internal Server Error'`), and calling `validate_url` directly shows the escape:\n\n```text\n'https://example.com:70000/doc.json': BARE ValueError: Port out of range 0-65535\n'https://example.com:abc/doc.json': BARE ValueError: Port could not be cast to integer value as 'abc'\n```\n\n### Version Information\n\n```text\nFastMCP version:                                            0.0.1.dev53+e2fcc412\nMCP version:                                                               2.0.0\nPython version:                                                          3.12.14\nPlatform:                                           macOS-26.6.2-arm64-arm-64bit\n```\n\n(commit `e2fcc412001ff7414095c5dc282f94c70299a612` on `main`)\n\n\n<!-- oss-candidate:d88320c4da5f36acb14f5aee -->",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5764",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-16T11:24:34Z"
+}

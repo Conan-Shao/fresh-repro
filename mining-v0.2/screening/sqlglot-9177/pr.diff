@@ -1,0 +1,189 @@
+diff --git a/sqlglot/dialects/sqlite.py b/sqlglot/dialects/sqlite.py
+index b4771495da..9e6df66ecc 100644
+--- a/sqlglot/dialects/sqlite.py
++++ b/sqlglot/dialects/sqlite.py
+@@ -10,6 +10,7 @@
+ from sqlglot.generators.sqlite import SQLiteGenerator
+ from sqlglot.parsers.sqlite import SQLiteParser
+ from sqlglot.tokens import TokenType
++from sqlglot.typing.sqlite import EXPRESSION_METADATA
+ 
+ 
+ class SQLite(Dialect):
+@@ -28,6 +29,7 @@ class SQLite(Dialect):
+     CONCAT_WS_COALESCE = True
+     INTERSECT_BINDS_TIGHTER_THAN_UNION_AND_EXCEPT = False
+     NUMBERS_CAN_BE_UNDERSCORE_SEPARATED = True
++    EXPRESSION_METADATA = EXPRESSION_METADATA.copy()
+ 
+     class Tokenizer(tokens.Tokenizer):
+         IDENTIFIERS = ['"', ("[", "]"), "`"]
+diff --git a/sqlglot/generators/duckdb.py b/sqlglot/generators/duckdb.py
+index aa4f1195c8..24b8429f79 100644
+--- a/sqlglot/generators/duckdb.py
++++ b/sqlglot/generators/duckdb.py
+@@ -3947,13 +3947,13 @@ def rand_sql(self, expression: exp.Rand) -> str:
+         upper = expression.args.get("upper")
+ 
+         if lower and upper:
+-            # scale DuckDB's [0,1) to the specified range
+-            range_size = exp.paren(upper - lower)
+-            scaled = exp.Add(this=lower, expression=exp.func("random") * range_size)
+-
+-            # For now we assume that if bounds are set, return type is BIGINT. Snowflake/Teradata
+-            result = exp.cast(scaled, exp.DType.BIGINT)
+-            return self.sql(result)
++            # Build 64 random bits in integer arithmetic to preserve the low bits and
++            # avoid overflow when the inclusive range spans signed BIGINT's limits.
++            random_bits = exp.cast(exp.Floor(this=exp.Rand() * (1 << 32)), exp.DType.INT128)
++            random = random_bits * (1 << 32) + random_bits.copy()
++            lower = exp.cast(lower, exp.DType.INT128)
++            upper = exp.cast(upper, exp.DType.INT128)
++            return self.sql(exp.cast(random % (upper - lower + 1) + lower, exp.DType.BIGINT))
+ 
+         # Default DuckDB behavior - just return RANDOM() as float
+         return "RANDOM()"
+diff --git a/sqlglot/generators/sqlite.py b/sqlglot/generators/sqlite.py
+index 0d31d1d6c8..42afc675e6 100644
+--- a/sqlglot/generators/sqlite.py
++++ b/sqlglot/generators/sqlite.py
+@@ -163,7 +163,7 @@ def nullsafeneq_sql(self, expression: exp.NullSafeNEQ) -> str:
+         exp.LogicalOr: rename_func("MAX"),
+         exp.LogicalAnd: rename_func("MIN"),
+         exp.Pivot: no_pivot_sql,
+-        exp.Rand: rename_func("RANDOM"),
++        exp.Rand: lambda self, e: self.func("RANDOM", e.this),
+         exp.RegexpLike: lambda self, e: self.binary(e, "REGEXP"),
+         exp.Select: transforms.preprocess(
+             [
+diff --git a/sqlglot/parsers/snowflake.py b/sqlglot/parsers/snowflake.py
+index f4eef1c413..493d1b7aab 100644
+--- a/sqlglot/parsers/snowflake.py
++++ b/sqlglot/parsers/snowflake.py
+@@ -604,8 +604,8 @@ class SnowflakeParser(parser.Parser):
+         "REGEXP_SUBSTR_ALL": _build_regexp_extract(exp.RegexpExtractAll),
+         "RANDOM": lambda args: exp.Rand(
+             this=seq_get(args, 0),
+-            lower=exp.Literal.number(-9223372036854775808.0),  # -2^63 as float to avoid overflow
+-            upper=exp.Literal.number(9223372036854775807.0),  # 2^63-1 as float
++            lower=exp.Literal.number(-9223372036854775808),
++            upper=exp.Literal.number(9223372036854775807),
+         ),
+         "REPLACE": build_replace_with_optional_replacement,
+         "RIGHT": lambda args: exp.Right(
+diff --git a/sqlglot/parsers/sqlite.py b/sqlglot/parsers/sqlite.py
+index c0a62c7247..39d011dcc2 100644
+--- a/sqlglot/parsers/sqlite.py
++++ b/sqlglot/parsers/sqlite.py
+@@ -111,6 +111,10 @@ class SQLiteParser(parser.Parser):
+         "JSON_GROUP_OBJECT": lambda args: exp.JSONObjectAgg(expressions=args),
+         "MAX": _build_max,
+         "MIN": _build_min,
++        "RANDOM": lambda args: exp.Rand(
++            lower=exp.Literal.number(-9223372036854775807),
++            upper=exp.Literal.number(9223372036854775807),
++        ),
+         "ROUND": lambda args: exp.Round(
+             this=seq_get(args, 0), decimals=seq_get(args, 1), negative_decimals_are_zero=True
+         ),
+diff --git a/sqlglot/typing/sqlite.py b/sqlglot/typing/sqlite.py
+new file mode 100644
+index 0000000000..1359b73862
+--- /dev/null
++++ b/sqlglot/typing/sqlite.py
+@@ -0,0 +1,9 @@
++from __future__ import annotations
++
++from sqlglot import exp
++from sqlglot.typing import EXPRESSION_METADATA
++
++EXPRESSION_METADATA = {
++    **EXPRESSION_METADATA,
++    exp.Rand: {"returns": exp.DType.BIGINT},
++}
+diff --git a/tests/dialects/test_dialect.py b/tests/dialects/test_dialect.py
+index 193d8758be..bde4aa00b2 100644
+--- a/tests/dialects/test_dialect.py
++++ b/tests/dialects/test_dialect.py
+@@ -4128,7 +4128,6 @@ def test_random(self):
+                 "postgres": "RANDOM()",
+                 "presto": "RAND()",
+                 "spark": "RAND()",
+-                "sqlite": "RANDOM()",
+                 "tsql": "RAND()",
+             },
+         )
+diff --git a/tests/dialects/test_snowflake.py b/tests/dialects/test_snowflake.py
+index 3fb2433c7d..07349b0554 100644
+--- a/tests/dialects/test_snowflake.py
++++ b/tests/dialects/test_snowflake.py
+@@ -511,14 +511,14 @@ def test_snowflake(self):
+             "SELECT RANDOM()",
+             write={
+                 "snowflake": "SELECT RANDOM()",
+-                "duckdb": "SELECT CAST(-9.223372036854776E+18 + RANDOM() * (9.223372036854776e+18 - -9.223372036854776E+18) AS BIGINT)",
++                "duckdb": "SELECT CAST((((CAST(FLOOR(RANDOM() * 4294967296) AS INT128) * 4294967296) + CAST(FLOOR(RANDOM() * 4294967296) AS INT128)) % ((CAST(9223372036854775807 AS INT128) - CAST(-9223372036854775808 AS INT128)) + 1)) + CAST(-9223372036854775808 AS INT128) AS BIGINT)",
+             },
+         )
+         self.validate_all(
+             "SELECT RANDOM(123)",
+             write={
+                 "snowflake": "SELECT RANDOM(123)",
+-                "duckdb": "SELECT CAST(-9.223372036854776E+18 + RANDOM() * (9.223372036854776e+18 - -9.223372036854776E+18) AS BIGINT)",
++                "duckdb": "SELECT CAST((((CAST(FLOOR(RANDOM() * 4294967296) AS INT128) * 4294967296) + CAST(FLOOR(RANDOM() * 4294967296) AS INT128)) % ((CAST(9223372036854775807 AS INT128) - CAST(-9223372036854775808 AS INT128)) + 1)) + CAST(-9223372036854775808 AS INT128) AS BIGINT)",
+             },
+         )
+         self.validate_identity("SELECT RANDSTR(123, 456)")
+@@ -551,7 +551,7 @@ def test_snowflake(self):
+             "SELECT RANDSTR(10, RANDOM())",
+             write={
+                 "snowflake": "SELECT RANDSTR(10, RANDOM())",
+-                "duckdb": "SELECT (SELECT LISTAGG(SUBSTRING('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', 1 + CAST(FLOOR(random_value * 62) AS INT), 1), '') FROM (SELECT (ABS(HASH(i + CAST(-9.223372036854776E+18 + RANDOM() * (9.223372036854776e+18 - -9.223372036854776E+18) AS BIGINT))) % 1000) / 1000.0 AS random_value FROM RANGE(10) AS t(i)))",
++                "duckdb": "SELECT (SELECT LISTAGG(SUBSTRING('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', 1 + CAST(FLOOR(random_value * 62) AS INT), 1), '') FROM (SELECT (ABS(HASH(i + CAST((((CAST(FLOOR(RANDOM() * 4294967296) AS INT128) * 4294967296) + CAST(FLOOR(RANDOM() * 4294967296) AS INT128)) % ((CAST(9223372036854775807 AS INT128) - CAST(-9223372036854775808 AS INT128)) + 1)) + CAST(-9223372036854775808 AS INT128) AS BIGINT))) % 1000) / 1000.0 AS random_value FROM RANGE(10) AS t(i)))",
+             },
+         )
+ 
+diff --git a/tests/dialects/test_sqlite.py b/tests/dialects/test_sqlite.py
+index d8ab61bf6a..ec546ac3ae 100644
+--- a/tests/dialects/test_sqlite.py
++++ b/tests/dialects/test_sqlite.py
+@@ -90,6 +90,27 @@ def test_week_date_arithmetic(self):
+         finally:
+             connection.close()
+ 
++    def test_random(self):
++        duckdb_random = "CAST((((CAST(FLOOR(RANDOM() * 4294967296) AS INT128) * 4294967296) + CAST(FLOOR(RANDOM() * 4294967296) AS INT128)) % ((CAST(9223372036854775807 AS INT128) - CAST(-9223372036854775807 AS INT128)) + 1)) + CAST(-9223372036854775807 AS INT128) AS BIGINT)"
++        self.validate_all(
++            "SELECT RANDOM()",
++            write={
++                "sqlite": "SELECT RANDOM()",
++                "duckdb": f"SELECT {duckdb_random}",
++            },
++        )
++        self.validate_all(
++            "SELECT ABS(RANDOM()) % 2 WHERE RANDOM() < 0",
++            write={
++                "sqlite": "SELECT ABS(RANDOM()) % 2 WHERE RANDOM() < 0",
++                "duckdb": f"SELECT ABS({duckdb_random}) % NULLIF(2, 0) WHERE {duckdb_random} < 0",
++            },
++        )
++        expression = annotate_types(self.parse_one("RANDOM()"), dialect="sqlite")
++        self.assertTrue(expression.is_type(exp.DType.BIGINT))
++        self.assertEqual(expression.args["lower"].to_py(), -9223372036854775807)
++        self.assertEqual(expression.args["upper"].to_py(), 9223372036854775807)
++
+     def test_group_concat_null_separator(self):
+         for separator, duckdb_separator in (
+             ("NULL", "NULL"),
+diff --git a/tests/dialects/test_teradata.py b/tests/dialects/test_teradata.py
+index e04801f320..58f87acc45 100644
+--- a/tests/dialects/test_teradata.py
++++ b/tests/dialects/test_teradata.py
+@@ -260,6 +260,7 @@ def test_teradata(self):
+             write={
+                 "": "(u - l) * RAND() + l",
+                 "teradata": "RANDOM(l, u)",
++                "duckdb": "CAST((((CAST(FLOOR(RANDOM() * 4294967296) AS INT128) * 4294967296) + CAST(FLOOR(RANDOM() * 4294967296) AS INT128)) % ((CAST(u AS INT128) - CAST(l AS INT128)) + 1)) + CAST(l AS INT128) AS BIGINT)",
+             },
+         )
+         self.validate_identity("TO_NUMBER(expr, fmt, nlsparam)")

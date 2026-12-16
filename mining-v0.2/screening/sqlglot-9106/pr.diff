@@ -1,0 +1,48 @@
+diff --git a/sqlglot/parsers/clickhouse.py b/sqlglot/parsers/clickhouse.py
+index ba4b3d6e36..e7d2d9759b 100644
+--- a/sqlglot/parsers/clickhouse.py
++++ b/sqlglot/parsers/clickhouse.py
+@@ -430,7 +430,7 @@ def _resolve_clickhouse_agg(cls, name: str) -> tuple[str, Sequence[str]] | None:
+         "TUPLE": lambda self: exp.Struct.from_arg_list(self._parse_function_args(alias=True)),
+         "AND": lambda self: self._parse_connector_function(exp.and_),
+         "OR": lambda self: self._parse_connector_function(exp.or_),
+-        "XOR": lambda self: exp.xor(*self._parse_function_args(alias=False)),
++        "XOR": lambda self: self._parse_xor(),
+         "VIEW": lambda self: self.expression(
+             exp.Anonymous(this="view", expressions=[self._parse_select()])
+         ),
+@@ -755,6 +755,10 @@ def _parse_join(
+ 
+         return join
+ 
++    def _parse_xor(self) -> exp.Expr:
++        args = self._parse_function_args(alias=False)
++        return exp.xor(*args) if args else self.expression(exp.Xor())
++
+     def _parse_function(
+         self,
+         functions: dict[str, t.Callable] | None = None,
+diff --git a/tests/dialects/test_clickhouse.py b/tests/dialects/test_clickhouse.py
+index 57c6019b5e..fadf86554e 100644
+--- a/tests/dialects/test_clickhouse.py
++++ b/tests/dialects/test_clickhouse.py
+@@ -8,12 +8,18 @@
+ from sqlglot.optimizer.qualify import qualify
+ from sqlglot.optimizer.qualify_columns import quote_identifiers
+ from tests.dialects.test_dialect import Validator
+-from sqlglot.errors import ErrorLevel
++from sqlglot.errors import ErrorLevel, ParseError
+ 
+ 
+ class TestClickhouse(Validator):
+     dialect = "clickhouse"
+ 
++    def test_xor_missing_arguments(self):
++        for sql in ("SELECT xor()", "SELECT xor(;)", "SELECT xor(,)", "SELECT xor(0, xor())"):
++            for error_level in (ErrorLevel.RAISE, ErrorLevel.IMMEDIATE):
++                with self.subTest(sql=sql, error_level=error_level), self.assertRaises(ParseError):
++                    self.parse_one(sql, error_level=error_level)
++
+     def test_clickhouse(self):
+         self.validate_identity(
+             "SELECT col.^nested, t.col2.^nested, t.col3.^nested.twice FROM t"

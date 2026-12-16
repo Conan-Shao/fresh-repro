@@ -1,0 +1,8 @@
+{
+ "number": 4409,
+ "title": "designspace: accidentally(?) accepting multiple `<rules>` elements",
+ "body": "Came across this little corner case via Anek Tamil, which has a designspace file that contains [two different](https://github.com/EkType/Anek/blob/34074c6b/sources/AnekTamil/Masters/AnekTamil.designspace#L16-L23) [`<rules>` elements](https://github.com/EkType/Anek/blob/34074c6b/sources/AnekTamil/Masters/AnekTamil.designspace#L496-L700). \n\ndesignspaceLib accepts this, but seemingly by accident: it only looks at the 'processing' attribute of the first `<rules>` element, and it then concatenates multiple rule blocks together.\n\nCan we clarify if we want to actually support multiple `<rules>` elements or not? At the moment it doesn't seem like there's much utility to doing so, but I'd like to figure out if this is something that rust should be trying to match.",
+ "html_url": "https://github.com/fonttools/fonttools/issues/4409",
+ "labels": [],
+ "created_at": "2026-11-11T20:08:34Z"
+}

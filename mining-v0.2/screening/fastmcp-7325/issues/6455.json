@@ -1,0 +1,42 @@
+{
+ "number": 6455,
+ "title": "from_openapi sends a multipart/form-data object property as a Python repr",
+ "body": "### What happened?\r\n\r\nA tool built by `FastMCP.from_openapi` for a `multipart/form-data` request body sends an object property as the Python `repr` of the dict. The backend receives `{'title': 'a', 'note': None}`, which is not JSON (single quotes, `None`), so `json.loads` fails.\r\n\r\nOpenAPI's Encoding Object defaults an object property to `contentType: application/json`, and `application/x-www-form-urlencoded` bodies already follow that (#5850). Multipart does not, and the multipart section of the OpenAPI docs does not mention objects.\r\n\r\nExpected: the part holds `{\"title\": \"a\", \"note\": null}`.\r\n\r\n### Example Code\r\n\r\n```python\r\nimport asyncio\r\nimport json\r\n\r\nimport httpx2\r\nfrom fastapi import FastAPI, Request\r\n\r\nfrom fastmcp import Client, FastMCP\r\n\r\napp = FastAPI()\r\n\r\n\r\n@app.post(\"/items\")\r\nasync def receive(request: Request):\r\n    form = await request.form()\r\n    raw = form[\"meta\"]\r\n    try:\r\n        return {\"raw\": raw, \"parsed\": json.loads(raw)}\r\n    except json.JSONDecodeError as exc:\r\n        return {\"raw\": raw, \"error\": str(exc)}\r\n\r\n\r\nspec = {\r\n    \"openapi\": \"3.1.0\",\r\n    \"info\": {\"title\": \"Multipart\", \"version\": \"1\"},\r\n    \"paths\": {\r\n        \"/items\": {\r\n            \"post\": {\r\n                \"operationId\": \"submit\",\r\n                \"requestBody\": {\r\n                    \"required\": True,\r\n                    \"content\": {\r\n                        \"multipart/form-data\": {\r\n                            \"schema\": {\r\n                                \"type\": \"object\",\r\n                                \"properties\": {\"meta\": {\"type\": \"object\"}},\r\n                                \"required\": [\"meta\"],\r\n                            }\r\n                        }\r\n                    },\r\n                },\r\n                \"responses\": {\"200\": {\"description\": \"OK\"}},\r\n            }\r\n        }\r\n    },\r\n}\r\n\r\n\r\nasync def main():\r\n    async with httpx2.AsyncClient(\r\n        base_url=\"http://test\", transport=httpx2.ASGITransport(app=app)\r\n    ) as http:\r\n        server = FastMCP.from_openapi(openapi_spec=spec, client=http)\r\n        async with Client(server) as client:\r\n            result = await client.call_tool(\r\n                \"submit\", {\"meta\": {\"title\": \"a\", \"note\": None}}\r\n            )\r\n            print(result.structured_content)\r\n\r\n\r\nasyncio.run(main())\r\n```\r\n\r\nOutput: `{'raw': \"{'title': 'a', 'note': None}\", 'error': 'Expecting property name enclosed in double quotes: line 1 column 2 (char 1)'}`\r\n\r\n### Version Information\r\n\r\n```text\r\nFastMCP version:                                                          4.1.3\r\nMCP version:                                                              2.3.0\r\nPython version:                                                         3.12.12\r\nPlatform:                                             Windows-11-10.0.26100-SP0\r\n```\r\n\r\nAlso reproduces on `main` (ac3c28d6).\r\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6455",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-11T22:53:28Z"
+}

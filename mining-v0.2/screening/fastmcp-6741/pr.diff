@@ -1,0 +1,47 @@
+diff --git a/fastmcp_slim/fastmcp/utilities/json_schema.py b/fastmcp_slim/fastmcp/utilities/json_schema.py
+index 3a4079e415..aef3f78130 100644
+--- a/fastmcp_slim/fastmcp/utilities/json_schema.py
++++ b/fastmcp_slim/fastmcp/utilities/json_schema.py
+@@ -1019,7 +1019,9 @@ def is_object_schema(
+     if not isinstance(ref, str) or not ref.startswith("#/"):
+         return False
+ 
+-    if ref in seen_refs:
++    # Each hop adds one ref, so this also bounds long acyclic alias chains,
++    # matching the limit `resolve_root_ref` uses.
++    if ref in seen_refs or len(seen_refs) >= _MAX_ROOT_REF_HOPS:
+         return False
+ 
+     # Walk the JSON Pointer path from the root schema, unescaping each
+diff --git a/tests/utilities/test_json_schema.py b/tests/utilities/test_json_schema.py
+index c3b15ca038..5730519c29 100644
+--- a/tests/utilities/test_json_schema.py
++++ b/tests/utilities/test_json_schema.py
+@@ -11,6 +11,7 @@
+     _strip_remote_refs,
+     compress_schema,
+     dereference_refs,
++    is_object_schema,
+     ref_target_name,
+     resolve_root_ref,
+ )
+@@ -1433,3 +1434,19 @@ def test_local_refs_still_resolved(self):
+         # Remote ref should be stripped
+         assert "$ref" not in result["properties"]["evil"]
+         assert "$defs" not in result
++
++
++def _ref_alias_chain(hops: int) -> dict[str, Any]:
++    defs: dict[str, Any] = {
++        f"D{i}": {"$ref": f"#/$defs/D{i + 1}"} for i in range(hops - 1)
++    }
++    defs[f"D{hops - 1}"] = {"type": "object"}
++    return {"$ref": "#/$defs/D0", "$defs": defs}
++
++
++class TestIsObjectSchemaRefChains:
++    def test_short_alias_chain_resolves(self):
++        assert is_object_schema(_ref_alias_chain(5)) is True
++
++    def test_long_alias_chain_is_bounded(self):
++        assert is_object_schema(_ref_alias_chain(40)) is False

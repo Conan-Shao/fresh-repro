@@ -1,0 +1,42 @@
+{
+ "number": 7033,
+ "title": "Events: a push subscription ends with no error when the HTTP server goes away",
+ "body": "### What happened?\n\nI opened a push subscription with `subscribe_events(client, name, delivery=\"push\")` over Streamable HTTP, then stopped the server. The client logs `Event stream for 'tick' ended (SSE stream ended without a response); reconnecting in 0.5s (attempt 1 of 4)`, and then the `async for` just ends, as if the subscription had finished normally. No exception reaches the loop; the `ConnectError` only comes out later, from `Client.__aexit__`. With `delivery=\"poll\"`, the same script raises `MCPError: Connection closed`.\n\nThe [events docs](https://github.com/PrefectHQ/fastmcp/blob/f85c06f2cfda6f37eca009d71d0dbecf394b7514/docs/servers/events.mdx#L408) say an unreachable server ends the subscription \"as it would end any other request\", so I expected the loop to raise, like poll does. As it is, a consumer can't tell a dead server from a stream that ended on purpose. I hit this restarting an events server I run for my internship search while a push client was watching it. Same result on 4.2.7a3, 3/3 runs.\n\n### Example Code\n\n```Python\nimport asyncio\nimport subprocess\nimport sys\n\nfrom pydantic import BaseModel\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp_events import EventsClientExtension, EventsExtension, subscribe_events\n\nmcp = FastMCP(\"demo\")\nevents = EventsExtension()\nmcp.add_extension(events)\n\n\n@events.event(\"tick\")\nclass Tick(BaseModel):\n    \"\"\"A tick.\"\"\"\n\n    n: int\n\n\n@mcp.tool\nasync def emit(n: int) -> str:\n    await events.emit(Tick(n=n), event_id=str(n))\n    return \"ok\"\n\n\nasync def main() -> None:\n    server = subprocess.Popen([sys.executable, __file__, \"serve\"], stderr=subprocess.DEVNULL)\n    await asyncio.sleep(3)\n    try:\n        async with Client(\n            \"http://127.0.0.1:8765/mcp\", extensions=[EventsClientExtension()]\n        ) as client:\n            events_iter = subscribe_events(client, \"tick\", delivery=\"push\").__aiter__()\n            first = asyncio.ensure_future(events_iter.__anext__())\n            await asyncio.sleep(1)\n            await client.call_tool(\"emit\", {\"n\": 1})\n            print(\"got\", (await first).data)\n\n            server.terminate()\n            server.wait()\n            try:\n                await events_iter.__anext__()\n            except StopAsyncIteration:\n                print(\"subscription ended with no error\")\n            except Exception as exc:\n                print(\"subscription raised\", repr(exc))\n    except Exception as exc:\n        print(\"Client exit raised\", repr(exc))\n    finally:\n        server.kill()\n\n\nif __name__ == \"__main__\":\n    if sys.argv[1:] == [\"serve\"]:\n        mcp.run(transport=\"http\", host=\"127.0.0.1\", port=8765, show_banner=False)\n    else:\n        asyncio.run(main())\n\n# output:\n# got {'n': 1}\n# subscription ended with no error\n# Client exit raised ConnectError('All connection attempts failed')\n#\n# with delivery=\"poll\", min_poll_interval=0.5 instead:\n# got {'n': 1}\n# subscription raised MCPError(-32000, 'Connection closed', None)\n# Client exit raised ConnectError('All connection attempts failed')\n```\n\n### Version Information\n\n```Text\nFastMCP version:                                                         4.2.7a2\nMCP version:                                                               2.3.0\nPython version:                                                          3.13.15\nPlatform:                                    macOS-26.6.2-arm64-arm-64bit-Mach-O\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/7033",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-02T20:49:06Z"
+}

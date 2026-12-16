@@ -1,0 +1,51 @@
+diff --git a/src/datamodel_code_generator/deprecations.py b/src/datamodel_code_generator/deprecations.py
+index 789f7799be..df3fb85615 100644
+--- a/src/datamodel_code_generator/deprecations.py
++++ b/src/datamodel_code_generator/deprecations.py
+@@ -395,8 +395,14 @@ def get_deprecation(deprecation_id: DeprecationId) -> Deprecation:
+     return DEPRECATIONS[deprecation_id]
+ 
+ 
+-def warn_deprecated(deprecation_id: DeprecationId, *, details: str | None = None) -> None:
+-    """Emit a warning from the central registry, naming the code that called the package (``_stacklevel_at_caller``)."""
++def warn_deprecated(
++    deprecation_id: DeprecationId, *, stacklevel: int | None = None, details: str | None = None
++) -> None:
++    """Emit a warning from the central registry.
++
++    The warning names the code that called the package (``_stacklevel_at_caller``), or the frame ``stacklevel`` gives
++    as ``warnings.warn`` counts it when a caller passes one.
++    """
+     if (deprecation := get_deprecation(deprecation_id)).status == "scheduled":
+         return
+     seen = _CLI_MIGRATION_WARNINGS.get() if deprecation_id in _MIGRATION_WARNINGS else None
+@@ -406,7 +412,7 @@ def warn_deprecated(deprecation_id: DeprecationId, *, details: str | None = None
+     warnings.warn(
+         message,
+         _WARNING_CATEGORIES[deprecation.warning_category],
+-        stacklevel=_stacklevel_at_caller(),
++        stacklevel=_stacklevel_at_caller() if stacklevel is None else stacklevel,
+     )
+     if seen is not None:
+         seen.add(deprecation_id)
+diff --git a/tests/test_deprecations.py b/tests/test_deprecations.py
+index 7f86818f53..55e0fd1ff9 100644
+--- a/tests/test_deprecations.py
++++ b/tests/test_deprecations.py
+@@ -150,6 +150,16 @@ def test_warn_deprecated_points_to_caller() -> None:
+     assert Path(recorded_warnings[0].filename).name == "test_deprecations.py"
+ 
+ 
++def test_warn_deprecated_takes_an_explicit_stacklevel() -> None:
++    """A caller that passes ``stacklevel`` gets the frame it names, as before notices named the caller."""
++    with warnings.catch_warnings(record=True) as recorded_warnings:
++        warnings.simplefilter("always")
++        warn_deprecated("cli.parent-scoped-naming", stacklevel=1)
++
++    assert len(recorded_warnings) == 1
++    assert Path(recorded_warnings[0].filename).name == "deprecations.py"
++
++
+ def test_dependency_notice_release_comparisons() -> None:
+     """Numeric boundaries include prereleases without changing local/postrelease ordering."""
+     from datamodel_code_generator.deprecations import _dependency_version_is_legacy

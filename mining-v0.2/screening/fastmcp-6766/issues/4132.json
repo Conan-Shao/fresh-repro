@@ -1,0 +1,53 @@
+{
+ "number": 4132,
+ "title": "Server spans lose HTTP parent when MCP trace context is also present (dual-parent / link scenario)",
+ "body": "When FastMCP runs behind an OTEL-instrumented HTTP framework (e.g. Starlette, FastAPI with `opentelemetry-instrumentation-starlette`), each incoming HTTP request creates an HTTP span. If the MCP client also propagates a `traceparent` in `_meta`, the server-side MCP operation span has two candidate parents:\n\n1. The **ambient HTTP request span** from the outer transport layer  \n2. The **MCP `traceparent`** from the MCP client's trace\n\nA span can only have one `parent`. Today FastMCP uses the MCP `_meta` context as the parent (correct for end-to-end MCP traces). This means the ambient HTTP span is silently dropped from the span hierarchy.\n\n## The spec-correct approach\n\nOpenTelemetry's [Links](https://opentelemetry.io/docs/specs/otel/trace/api/#specifying-links) are designed for exactly this fan-in pattern (also used for Kafka consumers, pub/sub, batch jobs, etc.). The right model is:\n\n- **Parent**: MCP `traceparent` from `_meta` (the MCP client owns the logical trace)\n- **Link**: ambient HTTP request span (the transport context is preserved but not the primary trace)\n\n## What was implemented in PR #4046\n\nThe PR stored the ambient HTTP span context in the ASGI scope during request dispatch:\n\n```python\n# In StreamableHTTPASGIApp.__call__:\nambient_span_context = trace.get_current_span().get_span_context()\nif ambient_span_context.is_valid:\n    scope[AMBIENT_SPAN_CONTEXT_SCOPE_KEY] = ambient_span_context\n```\n\nThen in `_get_parent_trace_context()` it checked whether the resolved MCP parent differed from the ambient HTTP span and, if so, recorded the HTTP span as a `Link`:\n\n```python\nif ambient_span_context.is_valid and parent_span_context != ambient_span_context:\n    return parent_context, [Link(ambient_span_context)]\n```\n\n## Why it was deferred\n\nThis scenario only arises when all three conditions are simultaneously true:\n1. HTTP transport (not stdio)\n2. Another OTEL-instrumented framework wrapping FastMCP\n3. MCP client is also propagating trace context in `_meta`\n\nThe implementation added meaningful complexity (ASGI scope plumbing, a new constant, changes to `_get_parent_trace_context` signature) for a fairly narrow edge case. We removed it from PR #4046 to keep the initial interop feature minimal.\n\n## When to revisit\n\nThis is worth implementing when there is concrete user demand — e.g. someone running FastMCP mounted in a FastAPI app with starlette-instrumentation and distributed tracing active. At that point the Link approach is the right solution and the implementation in PR #4046 is a reasonable starting point.\n\n## Related\n\n- PR #4046 (telemetry interop mode) — removed this implementation",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/4132",
+ "labels": [
+  {
+   "id": 7818657029,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc9BQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/enhancement",
+   "name": "enhancement",
+   "color": "C2E0C6",
+   "default": true,
+   "description": "Improvement to existing functionality. For issues and smaller PR improvements.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8624959423,
+   "node_id": "LA_kwDONWxnec8AAAACAhZvvw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/http",
+   "name": "http",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to HTTP transport, networking, or web server functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-05-13T16:30:59Z"
+}

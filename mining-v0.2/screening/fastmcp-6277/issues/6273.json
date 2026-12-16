@@ -1,0 +1,31 @@
+{
+ "number": 6273,
+ "title": "mask_error_details does not mask prompt handler exceptions",
+ "body": "With `mask_error_details=True`, an exception raised inside a prompt handler still reaches the client with its message intact.\n\n**Versions:** FastMCP 4.1.4 and 4.1.5, MCP Python SDK 2.3.0.\n\n```python\nimport asyncio\nfrom fastmcp import FastMCP, Client\n\nmcp = FastMCP(\"demo\", mask_error_details=True)\n\n@mcp.prompt\ndef render(topic: str) -> str:\n    raise RuntimeError(\"INTERNAL_DETAIL\")\n\nasync def main():\n    async with Client(mcp) as client:\n        try:\n            await client.get_prompt(\"render\", {\"topic\": \"x\"})\n        except Exception as exc:\n            print(exc)  # message contains INTERNAL_DETAIL\n\nasyncio.run(main())\n```\n\n**Expected:** a generic error, as masking gives for tool handlers.\n**Actual:** error code -32603, and the message contains `INTERNAL_DETAIL`. The handler runs once.\n\nThe docs say masking covers prompt functions, so this looks like a gap rather than intended behaviour. Happy to be told otherwise.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6273",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-03T04:40:09Z"
+}

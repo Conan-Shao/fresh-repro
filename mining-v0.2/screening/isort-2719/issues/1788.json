@@ -1,0 +1,40 @@
+{
+ "number": 1788,
+ "title": "Always ignore symlinks that point outside of the current VCS project",
+ "body": "#1772 fixed errors from trying to ask git about files outside its knowledge by ignoring these kind of external links, but did not stop isort from continuing to follow, and possibly edit, these files.\r\n\r\nI think that when users have these kind of links, they don't expect them to be followed. Symlinks that point within the same project should probably continue to be followed. This has already been an issue to users running either the Spack package manager or the Bazel build tool.\r\nThis would also help in aligning running isort with black. Since black never follows these sorts of links, a project that had them and wanted isort to check the same files would have to pass each link as an extra ignore path in addition to those being kept in sync with black.\r\n\r\nTo properly make this change universally I think there are multiple places isort will have to look for links and check if they are external or internal. At least `files.py` but also `main.py` and `api.py`; it partially depends on if isort should support following an external link if it is explicitly passed in by the user. Additionally, the check for links in `_check_folder_gitignore()` is _probably_ not needed once this is a default check on all paths.\r\n\r\n> Also, some food for thought, black will ignore any file that is on the other side of a symlink that points outside of the project's root. It might be good for isort to take the same line and always ignore these sorts of files.\r\n> isort does have an older userbase, and works in more than just git repositories, so this might break some workflows though.\r\n\r\n_Originally posted by @ucodery in https://github.com/PyCQA/isort/issues/1772#issuecomment-873826801_",
+ "html_url": "https://github.com/PyCQA/isort/issues/1788",
+ "labels": [
+  {
+   "id": 54703434,
+   "node_id": "MDU6TGFiZWw1NDcwMzQzNA==",
+   "url": "https://api.github.com/repos/PyCQA/isort/labels/enhancement",
+   "name": "enhancement",
+   "color": "a2eeef",
+   "default": true,
+   "description": "New feature or request",
+   "archived_at": "2026-09-25T20:14:39Z",
+   "archived_by": {
+    "login": "DanielNoord",
+    "id": 13665637,
+    "node_id": "MDQ6VXNlcjEzNjY1NjM3",
+    "avatar_url": "https://avatars.githubusercontent.com/u/13665637?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/DanielNoord",
+    "html_url": "https://github.com/DanielNoord",
+    "followers_url": "https://api.github.com/users/DanielNoord/followers",
+    "following_url": "https://api.github.com/users/DanielNoord/following{/other_user}",
+    "gists_url": "https://api.github.com/users/DanielNoord/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/DanielNoord/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/DanielNoord/subscriptions",
+    "organizations_url": "https://api.github.com/users/DanielNoord/orgs",
+    "repos_url": "https://api.github.com/users/DanielNoord/repos",
+    "events_url": "https://api.github.com/users/DanielNoord/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/DanielNoord/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+   }
+  }
+ ],
+ "created_at": "2021-07-20T19:42:33Z"
+}

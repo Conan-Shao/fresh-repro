@@ -1,0 +1,193 @@
+diff --git a/sqlglot/dialects/doris.py b/sqlglot/dialects/doris.py
+index 31139bd564..090083e470 100644
+--- a/sqlglot/dialects/doris.py
++++ b/sqlglot/dialects/doris.py
+@@ -63,6 +63,7 @@ class Tokenizer(MySQL.Tokenizer):
+             "IPV4": TokenType.IPV4,
+             "IPV6": TokenType.IPV6,
+             "LARGEINT": TokenType.INT128,
++            "REFRESH": TokenType.REFRESH,
+             "TIMESTAMP": TokenType.DATETIME,
+         }
+ 
+diff --git a/sqlglot/expressions/core.py b/sqlglot/expressions/core.py
+index 32452319d9..8382089dd3 100644
+--- a/sqlglot/expressions/core.py
++++ b/sqlglot/expressions/core.py
+@@ -1620,6 +1620,8 @@ class Refresh(Expression):
+         "partition_end": False,
+         "force": False,
+         "mode": False,
++        "method": False,
++        "partitions": False,
+     }
+ 
+ 
+diff --git a/sqlglot/generator.py b/sqlglot/generator.py
+index 2012a7c0c8..de033f177c 100644
+--- a/sqlglot/generator.py
++++ b/sqlglot/generator.py
+@@ -5646,11 +5646,14 @@ def forin_sql(self, expression: exp.ForIn) -> str:
+         expression_sql = self.sql(expression, "expression")
+         return f"FOR {this} DO {expression_sql}"
+ 
+-    @unsupported_args("partition_start", "partition_end", "force", "mode")
+     def refresh_sql(self, expression: exp.Refresh) -> str:
+         this = self.sql(expression, "this")
+         kind = "" if isinstance(expression.this, exp.Literal) else f"{expression.text('kind')} "
+-        return f"REFRESH {kind}{this}"
++        return f"REFRESH {kind}{this}{self.refresh_options(expression)}"
++
++    @unsupported_args("partition_start", "partition_end", "force", "mode", "method", "partitions")
++    def refresh_options(self, expression: exp.Refresh) -> str:
++        return ""
+ 
+     def toarray_sql(self, expression: exp.ToArray) -> str:
+         arg = expression.this
+diff --git a/sqlglot/generators/doris.py b/sqlglot/generators/doris.py
+index 95f1d8464b..fd6e3e5ed0 100644
+--- a/sqlglot/generators/doris.py
++++ b/sqlglot/generators/doris.py
+@@ -817,6 +817,20 @@ def partitionedbyproperty_sql(self, expression: exp.PartitionedByProperty) -> st
+             return f"PARTITION BY ({self.expressions(this, flat=True)})"
+         return f"PARTITION BY ({self.sql(this)})"
+ 
++    @unsupported_args("partition_start", "partition_end", "force", "mode")
++    def refresh_options(self, expression: exp.Refresh) -> str:
++        if expression.text("kind") != "MATERIALIZED VIEW":
++            return ""
++        if partitions := self.expressions(expression, key="partitions", flat=True):
++            return f" PARTITIONS({partitions})"
++        if method := expression.text("method"):
++            return f" {method}"
++
++        self.unsupported(
++            "Doris requires a refresh method or partition list for a materialized view"
++        )
++        return " AUTO"
++
+     def table_sql(self, expression: exp.Table, sep: str = " AS ") -> str:
+         """Override table_sql to avoid AS keyword in UPDATE and DELETE statements."""
+         ancestor = expression.find_ancestor(exp.Update, exp.Delete, exp.Select)
+diff --git a/sqlglot/generators/starrocks.py b/sqlglot/generators/starrocks.py
+index a75913133e..38810fdd54 100644
+--- a/sqlglot/generators/starrocks.py
++++ b/sqlglot/generators/starrocks.py
+@@ -13,7 +13,7 @@
+     property_sql,
+     var_map_sql,
+ )
+-from sqlglot.generator import Generator
++from sqlglot.generator import Generator, unsupported_args
+ from sqlglot.generators.mysql import MySQLGenerator
+ 
+ 
+@@ -382,9 +382,8 @@ def refreshtriggerproperty_sql(self, expression: exp.RefreshTriggerProperty) ->
+ 
+         return f"REFRESH{method}{kind}{starts}{every}"
+ 
+-    def refresh_sql(self, expression: exp.Refresh) -> str:
+-        this = self.sql(expression, "this")
+-        kind = "" if isinstance(expression.this, exp.Literal) else f"{expression.text('kind')} "
++    @unsupported_args("method", "partitions")
++    def refresh_options(self, expression: exp.Refresh) -> str:
+         partition_start = self.sql(expression, "partition_start")
+         partition_end = self.sql(expression, "partition_end")
+         partition = (
+@@ -394,7 +393,7 @@ def refresh_sql(self, expression: exp.Refresh) -> str:
+         mode = self.sql(expression, "mode")
+         mode = f" WITH {mode} MODE" if mode else ""
+ 
+-        return f"REFRESH {kind}{this}{partition}{force}{mode}"
++        return f"{partition}{force}{mode}"
+ 
+     def datediff_sql(self, expression: exp.DateDiff) -> str:
+         # DATEDIFF compares only the date parts, whereas DATE_DIFF counts elapsed units
+diff --git a/sqlglot/parsers/doris.py b/sqlglot/parsers/doris.py
+index 94f23f0ddb..e80e29d3f8 100644
+--- a/sqlglot/parsers/doris.py
++++ b/sqlglot/parsers/doris.py
+@@ -5,7 +5,7 @@
+ from sqlglot import exp, parser
+ from sqlglot.dialects.dialect import build_array_lambda_func, build_date_delta_with_interval
+ from sqlglot.errors import ParseError
+-from sqlglot.helper import seq_get
++from sqlglot.helper import ensure_list, seq_get
+ from sqlglot.parsers.mysql import MySQLParser
+ from sqlglot.tokens import TokenType
+ 
+@@ -242,6 +242,37 @@ def _parse_partition_range_value(self) -> exp.Expr | None:
+     def _parse_build_property(self) -> exp.BuildProperty:
+         return self.expression(exp.BuildProperty(this=self._parse_var(upper=True)))
+ 
++    def _parse_refresh(self) -> exp.Refresh | exp.Command:
++        if not self._match_text_seq("MATERIALIZED", "VIEW"):
++            return super()._parse_refresh()
++
++        this = self._parse_table_parts()
++        method = None
++        partitions = None
++        if self._match_texts(("AUTO", "COMPLETE")):
++            method = self._prev.text.upper()
++        elif self._match_texts(("PARTITION", "PARTITIONS")):
++
++            def parse_partition_name() -> exp.Expr | None:
++                name = self._parse_id_var(any_token=False)
++                if name is None:
++                    self.raise_error("Expected a partition name")
++                return name
++
++            if (
++                self._prev.token_type == TokenType.PARTITION
++                and self._curr.token_type != TokenType.L_PAREN
++            ):
++                partitions = ensure_list(parse_partition_name())
++            else:
++                partitions = self._parse_wrapped_csv(parse_partition_name)
++        else:
++            self.raise_error("Expected AUTO, COMPLETE, or a partition list")
++
++        return self.expression(
++            exp.Refresh(this=this, kind="MATERIALIZED VIEW", method=method, partitions=partitions)
++        )
++
+     def _parse_refresh_property(self) -> exp.RefreshTriggerProperty:
+         method = self._parse_var(upper=True)
+ 
+diff --git a/tests/dialects/test_doris.py b/tests/dialects/test_doris.py
+index 92a0484b7b..e83b6fc239 100644
+--- a/tests/dialects/test_doris.py
++++ b/tests/dialects/test_doris.py
+@@ -650,3 +650,32 @@ def test_materialized_view_properties(self):
+         self.validate_identity(
+             "CREATE MATERIALIZED VIEW mv BUILD DEFERRED REFRESH AUTO ON SCHEDULE EVERY 10 MINUTE AS SELECT 1"
+         )
++
++    def test_refresh_materialized_view(self):
++        prefix = "REFRESH MATERIALIZED VIEW db.mv"
++        for clause in ("AUTO", "COMPLETE", "PARTITIONS(p1, `p-2`)"):
++            sql = f"{prefix} {clause}"
++            with self.subTest(clause=clause):
++                self.validate_all(
++                    sql,
++                    write={"doris": sql, "starrocks": UnsupportedError, "trino": UnsupportedError},
++                )
++
++        self.validate_identity(f"{prefix} PARTITION p1", f"{prefix} PARTITIONS(p1)")
++        self.validate_identity(f"{prefix} PARTITION (p1, p2)", f"{prefix} PARTITIONS(p1, p2)")
++        self.validate_all(f"{prefix} AUTO", read={"trino": prefix})
++        self.validate_identity("REFRESH TABLE db.t")
++        for clause in (
++            "",
++            "PARTITIONS()",
++            "PARTITION",
++            "PARTITIONS p1",
++            "PARTITIONS(p1,)",
++            "AUTO COMPLETE",
++        ):
++            with self.subTest(clause=clause), self.assertRaises(ParseError):
++                self.parse_one(f"{prefix} {clause}")
++
++        for sql in (prefix, f"{prefix} WITH SYNC MODE", f"{prefix} FORCE"):
++            with self.subTest(sql=sql), self.assertRaises(UnsupportedError):
++                parse_one(sql, read="starrocks").sql("doris", unsupported_level=ErrorLevel.RAISE)

@@ -1,0 +1,20 @@
+{
+ "number": 6302,
+ "title": "A supporting file named `SKILL.md` in a subfolder is listed as a separate skill and makes `sync_skills()` fail",
+ "body": "### What happened?\n\nSkill `a` ships a supporting file at `sub/SKILL.md` (for example a template in a skill-authoring skill). `Skill(...)` accepts it. Served with `SkillCatalogProvider`, or as a folder with `SkillsDirectoryProvider(root, experimental_skills=True)`, `list_skill_summaries()` reports a second skill `a/sub`, and `sync_skills()` raises and installs nothing, not even `a`. The catalog server fails with `Resource not found: 'skill://a/sub/_manifest'`, the folder server with `SKILL.md must begin with YAML frontmatter`.\n\nI expected one skill, `a`, listed and installed with `sub/SKILL.md` as one of its files. The docs say \"`sync_skills()` reads every skill a server lists and writes each one into a local folder\". On 4.1.6 the folder variant also lists `a/sub`, but `sync_skills()` still installs `a` without an error; the `Skill` class is not in 4.1.6.\n\nFound with an automated property-based tester. This report was written with AI assistance.\n\n### Example Code\n\n```Python\nimport asyncio\nimport tempfile\nfrom pathlib import Path\n\nfrom fastmcp import Client, FastMCP, Skill\nfrom fastmcp.server.providers.skills import SkillsDirectoryProvider\nfrom fastmcp.skills.provider import SkillCatalogProvider\nfrom fastmcp.utilities.skills import list_skill_summaries, sync_skills\n\n# Skill \"a\" ships a template file at sub/SKILL.md\nskill = Skill(name=\"a\", description=\"d\", instructions=\"Hi\", files={\"sub/SKILL.md\": \"x\"})\ncatalog = FastMCP(\"catalog\", providers=[SkillCatalogProvider([skill])])\n\n# The same skill as a folder\nroot = Path(tempfile.mkdtemp())\n(root / \"a\" / \"sub\").mkdir(parents=True)\n(root / \"a\" / \"SKILL.md\").write_text(\"---\\nname: a\\ndescription: d\\n---\\nHi\\n\")\n(root / \"a\" / \"sub\" / \"SKILL.md\").write_text(\"x\")\nfolder = FastMCP(\"folder\", providers=[SkillsDirectoryProvider(root, experimental_skills=True)])\n\n\nasync def main():\n    for server in (catalog, folder):\n        async with Client(server) as client:\n            names = [s.name for s in await list_skill_summaries(client)]\n            try:\n                await sync_skills(client, Path(tempfile.mkdtemp()))\n                result = \"ok\"\n            except Exception as e:\n                result = f\"{type(e).__name__}: {e}\"\n            print(f\"{server.name}: listed {names}, sync_skills -> {result}\")\n\n\nasyncio.run(main())\n```\n\nOutput:\n\n```\ncatalog: listed ['a', 'a/sub'], sync_skills -> MCPError: Resource not found: 'skill://a/sub/_manifest'\nfolder: listed ['a', 'a/sub'], sync_skills -> ValueError: SKILL.md must begin with YAML frontmatter\n```\n\n### Version Information\n\n```Text\nFastMCP version:   main at f32d524c (4.2.0.dev0); 4.1.6 has no fastmcp.Skill\nMCP version:       2.3.0\nPython version:    3.12.15\nPlatform:          macOS-26.7-arm64-arm-64bit\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6302",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-03T20:46:22Z"
+}

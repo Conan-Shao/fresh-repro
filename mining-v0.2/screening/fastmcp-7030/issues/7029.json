@@ -1,0 +1,42 @@
+{
+ "number": 7029,
+ "title": "EventsExtension.emit stores non-object payloads that break replay",
+ "body": "### What happened?\n\n`EventsExtension.emit()` accepts a registered Pydantic model that serializes to a list, string or scalar and appends it to the event log. The Events protocol requires `EventOccurrence.data` to be an object. Subsequent polls from a valid earlier cursor fail while replaying that stored occurrence.\n\nThis can happen with a `RootModel` or a custom `model_serializer`. The emitter should receive a clear `ValueError` before the event is stored, leaving replay healthy. Object-valued root models and serializers should remain supported.\n\n### Example Code\n\n```python\nimport asyncio\nfrom pydantic import RootModel\nfrom fastmcp import Client, FastMCP\nfrom fastmcp_events import EventsClientExtension, EventsExtension, poll_events_mcp\n\nserver = FastMCP(\"Events\")\nevents = EventsExtension()\nserver.add_extension(events)\n\n@events.event(\"batch.ready\")\nclass Batch(RootModel[list[int]]):\n    pass\n\nasync def main():\n    async with Client(server, extensions=[EventsClientExtension()]) as client:\n        start = await poll_events_mcp(client, \"batch.ready\")\n        await events.emit(Batch([1, 2]))  # Actual: accepted and stored.\n        await poll_events_mcp(client, \"batch.ready\", cursor=start.cursor)\n\nasyncio.run(main())\n# Actual: MCPError: Invalid request parameters\n# Repeating that valid poll fails again on the same stored occurrence.\n# Expected: emit raises ValueError for non-object serialized data before append.\n```\n\nThe [current Events specification](https://github.com/modelcontextprotocol/ext-events/blob/c77b84395eff0ae32f53b0516c2214fe276ed050/specification/beta/events/events.mdx#L216) defines `data` as an object; FastMCP's own occurrence model also declares a dictionary. This report concerns the actual serialized value, not a blanket restriction on RootModel classes or on schema keywords.\n\n### Version Information\n\nUnmodified upstream main `a2d00ec383679cb42ad6ad76d9632e3cfbfc7e01`, Python 3.12.14, MCP 2.3.0. Focused baseline: 4 failed / 2 passed. Object root/serializer controls pass; a conditional serializer demonstrates that a rejected emission must not affect later valid events.\n\n🤖 Prepared with OpenAI Codex.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/7029",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 9858876044,
+   "node_id": "LA_kwDONWxnec8AAAACS6KCjA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/provider",
+   "name": "provider",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP Provider class",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-02T20:33:07Z"
+}

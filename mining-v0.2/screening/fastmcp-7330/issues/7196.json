@@ -1,0 +1,42 @@
+{
+ "number": 7196,
+ "title": "`fastmcp list` / `call` / `generate-cli` can't find `fastmcp` when the venv isn't activated",
+ "body": "### What happened?\n\nRan into this trying the CLI from a fresh venv without activating it, which I do all the time in scripts (`.venv/bin/fastmcp ...`). `inspect` works fine, but anything that connects to a `.py` server dies saying it can't find `fastmcp`, even though that's literally the binary I just ran.\n\nThen, with the venv's `bin` not on PATH:\n\n```console\n$ .venv/bin/fastmcp list server.py\nError: Client failed to connect: [Errno 2] No such file or directory: 'fastmcp'\n\n$ .venv/bin/fastmcp call server.py add a=2 b=3\nError: Client failed to connect: [Errno 2] No such file or directory: 'fastmcp'\n\n$ .venv/bin/fastmcp generate-cli server.py\nError: Could not connect: Client failed to connect: [Errno 2] No such file or directory: 'fastmcp'\n\n$ .venv/bin/fastmcp inspect server.py   # this one works\nServer\n  Name:         demo\n  ...\n```\n\nAll three exit 1. Put `.venv/bin` on PATH and the exact same commands work, so it's not the server file.\n\nPretty sure the cause is in `fastmcp/cli/client.py`: for a `.py` spec it builds `StdioTransport(command=\"fastmcp\", args=[\"run\", ...])`, so the child process is looked up on PATH instead of reusing the current executable. There are a few other spots doing the same bare `\"fastmcp\"` spawn (the `--reload` paths in `cli.py` look similar). Using `sys.executable` with `-m` style invocation, or resolving the sibling entry point next to `sys.executable`, would make the unactivated case work. It would also avoid silently picking up some other `fastmcp` version that happens to be on PATH, which is arguably worse than the error.\n\n### Example Code\n\n```Python\nMinimal server:\n\n\nfrom fastmcp import FastMCP\n\nmcp = FastMCP(\"demo\")\n\n@mcp.tool\ndef add(a: int, b: int) -> int:\n    \"\"\"Add two numbers.\"\"\"\n    return a + b\n```\n\n### Version Information\n\n```Text\nEnvironment:\n\n\nFastMCP version: 4.2.8\nMCP version:     2.3.0\nPython version:  3.12.3\nPlatform:        Linux x86_64\n\n\nInstalled with plain `pip install fastmcp` into a fresh venv. Happy to test a fix if someone points me at the right place to change it.\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/7196",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-10T03:04:27Z"
+}

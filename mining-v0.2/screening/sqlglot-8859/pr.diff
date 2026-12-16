@@ -1,0 +1,59 @@
+diff --git a/sqlglot/optimizer/eliminate_joins.py b/sqlglot/optimizer/eliminate_joins.py
+index cd648d9be3..94cb98ba47 100644
+--- a/sqlglot/optimizer/eliminate_joins.py
++++ b/sqlglot/optimizer/eliminate_joins.py
+@@ -84,7 +84,11 @@ def _is_joined_on_all_unique_outputs(scope: Scope, join: exp.Join) -> bool:
+         return False
+ 
+     _, join_keys, _ = join_condition(join)
+-    remaining_unique_outputs = unique_outputs - {c.name for c in join_keys}
++
++    # we check for columns because transformations such as CAST can map distinct values to the same join key
++    remaining_unique_outputs = unique_outputs - {
++        c.name for c in join_keys if isinstance(c, exp.Column)
++    }
+     return not remaining_unique_outputs
+ 
+ 
+diff --git a/tests/test_optimizer.py b/tests/test_optimizer.py
+index 7dfef6d6db..283ea52059 100644
+--- a/tests/test_optimizer.py
++++ b/tests/test_optimizer.py
+@@ -2149,6 +2149,37 @@ def test_eliminate_joins(self):
+             pretty=True,
+         )
+ 
++    def test_eliminate_joins_casted_key(self):
++        for cast in ("CAST", "TRY_CAST"):
++            for distinct, group in (("DISTINCT", ""), ("", "GROUP BY events.occurred_at")):
++                for condition in (
++                    f"days.day = {cast}(event_times.occurred_at AS DATE)",
++                    f"{cast}(event_times.occurred_at AS DATE) = days.day",
++                ):
++                    sql = f"""
++                        SELECT days.day
++                        FROM (VALUES (DATE '2026-10-30'), (DATE '2026-10-31')) AS days(day)
++                        LEFT JOIN (
++                            SELECT {distinct} events.occurred_at
++                            FROM (VALUES
++                                (TIMESTAMP '2026-10-30 09:00:00'),
++                                (TIMESTAMP '2026-10-30 18:00:00')
++                            ) AS events(occurred_at)
++                            {group}
++                        ) AS event_times ON {condition}
++                        ORDER BY days.day
++                    """
++                    expected = self.conn.execute(sql).fetchall()
++                    self.assertEqual(len(expected), 3)
++                    for rule in (optimizer.eliminate_joins.eliminate_joins, optimizer.optimize):
++                        with self.subTest(
++                            cast=cast, distinct=distinct, condition=condition, rule=rule
++                        ):
++                            optimized = rule(parse_one(sql, read="duckdb"))
++                            self.assertEqual(
++                                self.conn.execute(optimized.sql("duckdb")).fetchall(), expected
++                            )
++
+     def test_eliminate_ctes(self):
+         self.check_file(
+             "eliminate_ctes",

@@ -1,0 +1,31 @@
+{
+ "number": 5746,
+ "title": "Proxy's sampling relay replaces the client's model, stop reason and non-text content",
+ "body": "### What happened?\n\nWhen a backend behind a proxy sends `sampling/createMessage`, the proxy relays the request to its own client, but it doesn't return that client's answer unchanged:\n\n- `model` is always `\"fastmcp-client\"`.\n- `stopReason` is dropped.\n- Any non-text content, such as an image, becomes an empty text block.\n\nThe same backend gets the real answer when the client connects to it directly. The proxy also doesn't forward `includeContext` and `metadata` from the backend's request; `stopSequences` was just fixed in #5502.\n\n### Example Code\n\n```python\nimport asyncio\n\nfrom mcp import CreateMessageResult\nfrom mcp_types import ImageContent, SamplingMessage, TextContent\n\nfrom fastmcp import Client, Context, FastMCP\nfrom fastmcp.server import create_proxy\n\nbackend = FastMCP(\"Backend\")\n\n\n@backend.tool\nasync def sample(context: Context) -> dict:\n    # A handshake-era backend asking its client to sample.\n    result = await context.session.create_message(\n        messages=[SamplingMessage(role=\"user\", content=TextContent(type=\"text\", text=\"hi\"))],\n        max_tokens=10,\n        related_request_id=context.origin_request_id,\n    )\n    return {\"model\": result.model, \"stop_reason\": result.stop_reason, \"content\": result.content.type}\n\n\nanswer = CreateMessageResult(\n    role=\"assistant\",\n    model=\"claude-sonnet-5-5\",\n    content=ImageContent(type=\"image\", data=\"aGVsbG8=\", mimeType=\"image/png\"),\n    stopReason=\"endTurn\",\n)\n\n\nasync def demo():\n    for name, server in [(\"direct\", backend), (\"proxied\", create_proxy(backend))]:\n        async with Client(server, mode=\"legacy\", sampling_handler=lambda *a: answer) as client:\n            print(name, (await client.call_tool(\"sample\", {})).data)\n    # direct  {'model': 'claude-sonnet-5-5', 'stop_reason': 'endTurn', 'content': 'image'}\n    # proxied {'model': 'fastmcp-client', 'stop_reason': None, 'content': 'text'}\n\n\nif __name__ == \"__main__\":\n    asyncio.run(demo())\n```\n\n### Version Information\n\n```Text\nFastMCP version:                                 4.1.1.dev2+e2fcc412\nMCP version:                                                   2.0.0\nPython version:                                               3.12.5\nPlatform:                               macOS-26.6.2-arm64-arm-64bit\nFastMCP root path: /Users/aarnavnoble/Documents/fastmcp/fastmcp_slim\n```\n\n🤖 Generated with Claude Code. I have a fix with tests ready and will open a PR for it.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5746",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-15T02:47:16Z"
+}

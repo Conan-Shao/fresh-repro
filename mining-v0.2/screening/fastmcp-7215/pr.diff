@@ -1,0 +1,219 @@
+diff --git a/docs/servers/transforms/code-mode.mdx b/docs/servers/transforms/code-mode.mdx
+index 671cfbc247..5ff599f9be 100644
+--- a/docs/servers/transforms/code-mode.mdx
++++ b/docs/servers/transforms/code-mode.mdx
+@@ -297,6 +297,8 @@ code_mode = CodeMode(
+ mcp = FastMCP("Server", transforms=[code_mode])
+ ```
+ 
++Custom names matter when one of your own tools shares a name with a CodeMode tool. A backend tool named `search`, `get_schema`, or `execute` still appears in discovery, but CodeMode's tool owns that name, so `call_tool("search", ...)` inside `execute` raises an error that names the clash. Rename your tool, or give CodeMode's tool another name as shown above.
++
+ ## Sandbox Configuration
+ 
+ The sandbox controls the Python environment used by the code submitted to `execute`. Calls to `call_tool()` dispatch registered tools through FastMCP in the current request context, with the same authorization checks as a normal tool call. Those tool functions run in the server environment and retain their configured access to files, networks, and other resources.
+diff --git a/fastmcp_slim/fastmcp/experimental/transforms/code_mode.py b/fastmcp_slim/fastmcp/experimental/transforms/code_mode.py
+index 891d85abd6..0f11cf5920 100644
+--- a/fastmcp_slim/fastmcp/experimental/transforms/code_mode.py
++++ b/fastmcp_slim/fastmcp/experimental/transforms/code_mode.py
+@@ -3,6 +3,7 @@
+ import json
+ import sys
+ from collections.abc import Awaitable, Callable, Sequence
++from contextvars import ContextVar
+ from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol
+ 
+ if TYPE_CHECKING:
+@@ -678,6 +679,11 @@ def __init__(
+         )
+         self._built_discovery_tools: list[Tool] | None = None
+         self._cached_execute_tool: Tool | None = None
++        # Collects the meta-tools `get_tool` serves while `_shadowing_meta_tool`
++        # resolves a name, so the check follows the server's own lookup path.
++        self._meta_tool_hits: ContextVar[list[str] | None] = ContextVar(
++            f"_code_mode_meta_tool_hits_{id(self)}", default=None
++        )
+ 
+     def _build_discovery_tools(self) -> list[Tool]:
+         if self._built_discovery_tools is None:
+@@ -698,12 +704,38 @@ async def get_tool(
+         *,
+         version: VersionSpec | None = None,
+     ) -> Tool | None:
++        meta_tool = self._get_meta_tool(name)
++        if meta_tool is not None:
++            hits = self._meta_tool_hits.get()
++            if hits is not None:
++                hits.append(meta_tool.name)
++            return meta_tool
++        return await call_next(name, version=version)
++
++    def _get_meta_tool(self, name: str) -> Tool | None:
+         for tool in self._build_discovery_tools():
+             if tool.name == name:
+                 return tool
+         if name == self.execute_tool_name:
+             return self._get_execute_tool()
+-        return await call_next(name, version=version)
++        return None
++
++    async def _shadowing_meta_tool(self, ctx: Context, name: str) -> str | None:
++        """Return the meta-tool a server-level call to `name` would reach.
++
++        Catalog names are server-level: transforms added after CodeMode (a
++        `Namespace`, say) have already renamed them. Resolving the name through
++        the server walks those transforms back down to CodeMode's layer, so a
++        backend tool clashes only when CodeMode would actually serve its own
++        tool in its place.
++        """
++        hits: list[str] = []
++        token = self._meta_tool_hits.set(hits)
++        try:
++            await ctx.fastmcp.get_tool(name)
++        finally:
++            self._meta_tool_hits.reset(token)
++        return hits[0] if hits else None
+ 
+     def _build_execute_description(self) -> str:
+         if self.execute_description is not None:
+@@ -749,6 +781,15 @@ async def call_tool(tool_name: str, params: dict[str, Any]) -> Any:
+                 tool = transform._find_tool(tool_name, backend_tools)
+                 if tool is None:
+                     raise NotFoundError(f"Unknown tool: {tool_name}")
++                meta_name = await transform._shadowing_meta_tool(ctx, tool.name)
++                if meta_name is not None:
++                    raise ToolError(
++                        f"call_tool({tool_name!r}) can't reach the backend tool "
++                        f"{tool.name!r}: CodeMode's own {meta_name!r} tool uses "
++                        "that name. Rename the backend tool, or give CodeMode's "
++                        "tool another name (Search(name=...), "
++                        "GetSchemas(name=...), or execute_tool_name=...)."
++                    )
+ 
+                 try:
+                     result = await ctx.fastmcp.call_tool(tool.name, params)
+diff --git a/tests/experimental/transforms/test_code_mode.py b/tests/experimental/transforms/test_code_mode.py
+index 68a4fe6f9b..e85aa1c6e2 100644
+--- a/tests/experimental/transforms/test_code_mode.py
++++ b/tests/experimental/transforms/test_code_mode.py
+@@ -19,6 +19,7 @@
+     _ensure_async,
+ )
+ from fastmcp.server.context import Context
++from fastmcp.server.transforms.namespace import Namespace
+ from fastmcp.tools.base import Tool, ToolResult
+ 
+ requires_monty = pytest.mark.skipif(
+@@ -595,6 +596,113 @@ def ping() -> str:
+     assert _unwrap_result(result) == {"result": "pong"}
+ 
+ 
++@pytest.mark.parametrize(
++    ("name", "params"),
++    [
++        ("search", {"query": "invoices"}),
++        ("get_schema", {"tools": ["search"]}),
++        ("execute", {"sql": "SELECT 1"}),
++    ],
++)
++async def test_code_mode_call_tool_names_meta_tool_clash(
++    name: str, params: dict[str, Any]
++) -> None:
++    """call_tool on a backend tool shadowed by a meta-tool names the clash."""
++    mcp = FastMCP("CodeMode Clash")
++
++    def search(query: str) -> str:
++        return f"docs:{query}"
++
++    def get_schema(tools: list[str]) -> str:
++        return f"schemas:{tools}"
++
++    def execute(sql: str) -> str:
++        return f"rows:{sql}"
++
++    backends = {"search": search, "get_schema": get_schema, "execute": execute}
++    mcp.tool(backends[name])
++    mcp.add_transform(CodeMode(sandbox_provider=_UnsafeTestSandboxProvider()))
++
++    code = f"return await call_tool({name!r}, {params!r})"
++    with pytest.raises(
++        ToolError, match=rf"CodeMode's own '{name}' tool uses that name"
++    ):
++        await _run_tool(mcp, "execute", {"code": code})
++
++
++async def test_code_mode_call_tool_reaches_backend_after_meta_tool_rename() -> None:
++    """Renaming CodeMode's tools frees the name for the backend tool."""
++    mcp = FastMCP("CodeMode Renamed")
++
++    @mcp.tool
++    def search(query: str) -> str:
++        return f"docs:{query}"
++
++    @mcp.tool
++    def execute(sql: str) -> str:
++        return f"rows:{sql}"
++
++    mcp.add_transform(
++        CodeMode(
++            sandbox_provider=_UnsafeTestSandboxProvider(),
++            discovery_tools=[Search(name="find_tools"), GetSchemas()],
++            execute_tool_name="run_code",
++        )
++    )
++
++    code = (
++        "docs = await call_tool('search', {'query': 'invoices'})\n"
++        "rows = await call_tool('execute', {'sql': 'SELECT 1'})\n"
++        "return [docs, rows]"
++    )
++    result = await _run_tool(mcp, "run_code", {"code": code})
++    assert _unwrap_result(result) == [
++        {"result": "docs:invoices"},
++        {"result": "rows:SELECT 1"},
++    ]
++
++
++async def test_code_mode_call_tool_compares_names_below_a_namespace() -> None:
++    """A renamed meta-tool under a namespace doesn't shadow a backend tool.
++
++    The discovery tool is published as `api_api_search`, so the backend
++    `search`, published as `api_search`, stays reachable.
++    """
++    mcp = FastMCP("CodeMode Namespaced")
++
++    @mcp.tool
++    def search(query: str) -> str:
++        return f"docs:{query}"
++
++    mcp.add_transform(
++        CodeMode(
++            sandbox_provider=_UnsafeTestSandboxProvider(),
++            discovery_tools=[Search(name="api_search"), GetSchemas()],
++        )
++    )
++    mcp.add_transform(Namespace("api"))
++
++    code = "return await call_tool('api_search', {'query': 'invoices'})"
++    result = await _run_tool(mcp, "api_execute", {"code": code})
++    assert _unwrap_result(result) == {"result": "docs:invoices"}
++
++
++async def test_code_mode_call_tool_names_clash_below_a_namespace() -> None:
++    """A clash still raises when a namespace renames both tools alike."""
++    mcp = FastMCP("CodeMode Namespaced Clash")
++
++    @mcp.tool
++    def search(query: str) -> str:
++        return f"docs:{query}"
++
++    mcp.add_transform(CodeMode(sandbox_provider=_UnsafeTestSandboxProvider()))
++    mcp.add_transform(Namespace("api"))
++
++    code = "return await call_tool('api_search', {'query': 'invoices'})"
++    with pytest.raises(ToolError, match="CodeMode's own 'search' tool uses that name"):
++        await _run_tool(mcp, "api_execute", {"code": code})
++
++
+ # ---------------------------------------------------------------------------
+ # get_tool pass-through
+ # ---------------------------------------------------------------------------

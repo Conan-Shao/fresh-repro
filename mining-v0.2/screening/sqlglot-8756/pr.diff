@@ -1,0 +1,84 @@
+diff --git a/sqlglot/optimizer/eliminate_joins.py b/sqlglot/optimizer/eliminate_joins.py
+index 254ffe7b69..756208677d 100644
+--- a/sqlglot/optimizer/eliminate_joins.py
++++ b/sqlglot/optimizer/eliminate_joins.py
+@@ -119,16 +119,25 @@ def _unique_outputs(scope: Scope) -> set[str]:
+ 
+ 
+ def _has_single_output_row(scope: Scope) -> bool:
+-    return isinstance(scope.expression, exp.Select) and (
+-        all(isinstance(e.unalias(), exp.AggFunc) for e in scope.expression.selects)
+-        or _is_limit_1(scope)
+-        or not scope.expression.args.get("from_")
++    expression = scope.expression
++    return isinstance(expression, exp.Select) and (
++        _is_limit_1(scope)
++        or (
++            not any(
++                expression.args.get(key)
++                for key in ("group", "having", "qualify", "limit", "offset")
++            )
++            and (
++                all(isinstance(e.unalias(), exp.AggFunc) for e in expression.selects)
++                or not (expression.args.get("from_") or expression.args.get("where"))
++            )
++        )
+     )
+ 
+ 
+ def _is_limit_1(scope: Scope) -> bool:
+-    limit: exp.Limit | None = scope.expression.args.get("limit")
+-    return limit is not None and limit.expression.this == "1"
++    limit = scope.expression.args.get("limit")
++    return isinstance(limit, exp.Limit) and limit.expression.this == "1"
+ 
+ 
+ def join_condition(join: exp.Join) -> tuple[list[exp.Expr], list[exp.Expr], exp.Expr]:
+diff --git a/tests/test_optimizer.py b/tests/test_optimizer.py
+index d8103d8309..23d3a3a104 100644
+--- a/tests/test_optimizer.py
++++ b/tests/test_optimizer.py
+@@ -2011,6 +2011,43 @@ def test_eliminate_joins(self):
+             pretty=True,
+         )
+ 
++    def test_eliminate_joins_preserves_cardinality(self):
++        for sql, removable in (
++            ("SELECT 1 AS b WHERE FALSE", False),
++            ("SELECT COUNT(*) AS b FROM y HAVING FALSE", False),
++            ("SELECT 1 AS b LIMIT 0", False),
++            ("SELECT 1 AS b OFFSET 1", False),
++            ("SELECT COUNT(*) AS b FROM y GROUP BY y.b", False),
++            ("SELECT COUNT(*) AS b FROM y GROUP BY y.b HAVING FALSE", False),
++            ("SELECT COUNT(*) AS b FROM y LIMIT 0", False),
++            ("SELECT COUNT(*) AS b FROM y OFFSET 1", False),
++            ("SELECT COUNT(*) AS b FROM y FETCH FIRST ROW ONLY", False),
++            ("SELECT COUNT(*) AS b FROM y FETCH FIRST 0 ROWS ONLY", False),
++            ("SELECT 1 AS b QUALIFY ROW_NUMBER() OVER () > 1", False),
++            ("SELECT COUNT(*) AS b FROM y QUALIFY ROW_NUMBER() OVER () > 1", False),
++            ("SELECT COUNT(*) AS b FROM y WHERE FALSE", True),
++            ("SELECT COUNT(*) AS b FROM y", True),
++            ("SELECT 1 AS b", True),
++        ):
++            expression = (
++                exp.select("x.a")
++                .from_("x")
++                .join(parse_one(sql, dialect="duckdb").subquery("j"), join_type="CROSS")
++            )
++            expected = self.conn.execute(expression.sql("duckdb")).fetchall()
++            for rule in (optimizer.eliminate_joins.eliminate_joins, optimizer.optimize):
++                with self.subTest(sql=sql, rule=rule.__name__):
++                    result = (
++                        optimizer.optimize(expression, schema=self.schema, dialect="duckdb")
++                        if rule is optimizer.optimize
++                        else rule(expression.copy())
++                    )
++                    self.assertCountEqual(
++                        self.conn.execute(result.sql("duckdb")).fetchall(), expected
++                    )
++                    if rule is not optimizer.optimize:
++                        self.assertEqual(not result.args.get("joins"), removable)
++
+     def test_eliminate_ctes(self):
+         self.check_file(
+             "eliminate_ctes",

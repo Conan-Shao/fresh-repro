@@ -1,0 +1,126 @@
+diff --git a/docs/servers/skills.mdx b/docs/servers/skills.mdx
+index 5c80fdebc8..d7dd1c2e99 100644
+--- a/docs/servers/skills.mdx
++++ b/docs/servers/skills.mdx
+@@ -206,6 +206,7 @@ A server without the Skills extension, such as one on FastMCP 4.1, has no `skill
+ ## Current limits
+ 
+ - A provider added with a namespace or other transforms isn't discoverable; mount a server instead.
++- A server-level transform that renames or hides a skill's files, like `Namespace`, leaves that skill out, since its entry would name URIs the server no longer serves; mount a server instead. Transforms that only add tools, like `ResourcesAsTools`, are fine.
+ - A proxied skill whose manifest is `"dynamic"` is left out, since the gateway can't check its files.
+ - `directoryRead` isn't implemented.
+ 
+diff --git a/fastmcp_slim/fastmcp/skills/extension.py b/fastmcp_slim/fastmcp/skills/extension.py
+index 70af7b0ce1..b8ea9a2058 100644
+--- a/fastmcp_slim/fastmcp/skills/extension.py
++++ b/fastmcp_slim/fastmcp/skills/extension.py
+@@ -71,11 +71,6 @@ def _bind(self, server: FastMCP) -> None:
+     def _validate_configuration(
+         self, server: FastMCP, providers: Sequence[Provider]
+     ) -> None:
+-        if server.transforms:
+-            raise ValueError(
+-                "SkillsExtension does not yet support server-level transforms"
+-            )
+-
+         for provider in providers:
+             if not any(registered is provider for registered in server.providers):
+                 raise ValueError(
+@@ -106,8 +101,6 @@ def _candidate_sources(self) -> tuple[_SkillSource, ...]:
+                 for provider in self._providers
+                 if isinstance(provider, _SkillSource)
+             )
+-        if server.transforms:
+-            return ()
+         # Deferred so that registering Skills doesn't load the client stack.
+         from fastmcp.skills._proxy import _proxied_source
+ 
+diff --git a/tests/skills/test_composition.py b/tests/skills/test_composition.py
+index 196c037424..b9d4bd9166 100644
+--- a/tests/skills/test_composition.py
++++ b/tests/skills/test_composition.py
+@@ -10,8 +10,9 @@
+ 
+ from fastmcp import Client, FastMCP
+ from fastmcp.server.middleware.authorization import AuthMiddleware
+-from fastmcp.server.transforms import Namespace
++from fastmcp.server.transforms import Namespace, ResourcesAsTools
+ from fastmcp.skills import MCPSkill, Skill, SkillsClientExtension
++from fastmcp.skills.extension import SkillsExtension
+ from fastmcp.skills.provider import SkillCatalogProvider, SkillsDirectoryProvider
+ 
+ REVIEW = Skill(
+@@ -141,6 +142,54 @@ async def test_server_transforms_disable_discovery_without_failing_mount():
+         assert len(await client.list_resources()) == 3
+ 
+ 
++async def test_tool_only_server_transform_keeps_discovery(tmp_path: Path):
++    """The 4.2 recipe: a skills directory plus ResourcesAsTools for tool-only clients."""
++    folder = tmp_path / "review"
++    folder.mkdir()
++    (folder / "SKILL.md").write_bytes(
++        b"---\nname: review\ndescription: Review a PR\n---\n# Review\n"
++    )
++    server = FastMCP("Team Skills", providers=[SkillsDirectoryProvider(tmp_path)])
++    server.add_transform(ResourcesAsTools(server))
++    async with skills_client(server) as client:
++        (entry,) = await client.list_skills()
++        assert entry.uri == "skill://review/SKILL.md"
++        assert await client.get_skill(entry.uri) == entry
++        await assert_files_match(client, entry)
++        tools = {tool.name for tool in await client.list_tools()}
++        assert tools == {"list_resources", "read_resource"}
++
++
++async def test_tool_only_server_transform_keeps_mounted_skills():
++    parent = FastMCP("Parent")
++    parent.add_transform(ResourcesAsTools(parent))
++    parent.mount(child())
++    async with skills_client(parent) as client:
++        (entry,) = await client.list_skills()
++        assert entry.uri == "skill://review/SKILL.md"
++        await assert_files_match(client, entry)
++
++
++@pytest.mark.parametrize("explicit", [False, True])
++async def test_server_transform_that_moves_files_leaves_skill_out(
++    tmp_path: Path, explicit: bool
++):
++    folder = tmp_path / "review"
++    folder.mkdir()
++    (folder / "SKILL.md").write_bytes(
++        b"---\nname: review\ndescription: Review a PR\n---\n# Review\n"
++    )
++    provider = SkillsDirectoryProvider(tmp_path)
++    server = FastMCP("Team Skills", providers=[provider])
++    server.add_transform(Namespace("docs"))
++    if explicit:
++        server.add_extension(SkillsExtension(providers=[provider]))
++    async with skills_client(server) as client:
++        assert await client.list_skills() == []
++        with pytest.raises(MCPError):
++            await client.get_skill("skill://review/SKILL.md")
++
++
+ async def test_hidden_parent_resource_hides_mounted_folder_file(tmp_path: Path):
+     folder = tmp_path / "skills" / "deploy"
+     folder.mkdir(parents=True)
+diff --git a/tests/skills/test_extension.py b/tests/skills/test_extension.py
+index 4452f26323..e72e2639ed 100644
+--- a/tests/skills/test_extension.py
++++ b/tests/skills/test_extension.py
+@@ -393,14 +393,6 @@ def test_extension_rejects_transformed_provider() -> None:
+         server.add_extension(SkillsExtension(providers=[provider]))
+ 
+ 
+-def test_extension_rejects_server_level_transform() -> None:
+-    provider = MemorySkillProvider(listed=[])
+-    server = FastMCP("skills", providers=[provider], transforms=[Namespace("docs")])
+-
+-    with pytest.raises(ValueError, match="server-level transforms"):
+-        server.add_extension(SkillsExtension(providers=[provider]))
+-
+-
+ async def test_extension_rejects_transform_added_after_registration() -> None:
+     provider = MemorySkillProvider(listed=[])
+     server = make_server(provider)

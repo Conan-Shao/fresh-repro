@@ -1,0 +1,31 @@
+{
+ "number": 6529,
+ "title": "OpenAPI tool with a missing or null required path parameter fails as an internal error, not ValidationError",
+ "body": "**Issue**: A `tools/call` to an OpenAPI tool that omits a required path parameter, or passes it as `null`, fails as an internal error instead of an argument-validation error. \n\n**Expectation**: raise a `ValidationError` instead of an internal error.\n\n_Missing or null required path arguments should be surfaced as the caller's error._\n\n---\n\nA `tools/call` to an OpenAPI tool that omits a required path parameter, or passes it as `null`, fails as an internal error instead of an argument-validation error. A function tool with the same mistake raises `ValidationError`; the OpenAPI tool raises a `ToolError` wrapping `ValueError(\"Error building request for GET /users/{user_id}: ValueError: Missing required path parameters: {'user_id'}\")`.\n\nThe request is correctly never sent (#5614), but _nothing in the exception chain marks it as the caller's mistake_.\n\nMiddleware that separates client errors from server faults by exception type, for monitoring or for the response, sees a server fault, and `FastMCP.call_tool` logs it at `ERROR` with a full traceback. The strict-mode check in `OpenAPITool.run` (#6140) already rejects unknown argument names with `ValidationError` at `WARNING`; missing required ones take the generic path.\n\n```python\nimport asyncio\n\nimport httpx2\n\nfrom fastmcp import FastMCP\n\nspec = {\n    \"openapi\": \"3.0.3\",\n    \"info\": {\"title\": \"Users\", \"version\": \"1\"},\n    \"paths\": {\n        \"/users/{user_id}\": {\n            \"get\": {\n                \"operationId\": \"get_user\",\n                \"parameters\": [\n                    {\"name\": \"user_id\", \"in\": \"path\", \"required\": True,\n                     \"schema\": {\"type\": \"string\"}}\n                ],\n                \"responses\": {\"200\": {\"description\": \"OK\"}},\n            }\n        }\n    },\n}\n\nclient = httpx2.AsyncClient(\n    base_url=\"https://api.example.com\",\n    transport=httpx2.MockTransport(lambda request: httpx2.Response(200, json={})),\n)\nmcp = FastMCP.from_openapi(openapi_spec=spec, client=client)\n\n\n@mcp.tool\ndef get_user_fn(user_id: str) -> dict:\n    return {}\n\n\nasync def main() -> None:\n    for name, arguments in [\n        (\"get_user_fn\", {}),\n        (\"get_user\", {}),\n        (\"get_user\", {\"user_id\": None}),\n    ]:\n        try:\n            await mcp.call_tool(name, arguments)\n        except Exception as exc:\n            chain = []\n            while exc is not None:\n                chain.append(type(exc).__name__)\n                exc = exc.__cause__ or exc.__context__\n            print(f\"{name}({arguments}): {' <- '.join(chain)}\")\n\n\nasyncio.run(main())\n```\n\nOutput on `main` (33f5a9c) and v4.2.0:\n\n```\nget_user_fn({}): ValidationError <- ValidationError\nget_user({}): ToolError <- ValueError <- ValueError\nget_user({'user_id': None}): ToolError <- ValueError <- ValueError\n```\n\n**Expected:** the two `get_user` calls raise `ValidationError` naming `user_id`, like the function tool, so a missing or null required path argument is reported as the caller's error.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6529",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-17T16:41:14Z"
+}

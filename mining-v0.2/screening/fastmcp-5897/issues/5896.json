@@ -1,0 +1,20 @@
+{
+ "number": 5896,
+ "title": "Prompt Message turns a ResourceLink into JSON text instead of a resource_link block",
+ "body": "A prompt that returns `Message(ResourceLink(...))` does not send a `resource_link` block to the client. The `ResourceLink` is serialized to a JSON string and delivered as `TextContent`, so the client gets a blob of JSON where it should get a link it can resolve. The MCP `PromptMessage.content` type allows `ResourceLink`, and `Message` already passes through text, image, audio and embedded resource content unchanged.\n\nThe same thing happens to a FastMCP proxy in front of a server whose prompts return `resource_link` blocks: the proxy rebuilds each message with `Message`, so the link reaches the proxy's clients as JSON text. Anyone who builds prompts that point at resources rather than embedding them is affected.\n\n```python\nimport asyncio\n\nfrom mcp_types import ResourceLink\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.prompts import Message\n\nmcp = FastMCP(\"demo\")\n\n\n@mcp.prompt\ndef review_guide() -> list[Message]:\n    return [\n        Message(\"Please review this document:\"),\n        Message(ResourceLink(type=\"resource_link\", uri=\"docs://guide\", name=\"guide\")),\n    ]\n\n\nasync def main() -> None:\n    async with Client(mcp) as client:\n        result = await client.get_prompt(\"review_guide\")\n        for message in result.messages:\n            print(type(message.content).__name__, message.content.model_dump_json(exclude_none=True))\n\n\nasyncio.run(main())\n```\n\nRun it with `python repro.py`.\n\nActual output:\n\n```\nTextContent {\"type\":\"text\",\"text\":\"Please review this document:\"}\nTextContent {\"type\":\"text\",\"text\":\"{\\\"name\\\":\\\"guide\\\",\\\"title\\\":null,\\\"uri\\\":\\\"docs://guide\\\",\\\"description\\\":null,\\\"mimeType\\\":null,\\\"size\\\":null,\\\"icons\\\":null,\\\"annotations\\\":null,\\\"_meta\\\":null,\\\"type\\\":\\\"resource_link\\\"}\"}\n```\n\nExpected: the second message keeps its content as a `ResourceLink`, i.e. `ResourceLink {\"name\":\"guide\",\"uri\":\"docs://guide\",\"type\":\"resource_link\"}`.\n\nThis looks like the same gap that #3395 closed for image and audio content, where `ResourceLink` was left out of the pass-through.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5896",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T22:18:08Z"
+}

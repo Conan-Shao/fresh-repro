@@ -1,0 +1,411 @@
+diff --git a/docs/servers/tools.mdx b/docs/servers/tools.mdx
+index 241a38e1c6..cad3ec32f0 100644
+--- a/docs/servers/tools.mdx
++++ b/docs/servers/tools.mdx
+@@ -287,6 +287,33 @@ def search_products(
+ 
+ In this example, the LLM must provide a `query` parameter, while `max_results`, `sort_by`, and `category` will use their default values if not explicitly provided.
+ 
++#### Optional but not nullable
++
++Sometimes a parameter may be left out, but when a client does send it, it must be a real value rather than `null`. Annotating it as `int | None` would let clients send `null`. Instead, keep the type non-nullable and set the default through `Field`:
++
++```python
++from typing import Annotated
++
++from fastmcp import FastMCP
++from pydantic import Field
++
++mcp = FastMCP()
++
++ORDERS = [{"id": 1}, {"id": 2}, {"id": 3}]
++
++
++@mcp.tool
++def list_orders(limit: Annotated[int, Field(default=None)]) -> list[dict]:
++    """List orders, optionally capped at `limit`."""
++    if limit is None:
++        return ORDERS
++    return ORDERS[:limit]
++```
++
++The schema for `limit` is `{"type": "integer"}`, and `limit` is not in the `required` list. A client can omit it, and the function receives `None`. A client that sends `"limit": null` gets a validation error. FastMCP leaves `"default": null` out of the schema whenever the parameter's type doesn't accept `None`, because that default would contradict the type.
++
++Avoid the shorter `limit: int = None`. It behaves the same at runtime, but type checkers reject a `None` default on an `int` parameter.
++
+ ### Validation Modes
+ 
+ <VersionBadge version="2.13.0" />
+diff --git a/fastmcp_slim/fastmcp/prompts/function_prompt.py b/fastmcp_slim/fastmcp/prompts/function_prompt.py
+index b637dd8378..4ec7b0a168 100644
+--- a/fastmcp_slim/fastmcp/prompts/function_prompt.py
++++ b/fastmcp_slim/fastmcp/prompts/function_prompt.py
+@@ -36,7 +36,11 @@
+ from fastmcp.utilities.docstring_parsing import ParsedDocstring, parse_docstring
+ from fastmcp.utilities.json_schema import compress_schema
+ from fastmcp.utilities.logging import get_logger
+-from fastmcp.utilities.types import get_cached_typeadapter, get_function_type_hints
++from fastmcp.utilities.types import (
++    ParameterJsonSchema,
++    get_cached_typeadapter,
++    get_function_type_hints,
++)
+ 
+ F = TypeVar("F", bound=Callable[..., Any])
+ 
+@@ -199,7 +203,7 @@ def from_function(
+         # Wrap fn to handle dependency resolution internally
+         wrapped_fn = without_injected_parameters(fn)
+         type_adapter = get_cached_typeadapter(wrapped_fn)
+-        parameters = type_adapter.json_schema()
++        parameters = type_adapter.json_schema(schema_generator=ParameterJsonSchema)
+         parameters = compress_schema(parameters, prune_titles=True)
+ 
+         # Inject parameter descriptions from the docstring into the schema.
+diff --git a/fastmcp_slim/fastmcp/resources/template.py b/fastmcp_slim/fastmcp/resources/template.py
+index d883c1d80f..a5840d6148 100644
+--- a/fastmcp_slim/fastmcp/resources/template.py
++++ b/fastmcp_slim/fastmcp/resources/template.py
+@@ -41,7 +41,7 @@
+ from fastmcp.utilities.components import FastMCPComponent
+ from fastmcp.utilities.json_schema import compress_schema
+ from fastmcp.utilities.mime import resolve_ui_mime_type
+-from fastmcp.utilities.types import get_cached_typeadapter
++from fastmcp.utilities.types import ParameterJsonSchema, get_cached_typeadapter
+ 
+ 
+ def extract_query_params(uri_template: str) -> set[str]:
+@@ -1104,7 +1104,7 @@ def from_function(
+ 
+         wrapper_fn = without_injected_parameters(fn)
+         type_adapter = get_cached_typeadapter(wrapper_fn)
+-        parameters = type_adapter.json_schema()
++        parameters = type_adapter.json_schema(schema_generator=ParameterJsonSchema)
+         parameters = compress_schema(parameters, prune_titles=True)
+ 
+         # Use validate_call on wrapper for runtime type coercion. URI parameters
+diff --git a/fastmcp_slim/fastmcp/tools/function_parsing.py b/fastmcp_slim/fastmcp/tools/function_parsing.py
+index a34674c113..24a0556933 100644
+--- a/fastmcp_slim/fastmcp/tools/function_parsing.py
++++ b/fastmcp_slim/fastmcp/tools/function_parsing.py
+@@ -25,6 +25,7 @@
+     Audio,
+     File,
+     Image,
++    ParameterJsonSchema,
+     get_cached_typeadapter,
+     is_class_member_of_type,
+     replace_type,
+@@ -315,7 +316,9 @@ def from_function(
+         wrapper_fn = without_injected_parameters(fn)
+ 
+         input_type_adapter = get_cached_typeadapter(wrapper_fn)
+-        raw_input_schema = input_type_adapter.json_schema()
++        raw_input_schema = input_type_adapter.json_schema(
++            schema_generator=ParameterJsonSchema
++        )
+ 
+         input_schema = compress_schema(raw_input_schema, prune_titles=True)
+ 
+diff --git a/fastmcp_slim/fastmcp/utilities/types.py b/fastmcp_slim/fastmcp/utilities/types.py
+index cf5911d62f..43c8435df0 100644
+--- a/fastmcp_slim/fastmcp/utilities/types.py
++++ b/fastmcp_slim/fastmcp/utilities/types.py
+@@ -15,6 +15,7 @@
+     Protocol,
+     TypeAlias,
+     Union,
++    cast,
+     get_args,
+     get_origin,
+     get_type_hints,
+@@ -24,6 +25,8 @@
+ import mcp_types
+ from mcp_types import Annotations, ContentBlock, ModelPreferences, SamplingMessage
+ from pydantic import AnyUrl, BaseModel, ConfigDict, Field, TypeAdapter, UrlConstraints
++from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode, JsonSchemaValue
++from pydantic_core import CoreSchema, core_schema
+ from typing_extensions import TypeVar
+ 
+ T = TypeVar("T", default=Any)
+@@ -133,6 +136,115 @@ def get_cached_typeadapter(cls: T) -> TypeAdapter[T]:
+     return TypeAdapter(cls)
+ 
+ 
++class ParameterJsonSchema(GenerateJsonSchema):
++    """JSON schema generator for the parameters of tools, prompts and templates.
++
++    A parameter can default to `None` without accepting `None`, as in
++    `Annotated[int, Field(default=None)]`: callers may omit it, but may not send
++    null. Pydantic still writes `"default": null` next to `"type": "integer"`,
++    advertising a default the schema itself rejects. This generator leaves
++    `"default": null` out whenever the value's own schema rejects `None`, so the
++    parameter reads as optional and non-nullable. Defaults of types that do
++    accept `None` (`int | None`, `Any`) are kept.
++    """
++
++    _definitions: list[CoreSchema]
++
++    def generate(
++        self, schema: CoreSchema, mode: JsonSchemaMode = "validation"
++    ) -> JsonSchemaValue:
++        self._definitions = (
++            list(schema["definitions"]) if schema["type"] == "definitions" else []
++        )
++        return super().generate(schema, mode=mode)
++
++    def default_schema(self, schema: core_schema.WithDefaultSchema) -> JsonSchemaValue:
++        json_schema = super().default_schema(schema)
++        if json_schema.get("default", ...) is None and not self._accepts_none(
++            schema["schema"]
++        ):
++            json_schema.pop("default")
++        return json_schema
++
++    def _accepts_none(
++        self, core: CoreSchema, seen: frozenset[str] = frozenset()
++    ) -> bool:
++        """Whether `core` accepts `None`, read from its structure.
++
++        Validators are never run here: they are application code and may fail
++        or have side effects on a value nobody sent. Any schema whose answer
++        depends on a validator (or that isn't recognized) counts as accepting
++        `None`, so its default is kept.
++        """
++        # Read as a plain mapping: the keys checked depend on the schema type.
++        schema = cast(dict[str, Any], core)
++        kind = schema["type"]
++        if kind in _REJECTS_NONE:
++            return False
++        if kind == "literal":
++            return None in schema["expected"]
++        if kind == "union":
++            return any(
++                self._accepts_none(
++                    choice[0] if isinstance(choice, tuple) else choice, seen
++                )
++                for choice in schema["choices"]
++            )
++        if kind in ("default", "function-after", "definitions"):
++            return self._accepts_none(schema["schema"], seen)
++        if kind == "model":
++            if schema.get("root_model"):
++                return self._accepts_none(schema["schema"], seen)
++            return False
++        if kind == "lax-or-strict":
++            return self._accepts_none(schema["lax_schema"], seen)
++        if kind == "json-or-python":
++            return self._accepts_none(schema["python_schema"], seen)
++        if kind == "definition-ref":
++            ref = schema["schema_ref"]
++            if ref in seen:
++                return True
++            for definition in self._definitions:
++                if definition.get("ref") == ref:
++                    return self._accepts_none(definition, seen | {ref})
++            return True
++        return True
++
++
++# Core schema types that never accept `None` on their own.
++_REJECTS_NONE = frozenset(
++    {
++        "int",
++        "float",
++        "decimal",
++        "str",
++        "bytes",
++        "bool",
++        "complex",
++        "date",
++        "time",
++        "datetime",
++        "timedelta",
++        "list",
++        "tuple",
++        "set",
++        "frozenset",
++        "dict",
++        "typed-dict",
++        "dataclass",
++        "dataclass-args",
++        "model-fields",
++        "tagged-union",
++        "url",
++        "multi-host-url",
++        "uuid",
++        "enum",
++        "is-instance",
++        "is-subclass",
++    }
++)
++
++
+ def issubclass_safe(cls: type, base: type) -> bool:
+     """Check if cls is a subclass of base, even if cls is a type variable."""
+     try:
+diff --git a/tests/tools/tool/test_null_default_schema.py b/tests/tools/tool/test_null_default_schema.py
+new file mode 100644
+index 0000000000..8f48fe81c8
+--- /dev/null
++++ b/tests/tools/tool/test_null_default_schema.py
+@@ -0,0 +1,159 @@
++"""A `None` default is only advertised when the parameter accepts `None`.
++
++`Annotated[int, Field(default=None)]` may be omitted but not sent as null, so
++its schema must not carry `"default": null` next to `"type": "integer"`
++(https://github.com/PrefectHQ/fastmcp/issues/3680).
++"""
++
++from typing import Annotated, Any
++
++import pytest
++from pydantic import BaseModel, BeforeValidator, Field, model_validator
++
++from fastmcp import Client, FastMCP
++from fastmcp.exceptions import ToolError
++from fastmcp.prompts.base import Prompt
++from fastmcp.resources.template import ResourceTemplate
++from fastmcp.tools.base import Tool
++
++
++class Point(BaseModel):
++    x: int
++
++
++class TestToolNullDefaults:
++    def test_non_nullable_parameter_omits_null_default(self):
++        def search(limit: Annotated[int, Field(default=None)]) -> int | None:
++            return limit
++
++        tool = Tool.from_function(search)
++
++        assert tool.parameters["properties"]["limit"] == {"type": "integer"}
++        assert "limit" not in tool.parameters.get("required", [])
++
++    def test_non_nullable_model_parameter_omits_null_default(self):
++        def move(point: Annotated[Point, Field(default=None)]) -> None: ...
++
++        tool = Tool.from_function(move)
++
++        assert "default" not in tool.parameters["properties"]["point"]
++        assert "point" not in tool.parameters.get("required", [])
++
++    @pytest.mark.parametrize("annotation", [int | None, Any])
++    def test_nullable_parameter_keeps_null_default(self, annotation: Any):
++        def search(limit=None) -> None: ...
++
++        search.__annotations__["limit"] = annotation
++        tool = Tool.from_function(search)
++
++        assert tool.parameters["properties"]["limit"]["default"] is None
++
++    def test_non_null_default_is_kept(self):
++        def search(limit: int = 10) -> int:
++            return limit
++
++        tool = Tool.from_function(search)
++
++        assert tool.parameters["properties"]["limit"] == {
++            "default": 10,
++            "type": "integer",
++        }
++
++    async def test_parameter_can_be_omitted_but_not_null(self):
++        mcp = FastMCP()
++
++        @mcp.tool
++        def search(limit: Annotated[int, Field(default=None)]) -> str:
++            return repr(limit)
++
++        async with Client(mcp) as client:
++            omitted = await client.call_tool("search", {})
++            assert omitted.data == "None"
++
++            given = await client.call_tool("search", {"limit": 3})
++            assert given.data == "3"
++
++            with pytest.raises(ToolError):
++                await client.call_tool("search", {"limit": None})
++
++
++class StrictPoint(BaseModel):
++    x: int
++
++    @model_validator(mode="before")
++    @classmethod
++    def needs_x(cls, data: Any) -> Any:
++        return {"x": data["x"]}
++
++
++class TestValidatorsAreNotRun:
++    """Schema generation reads structure; it never runs user validators on None."""
++
++    def test_before_validator_is_not_called_at_registration(self):
++        calls: list[Any] = []
++
++        def rounded(v: Any) -> float:
++            calls.append(v)
++            return round(v, 2)
++
++        def price(
++            amount: Annotated[float, BeforeValidator(rounded), Field(default=None)],
++        ) -> float | None:
++            return amount
++
++        mcp = FastMCP()
++        mcp.tool(price)
++        prompt = Prompt.from_function(price)
++
++        assert calls == []
++        assert prompt.arguments is not None
++
++    def test_model_validator_is_not_called_at_registration(self):
++        def move(point: Annotated[StrictPoint, Field(default=None)]) -> None: ...
++
++        tool = Tool.from_function(move)
++
++        assert "point" not in tool.parameters.get("required", [])
++
++    async def test_validated_parameter_still_works(self):
++        mcp = FastMCP()
++
++        @mcp.tool
++        def price(
++            amount: Annotated[
++                float, BeforeValidator(lambda v: round(v, 2)), Field(default=None)
++            ],
++        ) -> str:
++            return repr(amount)
++
++        async with Client(mcp) as client:
++            assert (await client.call_tool("price", {})).data == "None"
++            assert (await client.call_tool("price", {"amount": 1.234})).data == "1.23"
++
++
++class TestPromptAndTemplateNullDefaults:
++    def test_prompt_argument_stays_optional(self):
++        def greet(name: Annotated[str, Field(default=None)]) -> str:
++            return f"Hello {name}"
++
++        prompt = Prompt.from_function(greet)
++
++        assert prompt.arguments is not None
++        assert prompt.arguments[0].required is False
++
++    def test_template_parameter_omits_null_default(self):
++        def lookup(
++            id: str,
++            # Query parameters need a Python default, so this test can't use
++            # the Annotated spelling.
++            limit: int = Field(default=None),  # ty: ignore[invalid-parameter-default]
++            offset: int | None = None,
++        ) -> str:
++            return id
++
++        template = ResourceTemplate.from_function(
++            lookup, uri_template="data://{id}{?limit,offset}"
++        )
++
++        assert template.parameters["properties"]["limit"] == {"type": "integer"}
++        assert template.parameters["properties"]["offset"]["default"] is None

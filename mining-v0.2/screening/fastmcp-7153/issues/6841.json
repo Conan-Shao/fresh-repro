@@ -1,0 +1,42 @@
+{
+ "number": 6841,
+ "title": "First request blocks the event loop while `FastMCP._state_store` imports `key_value` and `beartype`",
+ "body": "### What happened?\n\n### Description\n\nThe first request that a FastMCP HTTP server handles imports about 430 modules on the event loop. `FastMCP._state_store` imports `key_value.aio.adapters.pydantic` and `key_value.aio.stores.memory` lazily, and `apply_session_transforms` reaches it on every `tools/list`, `resources/list` and `prompts/list`. The import pulls in `beartype`, which generates its wrappers at import time.\n\nWhile the import runs, the event loop serves nothing else. On a laptop the first request takes about 300 ms against 2 ms for the second. In a container with a CPU limit of a fraction of a core, I measured about 2 seconds, during which every other request on the process waits.\n\n`fastmcp.server.providers.prefab_synthesis` and `fastmcp.apps.app` are deferred the same way and add a smaller cost to the first list of each kind.\n\n\n\n### Expected behavior\n\nThe server pays for these imports before it accepts traffic, for example when `http_app()` builds the app or when the lifespan starts, or it offers a documented way to do so. Today the only workaround is to import the `key_value` modules by hand at startup, which depends on FastMCP internals.\n\n\n\n### Example Code\n\n```Python\nimport asyncio\nimport sys\nimport time\n\nimport httpx\nfrom fastmcp import FastMCP\n\nmcp = FastMCP('demo')\n\n\n@mcp.tool\ndef add(a: int, b: int) -> int:\n    return a + b\n\n\nasync def main() -> None:\n    app = mcp.http_app(path='/mcp', stateless_http=True)\n    headers = {'accept': 'application/json, text/event-stream'}\n    body = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}\n    async with app.router.lifespan_context(app):\n        transport = httpx.ASGITransport(app=app)\n        async with httpx.AsyncClient(transport=transport, base_url='http://localhost') as client:\n            for attempt in ('first', 'second'):\n                before = set(sys.modules)\n                start = time.perf_counter()\n                response = await client.post('/mcp', json=body, headers=headers)\n                elapsed = time.perf_counter() - start\n                imported = set(sys.modules) - before\n                print(f'{attempt}: {response.status_code} {elapsed * 1000:.0f} ms, {len(imported)} modules imported')\n\n\nasyncio.run(main())\n\n# Output with `fastmcp==4.2.6` on Python 3.13:\n# \n# \n# first: 200 277 ms, 436 modules imported\n# second: 200 2 ms, 0 modules imported\n#\n```\n\n### Version Information\n\n```Text\nfastmcp 4.2.6 (also reproduced on 4.1.4)\npy-key-value-aio 0.4.5\nbeartype 0.23.0\nPython 3.13 and 3.15, macOS and Linux\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6841",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-26T11:22:30Z"
+}

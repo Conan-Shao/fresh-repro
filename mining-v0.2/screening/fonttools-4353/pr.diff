@@ -1,0 +1,127 @@
+diff --git a/Lib/fontTools/subset/__init__.py b/Lib/fontTools/subset/__init__.py
+index 04f1df6fee..94edb11c3f 100644
+--- a/Lib/fontTools/subset/__init__.py
++++ b/Lib/fontTools/subset/__init__.py
+@@ -204,6 +204,14 @@
+   Do not add glyphs 0, 1, 2, and 3 to the subset, unless specified in
+   glyph set. [default]
+ 
++--retain-all-variation-sequences
++  Keep all Unicode variation sequences for requested Unicode base characters,
++  without explicitly selecting each variation selector. Applies to default
++  and non-default sequences in both 'cmap' and 'DMAP'.
++
++--no-retain-all-variation-sequences
++  Require variation selectors to be selected explicitly. [default]
++
+ --no-layout-closure
+   Do not expand glyph set to add glyphs produced by OpenType layout
+   features.  Instead, OpenType layout features will be subset to only
+@@ -3166,7 +3174,10 @@ def _cmap_closure_glyphs(self, s, excluded_unicodes=(), excluded_uvs=()):
+         if table.format in (14, 15):
+             table_uvs = set()
+             for varSelector, cmap in table.uvsDict.items():
+-                if varSelector not in s.unicodes_requested:
++                if (
++                    not s.options.retain_all_variation_sequences
++                    and varSelector not in s.unicodes_requested
++                ):
+                     continue
+                 matches = [
+                     (u, g)
+@@ -3288,7 +3299,7 @@ def subset_glyphs(self, s):
+                     or (u in s.unicodes_requested and (v, u) not in excluded_uvs)
+                 ]
+                 for v, l in t.uvsDict.items()
+-                if v in s.unicodes_requested
++                if s.options.retain_all_variation_sequences or v in s.unicodes_requested
+             }
+             t.uvsDict = {v: l for v, l in t.uvsDict.items() if l}
+         elif t.isUnicode():
+@@ -3624,6 +3635,7 @@ def __init__(self, **kwargs):
+         self.name_languages = [0x0409]  # English
+         self.obfuscate_names = False  # to make webfont unusable as a system font
+         self.retain_gids = False
++        self.retain_all_variation_sequences = False
+         self.notdef_glyph = True  # gid0 for TrueType / .notdef for CFF
+         self.notdef_outline = False  # No need for notdef to have an outline really
+         self.recommended_glyphs = False  # gid1, gid2, gid3 for TrueType
+diff --git a/Tests/subset/subset_test.py b/Tests/subset/subset_test.py
+index 04a4bbf16f..56bb646fb1 100644
+--- a/Tests/subset/subset_test.py
++++ b/Tests/subset/subset_test.py
+@@ -1250,6 +1250,41 @@ def test_cmap_format14(self):
+             subsetfont, self.getpath("cmap14_font1.uvs_non_default.ttx"), ["cmap"]
+         )
+ 
++    @pytest.mark.parametrize("cmap_format", [14, 15])
++    @pytest.mark.parametrize("unicodes", [[0x4E05], [0x4E05, 0xE0100]])
++    def test_retain_all_variation_sequences(self, cmap_format, unicodes):
++        fontpath = self.compile_font(self.getpath("cmap14_font1.ttx"), ".otf")
++        font = TTFont(fontpath)
++        old_table = next(t for t in font["cmap"].tables if t.format == 14)
++        table = CmapSubtable.newSubtable(cmap_format)
++        table.platformID = old_table.platformID
++        table.platEncID = old_table.platEncID
++        table.language = old_table.language
++        table.cmap = {}
++        table.uvsDict = old_table.uvsDict
++        table.uvsDict[0xFE00] = [(0x4E05, "g14"), (0x4E06, "g16")]
++        table.uvsDict[0xE0101] = [(0x4E05, "g13"), (0x4E06, "g16")]
++        font["cmap"].tables[font["cmap"].tables.index(old_table)] = table
++
++        options = subset.Options()
++        options.glyph_names = True
++        options.retain_all_variation_sequences = True
++        subsetter = subset.Subsetter(options=options)
++        subsetter.populate(unicodes=unicodes)
++        subsetter.subset(font)
++
++        stream = io.BytesIO()
++        font.save(stream)
++        font = TTFont(io.BytesIO(stream.getvalue()))
++        assert font.getBestCmap() == {0x4E05: "g15"}
++        assert font.getGlyphOrder() == [".notdef", "g13", "g14", "g15"]
++        table = next(t for t in font["cmap"].tables if t.format == cmap_format)
++        assert table.uvsDict == {
++            0xFE00: [(0x4E05, "g14")],
++            0xE0100: [(0x4E05, None)],
++            0xE0101: [(0x4E05, "g13")],
++        }
++
+     def test_cmap_format15(self):
+         fontpath = self.compile_font(self.getpath("cmap14_font1.ttx"), ".otf")
+         inputpath = self.temp_path(".otf")
+@@ -1440,12 +1475,18 @@ def test_DMAP_multiple_unicode_subtables(self, unicodes):
+         font = TTFont(io.BytesIO(stream.getvalue()))
+         assert [font.getBestCmap(p) for p in preferences] == expected
+ 
++    @pytest.mark.parametrize("retain_all_variation_sequences", [False, True])
+     @pytest.mark.parametrize("cmap_format", [14, 15])
+     @pytest.mark.parametrize("dmap_format", [14, 15])
+     @pytest.mark.parametrize("glyph_zero", [".notdef", "zero"])
+     @pytest.mark.parametrize("dmap_mapping", ["zero", "default", "nonzero"])
+     def test_DMAP_UVS_fallback(
+-        self, cmap_format, dmap_format, glyph_zero, dmap_mapping
++        self,
++        cmap_format,
++        dmap_format,
++        glyph_zero,
++        dmap_mapping,
++        retain_all_variation_sequences,
+     ):
+         glyph_order = [glyph_zero, "baseA", "cmapA.var", "dmapA.var"]
+         fb = FontBuilder(1024, isTTF=True)
+@@ -1482,8 +1523,11 @@ def uvs_table(format, glyph):
+         font = TTFont(io.BytesIO(stream.getvalue()))
+         options = subset.Options()
+         options.glyph_names = True
++        options.retain_all_variation_sequences = retain_all_variation_sequences
+         subsetter = subset.Subsetter(options=options)
+-        subsetter.populate(unicodes=[0x41, 0xFE00])
++        subsetter.populate(
++            unicodes=[0x41] if retain_all_variation_sequences else [0x41, 0xFE00]
++        )
+         subsetter.subset(font)
+ 
+         expected_glyphs = [glyph_zero, "baseA"]

@@ -1,0 +1,364 @@
+diff --git a/src/datamodel_code_generator/watch.py b/src/datamodel_code_generator/watch.py
+index 2e720defdf..adf65eb302 100644
+--- a/src/datamodel_code_generator/watch.py
++++ b/src/datamodel_code_generator/watch.py
+@@ -4,7 +4,7 @@
+ 
+ import sys
+ import threading
+-from dataclasses import dataclass
++from dataclasses import dataclass, field
+ from itertools import islice
+ from pathlib import Path
+ from typing import TYPE_CHECKING, Any
+@@ -71,26 +71,30 @@ def effective_watch_delay(self) -> float:
+ 
+ @dataclass(slots=True)
+ class _WatcherState:
+-    """Small bounded hand-off from the watch thread to the regeneration loop."""
++    """Small hand-off from the watch thread to the regeneration loop, bounded by the dependency graph."""
+ 
+     pending_change_sample: set[tuple[Any, str]]
+     has_pending_changes: bool = False
++    pending_paths: set[str] = field(default_factory=set)
+     error: BaseException | None = None
+     exhausted: bool = False
+ 
+     def add_changes(self, changes: set[tuple[Any, str]]) -> None:
+-        """Keep a diagnostic sample without retaining an unbounded event stream."""
++        """Keep a diagnostic sample and the distinct changed paths without retaining an unbounded event stream."""
+         self.has_pending_changes = True
++        self.pending_paths.update(path for _change, path in changes)
+         remaining = _PENDING_CHANGE_SAMPLE_LIMIT - len(self.pending_change_sample)
+         if remaining > 0:
+             self.pending_change_sample.update(islice(changes, remaining))
+ 
+-    def take_changes(self) -> set[tuple[Any, str]]:
+-        """Drain the diagnostic sample while retaining the change notification."""
++    def take_changes(self) -> tuple[set[tuple[Any, str]], set[str]]:
++        """Drain the diagnostic sample and the changed paths."""
+         changes = self.pending_change_sample.copy()
++        paths = self.pending_paths.copy()
+         self.pending_change_sample.clear()
++        self.pending_paths.clear()
+         self.has_pending_changes = False
+-        return changes
++        return changes, paths
+ 
+     @property
+     def is_ready(self) -> bool:
+@@ -135,7 +139,9 @@ def _watch_changes(
+     The stream yields every batch unfiltered: a batch with no event in the dependency graph counts as a poll without
+     changes, as a timeout does. A polling watcher reports a vanished root again on every poll and so never times out
+     while one outside the graph is missing; filtered out inside the stream, its batches would starve the fingerprint
+-    check that notices a missing dependency appearing.
++    check that notices a missing dependency appearing. A batch whose changes the last generation already saw, such as
++    the late events of a change a fingerprint fallback regenerated, starts no generation; the regeneration loop judges
++    the changes again once a generation that started meanwhile has published what it saw.
+     """
+     force_polling = _force_polling()
+     includes_dependency = _watch_filter(context.dependencies, accept_directory_events=True)
+@@ -164,16 +170,10 @@ def _watch_changes(
+                 if not pending_polling_fallback:
+                     pending_polling_fallback = True
+                     continue
++            elif context.dependencies._saw_changes({path for _change, path in changes}):  # noqa: SLF001
+                 pending_polling_fallback = False
+-            else:
+-                pending_polling_fallback = False
+-            if (
+-                changes
+-                and force_polling
+-                and all(Path(path).is_dir() or Path(path) in watch_roots for _change, path in changes)
+-                and not context.dependencies._polling_dependencies_changed()  # noqa: SLF001
+-            ):
+                 continue
++            pending_polling_fallback = False
+             with condition:
+                 state.add_changes(changes)
+                 condition.notify()
+@@ -187,8 +187,10 @@ def _watch_changes(
+             condition.notify()
+ 
+ 
+-def _wait_for_changes(condition: threading.Condition, state: _WatcherState) -> set[tuple[Any, str]] | None:
+-    """Block for a watched change, raising a background watcher failure when present."""
++def _wait_for_changes(
++    condition: threading.Condition, state: _WatcherState
++) -> tuple[set[tuple[Any, str]], set[str]] | None:
++    """Block for watched changes and their paths, raising a background watcher failure when present."""
+     with condition:
+         while not state.is_ready:
+             condition.wait()
+@@ -238,8 +240,9 @@ def _watch_once(
+             if _misses_a_root(context.dependencies, watch_roots):
+                 return True
+ 
+-        while (changes := _wait_for_changes(condition, state)) is not None:
+-            if not changes and not context.dependencies._polling_dependencies_changed():  # noqa: SLF001
++        while (pending := _wait_for_changes(condition, state)) is not None:
++            changes, paths = pending
++            if context.dependencies._saw_changes(paths):  # noqa: SLF001
+                 continue
+             _regenerate_after_change(changes, context.regenerate)
+             if _misses_a_root(context.dependencies, watch_roots):
+diff --git a/src/datamodel_code_generator/watch_dependencies.py b/src/datamodel_code_generator/watch_dependencies.py
+index 3000211b17..fae4e9f7d7 100644
+--- a/src/datamodel_code_generator/watch_dependencies.py
++++ b/src/datamodel_code_generator/watch_dependencies.py
+@@ -31,7 +31,7 @@
+ from datamodel_code_generator.util import _find_pyproject_toml as _nearest_pyproject_toml
+ 
+ if TYPE_CHECKING:
+-    from collections.abc import Generator, Iterable, Mapping
++    from collections.abc import Collection, Generator, Iterable, Mapping
+ 
+ 
+ class _Weakrefable:
+@@ -130,6 +130,13 @@ def _path_fingerprint(path: Path) -> tuple[int, int, int]:
+     return status.st_ino, status.st_mtime_ns, status.st_size
+ 
+ 
++def _is_directory(path: Path) -> bool:
++    try:
++        return path.is_dir()
++    except OSError:
++        return False
++
++
+ def _configured_path(config_values: Mapping[str, Any], field_name: str, fallback: str | Path | None) -> Path | None:
+     value = config_values.get(field_name, fallback)
+     if isinstance(value, (str, Path)):
+@@ -545,6 +552,26 @@ def _polling_dependencies_changed(self) -> bool:
+         """Return whether a polling watcher missed an exact dependency event."""
+         return self._snapshot_polling_dependencies_changed(self._snapshot)
+ 
++    def _saw_changes(self, paths: Collection[str]) -> bool:
++        """Return whether every changed path is as the last generation found it when it started.
++
++        The dependency fingerprints record that state. They decide a path that is a dependency, an existing directory,
++        whose entries report their own changes, and one below a dependency that was missing then: when no fingerprint
++        changed since, such a path is unchanged. Any other path, and any path without fingerprints, may have changed.
++        """
++        snapshot = self._snapshot
++        if (fingerprints := snapshot.polling_fingerprints) is None:
++            return not paths
++        return not self._snapshot_polling_dependencies_changed(snapshot) and all(
++            _is_directory(Path(path))
++            or any(
++                path_variant in fingerprints
++                or any(fingerprints.get(parent) == _MISSING_PATH_FINGERPRINT for parent in path_variant.parents)
++                for path_variant in _path_variants(Path(path))
++            )
++            for path in paths
++        )
++
+     def includes(self, path: Path) -> bool:
+         """Return whether an event belongs to the immutable current dependency graph."""
+         return self._includes_snapshot(self._snapshot, _path_variants(path))
+@@ -568,11 +595,7 @@ def accepts_event(self, path: Path, *, accept_directory_events: bool = False) ->
+         includes_dependency = self._includes_snapshot(snapshot, path_variants)
+         if includes_dependency or not accept_directory_events:
+             return includes_dependency
+-        try:
+-            is_directory = path.is_dir()
+-        except OSError:
+-            is_directory = False
+-        if not is_directory:
++        if not _is_directory(path):
+             return False
+         has_dependency_below = any(
+             dependency.is_relative_to(path_variant)
+diff --git a/tests/main/test_main_watch.py b/tests/main/test_main_watch.py
+index 195868978b..6f7689755f 100644
+--- a/tests/main/test_main_watch.py
++++ b/tests/main/test_main_watch.py
+@@ -2933,24 +2933,70 @@ def test_watch_with_no_collected_dependencies_stops_cleanly(tmp_path: Path) -> N
+ WATCH_STEPS_TIMEOUT_SECONDS = 60.0
+ 
+ 
+-@pytest.mark.abnormal_path("the macOS polling backend is selected by the platform, so other hosts patch it")
++@dataclass(frozen=True)
++class _OnceHandled:
++    """A watch step that runs ``action`` in the background once the watcher has handled an event for ``path``.
++
++    Only events after the previous step count, so a change that must reach the watcher in a later batch than that
++    step's changes waits for the watcher to finish that batch.
++    """
++
++    path: Path
++    action: Callable[[], None]
++
++
++@pytest.mark.abnormal_path(
++    "the macOS polling backend is selected by the platform, so other hosts patch it; the batches of real watchfiles "
++    "are observed to know which ones the watcher handled, and delayed to replay the late batches of a slow runner"
++)
+ @pytest.mark.allow_direct_assert("a watch run that never finishes its steps fails instead of hanging the suite")
+ def _watch_in_steps(
+     monkeypatch: pytest.MonkeyPatch,
+     platform: str,
+     dependencies: WatchDependencies,
+     observed_path: Path,
+-    steps: list[Callable[[], None]],
++    steps: list[Callable[[], None] | _OnceHandled],
+     watch_delay: float = 0.05,
++    *,
++    late_events: bool = False,
+ ) -> list[bool]:
+     """Watch with real watchfiles as on ``platform`` and return, per generation, whether ``observed_path`` existed.
+ 
+-    Each generation runs the next step after it ends, and the generation after the last step stops watch mode.
++    Each generation runs the next step after it ends (an ``_OnceHandled`` step starts in the background), and the
++    generation after the last step stops watch mode. With ``late_events``, each batch of events arrives after two polls
++    without events, as on a slow runner.
+     """
++    import watchfiles
++
+     from datamodel_code_generator import watch as watch_module
+     from datamodel_code_generator.__main__ import Config
+ 
+     monkeypatch.setattr(watch_module.sys, "platform", platform)
++    prompt_watch = watchfiles.watch
++    handled = threading.Condition()
++    handled_paths: set[Path] = set()
++    watch_ended = threading.Event()
++    background_steps: list[threading.Thread] = []
++    handled_before_steps: list[tuple[Path, bool]] = []
++
++    def observed_watch(*paths: Path, **options: object) -> Iterator[set[tuple[watchfiles.Change, str]]]:
++        for changes in prompt_watch(*paths, **options):
++            if late_events and changes:
++                yield set()
++                yield set()
++            yield changes
++            with handled:
++                handled_paths.update(Path(path).resolve() for _change, path in changes)
++                handled.notify_all()
++
++    def run_once_handled(step: _OnceHandled) -> None:
++        event_path = step.path.resolve()
++        with handled:
++            handled.wait_for(lambda: event_path in handled_paths or watch_ended.is_set(), WATCH_STEPS_TIMEOUT_SECONDS)
++            handled_before_steps.append((step.path, event_path in handled_paths))
++        step.action()
++
++    monkeypatch.setattr(watchfiles, "watch", observed_watch)
+     generations: list[bool] = []
+     pending_steps = iter(steps)
+ 
+@@ -2960,7 +3006,14 @@ def regenerate() -> Exit:
+         generations.append(observed)
+         if (step := next(pending_steps, None)) is None:
+             raise KeyboardInterrupt
+-        step()
++        if isinstance(step, _OnceHandled):
++            background_step = threading.Thread(target=run_once_handled, args=(step,), daemon=True)
++            background_steps.append(background_step)
++            background_step.start()
++        else:
++            with handled:
++                handled_paths.clear()
++            step()
+         return Exit.OK if observed else Exit.ERROR
+ 
+     watcher = threading.Thread(
+@@ -2972,6 +3025,15 @@ def regenerate() -> Exit:
+     )
+     watcher.start()
+     watcher.join(WATCH_STEPS_TIMEOUT_SECONDS)
++    with handled:
++        watch_ended.set()
++        handled.notify_all()
++    for background_step in background_steps:
++        background_step.join(WATCH_STEPS_TIMEOUT_SECONDS)
++    unhandled_paths = [path for path, was_handled in handled_before_steps if not was_handled]
++    assert not unhandled_paths, (
++        f"the watcher handled no event for {unhandled_paths} before their steps; generations so far: {generations}"
++    )
+     assert not watcher.is_alive(), f"watch mode did not finish its steps; generations so far: {generations}"
+     return generations
+ 
+@@ -3009,11 +3071,15 @@ def test_watch_polling_keeps_its_roots_when_the_input_is_renamed_away_and_back(
+     assert "restarting the watcher" not in capsys.readouterr().out
+ 
+ 
++@pytest.mark.parametrize("late_events", [False, True], ids=["prompt", "late"])
+ @pytest.mark.allow_direct_assert("a watch run is checked by the generations it made, which no output file records")
+ def test_watch_polling_keeps_scanning_a_configured_directory_that_is_removed_and_recreated(
+-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
++    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], late_events: bool
+ ) -> None:
+-    """While a configured directory is missing, polls do not regenerate again; once recreated, its tree is watched."""
++    """While a configured directory is missing, polls do not regenerate again; once recreated, its tree is watched.
++
++    Events that arrive after a fingerprint fallback regenerated their change start no second generation.
++    """
+     from datamodel_code_generator.watch_dependencies import WatchDependencies
+ 
+     input_file = tmp_path / "schema.json"
+@@ -3031,8 +3097,6 @@ def test_watch_polling_keeps_scanning_a_configured_directory_that_is_removed_and
+     dependencies.enable_polling_fingerprints()
+     _write_atomically(input_file, WATCH_SCHEMA_CHANGED)
+ 
+-    recreation = threading.Timer(WATCH_CLI_READY_DELAY_SECONDS * 2, removed_directory.rename, [template_directory])
+-
+     generations = _watch_in_steps(
+         monkeypatch,
+         "darwin",
+@@ -3040,16 +3104,53 @@ def test_watch_polling_keeps_scanning_a_configured_directory_that_is_removed_and
+         template_directory,
+         [
+             lambda: template_directory.rename(removed_directory),
+-            recreation.start,
++            _OnceHandled(template_directory, lambda: removed_directory.rename(template_directory)),
+             lambda: _write_atomically(template_file, "changed"),
+         ],
++        late_events=late_events,
+     )
+-    recreation.join()
+ 
+     assert generations == [True, False, True, True]
+     assert "restarting the watcher" not in capsys.readouterr().out
+ 
+ 
++@pytest.mark.parametrize("late_events", [False, True], ids=["prompt", "late"])
++@pytest.mark.allow_direct_assert("a watch run is checked by the generations it made, which no output file records")
++def test_watch_polling_regenerates_for_a_template_added_after_a_fingerprint_fallback(
++    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, late_events: bool
++) -> None:
++    """The events of a removal a fingerprint fallback regenerated are skipped; a template added later regenerates.
++
++    No fingerprint covers a new file inside a configured directory, so only its events, late or not, announce it.
++    """
++    from datamodel_code_generator.watch_dependencies import WatchDependencies
++
++    input_file = tmp_path / "schema.json"
++    template_directory = tmp_path / "templates"
++    header_file = template_directory / "header.txt"
++    added_template = template_directory / "pydantic_v2" / "RootModel.jinja2"
++    input_file.write_text(WATCH_SCHEMA_INITIAL, encoding="utf-8")
++    added_template.parent.mkdir(parents=True)
++    header_file.write_text("# header", encoding="utf-8")
++    dependencies = WatchDependencies()
++    dependencies.add_file(input_file)
++    dependencies.add_file(header_file)
++    dependencies.add_directory(template_directory)
++    dependencies.enable_polling_fingerprints()
++    _write_atomically(input_file, WATCH_SCHEMA_CHANGED)
++
++    generations = _watch_in_steps(
++        monkeypatch,
++        "darwin",
++        dependencies,
++        added_template,
++        [header_file.unlink, _OnceHandled(header_file, lambda: _write_atomically(added_template, "root"))],
++        late_events=late_events,
++    )
++
++    assert generations == [False, False, True]
++
++
+ @pytest.mark.allow_direct_assert("a watch run is checked by the generations it made, which no output file records")
+ def test_watch_polling_keeps_running_without_an_existing_dependency(
+     monkeypatch: pytest.MonkeyPatch, tmp_path: Path

@@ -1,0 +1,42 @@
+{
+ "number": 7092,
+ "title": "Events: WebhookDelivery.subscribe returns Internal server error on malformed URL/port or large ttl_ms",
+ "body": "### Description\n\n`WebhookDelivery.subscribe` (`fastmcp_events/fastmcp_events/webhook_delivery.py`) raises unhandled exceptions (`-32603 Internal server error`) for valid JSON-RPC `events/subscribe` calls in two input-handling paths:\n\n1. **Malformed `delivery.url` / invalid port in `_check_target` (lines 341–348):**\n   - `urlsplit(url)` is called without catching `ValueError`, so malformed IPv6 URLs like `https://[invalid/hook` raise an unhandled `ValueError` instead of `MCPError(INVALID_PARAMS, ...)`.\n   - `parts.port` is never validated in `_check_target`, so URLs with out-of-range or non-numeric ports (`https://localhost:99999/hook`, `https://localhost:abc/hook`) pass `_check_target`, reserve a subscription slot, consume a host verification rate-limit slot in `_count_verification`, and then raise an unhandled `ValueError` inside `_post_once` (`parts.port or 443`).\n   - Port `0` (`https://localhost:0/hook`) also passes `_check_target` and silently falls back to `443` via `parts.port or 443`.\n\n2. **Large `ttl_ms` overflow in `_grant` (lines 350–355):**\n   - `SubscribeEventsParams.ttl_ms` accepts any non-negative integer (`ge=0`).\n   - `_grant()` computes `timedelta(milliseconds=ttl_ms)` *before* clamping to `self.max_ttl`, so a large value like `ttl_ms=10**20` raises an unhandled `OverflowError` (`-32603 Internal server error`) after endpoint verification has already succeeded, instead of clamping to `self.max_ttl`.\n\n### Minimal Reproducible Example\n\n```python\nimport asyncio\nimport httpx2\nfrom pydantic import BaseModel\n\nfrom fastmcp import FastMCP\nfrom fastmcp.server.auth.providers.jwt import StaticTokenVerifier\nfrom fastmcp.utilities.tests import asgi_client\nfrom fastmcp_events import (\n    EventsClientExtension,\n    EventsExtension,\n    WebhookDelivery,\n    new_webhook_secret,\n    subscribe_webhook,\n    verify_webhook,\n)\n\n\nclass Alert(BaseModel):\n    msg: str\n\n\nsecret = new_webhook_secret()\n\n\ndef recv(req: httpx2.Request) -> httpx2.Response:\n    m = verify_webhook(secret, req.headers, req.content)\n    return httpx2.Response(200, json={\"challenge\": m[\"challenge\"]})\n\n\nclass Mocked(WebhookDelivery):\n    def __init__(self):\n        super().__init__(sender=False, allow_private_addresses=True)\n\n    def _client(self):\n        return httpx2.AsyncClient(transport=httpx2.MockTransport(recv))\n\n\nasync def main():\n    server = FastMCP(\n        \"test\",\n        auth=StaticTokenVerifier(\n            tokens={\"alice\": {\"client_id\": \"alice\", \"scopes\": [], \"sub\": \"alice\"}}\n        ),\n    )\n    events = EventsExtension(webhooks=Mocked())\n    server.add_extension(events)\n    events.event(\"alert\")(Alert)\n\n    async with asgi_client(\n        server, auth=\"alice\", extensions=[EventsClientExtension()]\n    ) as client:\n        for url in [\n            \"https://localhost:99999/hook\",\n            \"https://localhost:abc/hook\",\n            \"https://[invalid/hook\",\n        ]:\n            try:\n                await subscribe_webhook(client, \"alert\", url=url, secret=secret)\n            except Exception as e:\n                print(\"URL\", url, \"->\", type(e).__name__, getattr(e, \"error\", e))\n\n        try:\n            await subscribe_webhook(\n                client, \"alert\", url=\"https://localhost/hook\", secret=secret, ttl_ms=10**20\n            )\n        except Exception as e:\n            print(\"HUGE ttl_ms ->\", type(e).__name__, getattr(e, \"error\", e))\n\n\nasyncio.run(main())\n```\n\n**Actual output:**\n\n```text\nURL https://localhost:99999/hook -> MCPError code=-32603 message='Internal server error' data=None\nURL https://localhost:abc/hook -> MCPError code=-32603 message='Internal server error' data=None\nURL https://[invalid/hook -> MCPError code=-32603 message='Internal server error' data=None\nHUGE ttl_ms -> MCPError code=-32603 message='Internal server error' data=None\n```\n\n**Expected behavior:**\n\n- Malformed URLs and invalid ports (`99999`, `abc`, `0`, `[invalid`) are rejected in `_check_target` with `MCPError(INVALID_PARAMS, \"delivery.url must be an https URL\")` before reserving a slot or sending a verification request.\n- Huge `ttl_ms` values clamp cleanly to `self.max_ttl` in `_grant` without raising `OverflowError`.\n\n### Version Information\n\n- `fastmcp-slim` / `fastmcp-events`: `main` (`8202f04`)\n- Python: 3.12.11\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/7092",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8504551703,
+   "node_id": "LA_kwDONWxnec8AAAAB-ukpFw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/contrib",
+   "name": "contrib",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to community contributions in src/contrib/ directory.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-06T18:50:07Z"
+}

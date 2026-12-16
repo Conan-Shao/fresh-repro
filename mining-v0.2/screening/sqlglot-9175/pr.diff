@@ -1,0 +1,78 @@
+diff --git a/sqlglot/expressions/string.py b/sqlglot/expressions/string.py
+index 11791ff09c..4dbf4622b5 100644
+--- a/sqlglot/expressions/string.py
++++ b/sqlglot/expressions/string.py
+@@ -253,7 +253,7 @@ class Trim(Expression, Func):
+ 
+ 
+ class Unicode(Expression, Func):
+-    arg_types = {"this": True, "empty_is_zero": False}
++    arg_types = {"this": True, "empty_is_zero": False, "empty_is_null": False}
+ 
+ 
+ class Upper(Expression, Func):
+diff --git a/sqlglot/generators/duckdb.py b/sqlglot/generators/duckdb.py
+index 65b94e73b4..ac1016b49e 100644
+--- a/sqlglot/generators/duckdb.py
++++ b/sqlglot/generators/duckdb.py
+@@ -2988,6 +2988,9 @@ def parsejson_sql(self, expression: exp.ParseJSON) -> str:
+         return self.func("JSON", arg)
+ 
+     def unicode_sql(self, expression: exp.Unicode) -> str:
++        if expression.args.get("empty_is_null"):
++            return self.func("NULLIF", self.func("UNICODE", expression.this), "-1")
++
+         if expression.args.get("empty_is_zero"):
+             return self.sql(
+                 exp.case()
+diff --git a/sqlglot/parsers/sqlite.py b/sqlglot/parsers/sqlite.py
+index b09e6fa9da..5ae7b41b9c 100644
+--- a/sqlglot/parsers/sqlite.py
++++ b/sqlglot/parsers/sqlite.py
+@@ -3,6 +3,7 @@
+ import typing as t
+ 
+ from sqlglot import exp, parser
++from sqlglot.helper import seq_get
+ from sqlglot.parser import IsPredicatePrecedence, binary_range_parser
+ from sqlglot.tokens import Token, TokenType
+ 
+@@ -113,6 +114,7 @@ class SQLiteParser(parser.Parser):
+         "STRFTIME": _build_strftime,
+         "SQLITE_VERSION": exp.CurrentVersion.from_arg_list,
+         "TIME": lambda args: exp.Anonymous(this="TIME", expressions=args),
++        "UNICODE": lambda args: exp.Unicode(this=seq_get(args, 0), empty_is_null=True),
+     }
+ 
+     FUNCTION_PARSERS = {
+diff --git a/tests/dialects/test_sqlite.py b/tests/dialects/test_sqlite.py
+index 610df89697..2b176d083b 100644
+--- a/tests/dialects/test_sqlite.py
++++ b/tests/dialects/test_sqlite.py
+@@ -894,6 +894,7 @@ def test_sqlite(self):
+             "UNICODE(x)",
+             write={
+                 "": "UNICODE(x)",
++                "duckdb": "NULLIF(UNICODE(x), -1)",
+                 "mysql": "ORD(CONVERT(x USING utf32))",
+                 "oracle": "ASCII(UNISTR(x))",
+                 "postgres": "ASCII(x)",
+@@ -928,6 +929,18 @@ def test_sqlite(self):
+         self.validate_identity("SELECT * FROM t WHERE NULL IS NOT y")
+         self.validate_identity("SELECT SQLITE_VERSION()")
+ 
++    def test_unicode(self):
++        for arg in ("''", "NULL", "'A'", "'Ω'", "'😀'", "LOWER('')"):
++            with self.subTest(arg=arg):
++                sql = f"SELECT UNICODE({arg})"
++                self.validate_all(
++                    sql,
++                    write={
++                        "sqlite": sql,
++                        "duckdb": f"SELECT NULLIF(UNICODE({arg}), -1)",
++                    },
++                )
++
+     def test_json_arrow_precedence(self):
+         # ||, -> and ->> form a single left-associative precedence tier that binds
+         # tighter than multiplication: https://sqlite.org/lang_expr.html

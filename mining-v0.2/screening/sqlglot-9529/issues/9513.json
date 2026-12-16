@@ -1,0 +1,8 @@
+{
+ "number": 9513,
+ "title": "postgres -> trino: md5(varchar) renders without TO_UTF8, invalid at runtime",
+ "body": "**Fully reproducible on sqlglot v30.38.0.**\n\n```python\n>>> import sqlglot\n>>> sqlglot.transpile(\"SELECT md5(name) FROM t\", read=\"postgres\", write=\"trino\")\n['SELECT LOWER(TO_HEX(MD5(name))) FROM t']\n```\n\nPostgreSQL's `md5(text)` returns a lowercase hex string. In Trino, `md5` takes a **varbinary**, so the generated SQL fails at runtime with a varchar argument:\n\n```\ntrino> SELECT LOWER(TO_HEX(MD5(CAST('abc' AS VARCHAR))));\nQuery failed: line 1:21: Unexpected parameters (varchar) for function md5. Expected: md5(varbinary)\n```\n\n**Expected output** (verified to run and produce the same lowercase hex as PostgreSQL):\n\n```sql\nSELECT LOWER(TO_HEX(MD5(TO_UTF8(name)))) FROM t\n```\n\nNote `LOWER` is already correct (Trino's `to_hex` is uppercase, PG's `md5` is lowercase) — only the `TO_UTF8` coercion of the argument is missing. Same applies to `sha256`/`sha1` chains in this direction (they take varbinary in Trino too).\n\nFound while stress-testing postgres→trino transpilation with execution-level verification (we grew a rule-based translator on top of SQLGlot in an automated search; this was one of the classes the search had to compensate for).\n",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9513",
+ "labels": [],
+ "created_at": "2026-12-05T15:36:04Z"
+}

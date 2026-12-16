@@ -1,0 +1,31 @@
+{
+ "number": 6262,
+ "title": "Add OpenStack Keystone Token Validator",
+ "body": "### Enhancement\n\nFastMCP has auth providers for many identity systems, but none for OpenStack Keystone. Keystone tokens can't be verified with `JWTVerifier` or `IntrospectionTokenVerifier`, because they're usually opaque and validated through Keystone's own Identity API.",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6262",
+ "labels": [
+  {
+   "id": 7818657029,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc9BQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/enhancement",
+   "name": "enhancement",
+   "color": "C2E0C6",
+   "default": true,
+   "description": "Improvement to existing functionality. For issues and smaller PR improvements.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-02T21:30:36Z"
+}

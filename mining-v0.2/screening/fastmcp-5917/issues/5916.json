@@ -1,0 +1,31 @@
+{
+ "number": 5916,
+ "title": "BulkToolCaller drops structured_content from each tool result",
+ "body": "`BulkToolCaller` returns one `CallToolRequestResult` per call, and that class extends `CallToolResult`, so every entry has a `structured_content` field. The caller rebuilds each entry from the underlying tool result but copies only `is_error` and `content`, so `structured_content` is always `None`, even when the called tool returned structured output. `CallToolRequestResult.from_call_tool_result` has the same omission.\n\nAnyone who calls tools with typed return values (a dict, a dataclass, a pydantic model, or any tool with an output schema) through `call_tool_bulk` or `call_tools_bulk` and reads `structured_content` gets nothing back for each call. Only the text content survives.\n\n```python\nimport asyncio\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.contrib.bulk_tool_caller import BulkToolCaller\n\n\nasync def main() -> None:\n    server = FastMCP(\"demo\")\n\n    @server.tool\n    def add(a: int, b: int) -> dict[str, int]:\n        return {\"sum\": a + b}\n\n    BulkToolCaller().register_tools(server)\n\n    async with Client(server) as client:\n        direct = await client.call_tool_mcp(\"add\", {\"a\": 1, \"b\": 2})\n        print(\"direct:\", direct.structured_content)\n        bulk = await client.call_tool_mcp(\n            \"call_tool_bulk\", {\"tool\": \"add\", \"tool_arguments\": [{\"a\": 1, \"b\": 2}]}\n        )\n        print(\"bulk:  \", bulk.structured_content[\"result\"][0][\"structured_content\"])\n\n\nasyncio.run(main())\n```\n\nRun it with `python repro.py`.\n\nActual output:\n\n```\ndirect: {'sum': 3}\nbulk:   None\n```\n\nExpected: the bulk entry carries the same `structured_content` as the direct call, `{'sum': 3}`.\n\nThe same happens with `call_tools_bulk`, since both go through `BulkToolCaller._call_tool`.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5916",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8504551703,
+   "node_id": "LA_kwDONWxnec8AAAAB-ukpFw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/contrib",
+   "name": "contrib",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to community contributions in src/contrib/ directory.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T22:18:49Z"
+}

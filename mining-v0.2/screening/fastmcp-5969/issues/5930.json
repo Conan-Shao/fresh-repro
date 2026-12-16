@@ -1,0 +1,31 @@
+{
+ "number": 5930,
+ "title": "fastmcp dev apps fails in corporate/air-gapped environments due to hardcoded external URLs",
+ "body": "### Enhancement\n\nIn cli/apps_dev.py, the npm registry URL is hardcoded:\n\n`npm_url = f\"https://registry.npmjs.org/@modelcontextprotocol/ext-apps/-/ext-apps-{version}.tgz\"`\n\nThere is no way to override this with a private/internal npm registry mirror. In corporate environments, registry.npmjs.org is often blocked by the company firewall, making fastmcp dev apps completely unusable.",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5930",
+ "labels": [
+  {
+   "id": 7818657029,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc9BQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/enhancement",
+   "name": "enhancement",
+   "color": "C2E0C6",
+   "default": true,
+   "description": "Improvement to existing functionality. For issues and smaller PR improvements.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-20T07:40:19Z"
+}

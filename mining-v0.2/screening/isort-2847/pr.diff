@@ -1,0 +1,49 @@
+diff --git a/isort/literal.py b/isort/literal.py
+index 57027d25e..6e8d2222f 100644
+--- a/isort/literal.py
++++ b/isort/literal.py
+@@ -57,10 +57,11 @@ def assignment(code: str, sort_type: str, extension: str, config: Config = DEFAU
+     # where the parsed literal stops, so everything after it is kept verbatim.
+     end_lineno = parsed.body.end_lineno or 1
+     end_col_offset = parsed.body.end_col_offset or 0
+-    lines = literal.splitlines(keepends=True)
++    literal_bytes = literal.encode("utf-8")
++    lines = literal_bytes.splitlines(keepends=True)
+     value_end = sum(len(line) for line in lines[: end_lineno - 1]) + end_col_offset
+     preserve_trailing_comma = config.include_trailing_comma and _has_trailing_comma(
+-        literal[:value_end]
++        literal_bytes[:value_end].decode("utf-8")
+     )
+ 
+     expected_type, sort_function = type_mapping[sort_type]
+@@ -79,7 +80,7 @@ def assignment(code: str, sort_type: str, extension: str, config: Config = DEFAU
+             sorted_value_code, extension, config
+         ).rstrip()
+ 
+-    sorted_value_code += literal[value_end:]
++    sorted_value_code += literal_bytes[value_end:].decode("utf-8")
+     return sorted_value_code
+ 
+ 
+diff --git a/tests/unit/test_regressions.py b/tests/unit/test_regressions.py
+index 4781b5522..d7b234009 100644
+--- a/tests/unit/test_regressions.py
++++ b/tests/unit/test_regressions.py
+@@ -2623,6 +2623,17 @@ def test_sort_reexports_preserves_multiline_trailing_comma_before_comment() -> N
+     assert isort.code(test_input, profile="black", sort_reexports=True) == test_input
+ 
+ 
++def test_sort_reexports_preserves_comment_after_non_ascii_name() -> None:
++    source = '__all__ = ["漢字", "a"]  # keep\n'
++    assert isort.code(source, sort_reexports=True) == '__all__ = ["a", "漢字"]  # keep\n'
++
++
++def test_literal_sort_preserves_layout_with_unicode_line_separator() -> None:
++    source = '# isort: list\r\nitems = [\r\n    "z",\r\n    "a\u2028b",\r\n]  # keep\r\n'
++    expected = '# isort: list\r\nitems = [\r\n    "a\u2028b",\r\n    "z",\r\n]  # keep\r\n'
++    assert isort.code(source, profile="black") == expected
++
++
+ def test_sort_reexports_preserves_crlf_line_endings_issue_2668() -> None:
+     """``--sort-reexports`` must keep CRLF endings instead of injecting bare LFs."""
+     test_input = (

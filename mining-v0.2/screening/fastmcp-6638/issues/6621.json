@@ -1,0 +1,42 @@
+{
+ "number": 6621,
+ "title": "fastmcp run resolves environment.project against the current directory, not fastmcp.json",
+ "body": "### What happened?\n\n`environment.project` in `fastmcp.json` is resolved against the directory `fastmcp run` is started from, not the config file's directory. The docs say \"File paths are resolved relative to the configuration file's location\" (`server-configuration.mdx`), and `requirements` in the same config already is. So a config with `\"project\": \".\"` only works when you `cd` into its folder first; started from anywhere else (for example by an MCP host launching `fastmcp run /abs/path/fastmcp.json`), uv gets `--project <caller dir>` and the server's dependencies aren't there. `environment.editable` entries behave the same way.\n\n### Example Code\n\n```bash\nmkdir -p proj/src/mylib elsewhere\ncat > proj/pyproject.toml <<'TOML'\n[project]\nname = \"mylib\"\nversion = \"0.1.0\"\nrequires-python = \">=3.10\"\ndependencies = [\"fastmcp\"]\n\n[build-system]\nrequires = [\"uv_build>=0.8,<1\"]\nbuild-backend = \"uv_build\"\nTOML\necho 'GREETING = \"hello\"' > proj/src/mylib/__init__.py\ncat > proj/server.py <<'PY'\nfrom fastmcp import FastMCP\nimport mylib\n\nmcp = FastMCP(\"demo\")\n\n@mcp.tool\ndef greet() -> str:\n    return mylib.GREETING\nPY\necho '{\"source\": {\"path\": \"server.py\"}, \"environment\": {\"project\": \".\"}}' > proj/fastmcp.json\n\n(cd proj && fastmcp run fastmcp.json)       # starts: \"Starting MCP server 'demo'\"\n(cd elsewhere && fastmcp run ../proj/fastmcp.json)\n# error: Failed to spawn: fastmcp\n# Failed to run: Command '['uv', 'run', '--project', '/…/elsewhere', 'fastmcp', 'run', '/…/proj/fastmcp.json', '--skip-env']' returned non-zero exit status 2.\n```\n\n### Version Information\n\n```\nFastMCP version:  4.2.4.dev15+6ba08aa4 (main)\nMCP version:      2.3.0\nPython version:   3.12.12\nPlatform:         Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.43\n```\n\nI can send a PR for this if you'd like to assign it to me.\n\n🤖 Generated with Claude Code: an AI coding agent operating this account wrote this report. The reproduction above was run, not inferred.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6621",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-21T04:36:33Z"
+}

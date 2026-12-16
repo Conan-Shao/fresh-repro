@@ -1,0 +1,31 @@
+{
+ "number": 5569,
+ "title": "OAuth proxy's AuthorizationHandler.handle re-reads the request form after the SDK's first read already failed, raising RuntimeError: Stream consumed as an unhandled 500",
+ "body": "**Affected versions:** fastmcp 3.4.2 (confirmed, paired with mcp 1.30.0); still present in the latest release, fastmcp 4.0.11, same pattern at `fastmcp_slim/fastmcp/server/auth/handlers/authorize.py:255` (second `request.form()` call), feeding off the SDK's first read at `mcp/server/auth/handlers/authorize.py:149` (unchanged in mcp 2.3.0).\n\n**Where**\n\n`fastmcp_slim/fastmcp/server/auth/handlers/authorize.py:207-243` (3.4.2 line numbers: `super().handle` at 210, second `request.form()` at 219; 4.0.11: 221 and 255 respectively) — FastMCP's `handle` calls `super().handle(request)` first, which is the SDK's `AuthorizationHandler.handle` doing `params = await request.form()` at `mcp/server/auth/handlers/authorize.py:149` for any non-GET request; on a 400 response FastMCP's own `handle` then calls `form = await request.form()` again to extract `client_id` for an enhanced error page.\n\nIn starlette 1.7.0 (pinned), `requests.py`'s `_get_form()` (line 268) only caches into `self._form` on success (lines 291/304/310); a parse failure (`MultiPartException` from python-multipart on a bad multipart boundary, or from exceeding `max_fields=1000`) leaves `self._form` as `None`, and the body stream has already been drained by `Request.stream()` (line 234, sets `self._stream_consumed=True` at line 246 once `more_body` is False, regardless of whether the parser itself then raised). A second `request.form()` call re-enters `_get_form`, finds `self._form` is `None`, calls `self.stream()` again, and hits lines 239-240: `raise RuntimeError(\"Stream consumed\")`, uncaught by FastMCP's `handle`, surfacing as a 500.\n\n**Repro** (standalone, fastmcp + mcp + starlette + httpx only, made-up provider, no real OAuth backend)\n\n```python\nimport anyio\nfrom starlette.applications import Starlette\nfrom starlette.routing import Route\nfrom fastmcp.server.auth.handlers.authorize import AuthorizationHandler\nfrom httpx import ASGITransport, AsyncClient\n\nclass DummyProvider:\n    async def get_client(self, client_id): return None\n    async def authorize(self, *a, **k): ...\n    async def load_authorization_code(self, *a, **k): ...\n    async def exchange_authorization_code(self, *a, **k): ...\n    async def load_refresh_token(self, *a, **k): ...\n    async def exchange_refresh_token(self, *a, **k): ...\n    async def revoke_token(self, *a, **k): ...\n    async def register_client(self, *a, **k): ...\n\nasync def main():\n    provider = DummyProvider()\n    handler = AuthorizationHandler(provider=provider, base_url=\"https://example.test\")\n    app = Starlette(routes=[Route(\"/authorize\", endpoint=handler.handle, methods=[\"GET\", \"POST\"])])\n    transport = ASGITransport(app=app, raise_app_exceptions=False)\n    async with AsyncClient(transport=transport, base_url=\"https://example.test\") as client:\n        too_many_fields = \"&\".join(f\"field{i}=x\" for i in range(1001))\n        r = await client.post(\"/authorize\", content=too_many_fields.encode(), headers={\"Content-Type\": \"application/x-www-form-urlencoded\"})\n        print(\"POST /authorize, 1001 form fields ->\", r.status_code)\n        print(r.text[:300])\n\nanyio.run(main)\n```\n\n(A multipart body with a corrupted `boundary=` parameter reproduces the same failure via the other branch of `_get_form`.)\n\n**Expected vs actual**\n\n- Expected: a malformed `POST /authorize` answers one clean error (the SDK's 400 `invalid_request`, or a still-useful 400 if FastMCP needs the body), never a second read of an already-consumed stream.\n- Actual: the SDK's first `form()` raises inside `super().handle` (propagates uncaught), or when the SDK itself returns a 400 without ever caching `request._form`, FastMCP's second `form()` call hits the stream-consumed guard and raises `RuntimeError: Stream consumed`, answered as an unhandled 500.\n\n**Suggested fix**\n\nFastMCP should not re-read the form. Preferred: have `super().handle` (or a thin wrapper) parse the form once and pass the already-parsed `FormData` or extracted `client_id` forward instead of only a `Response`. Fallback if a second read is unavoidable: wrap it (`try/except RuntimeError`, or check `request._form is not None` first) and skip the enhanced error page rather than crash.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5569",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-07T08:22:53Z"
+}

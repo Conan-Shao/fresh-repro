@@ -1,0 +1,113 @@
+diff --git a/fastmcp_slim/fastmcp/cli/apps_dev_log.py b/fastmcp_slim/fastmcp/cli/apps_dev_log.py
+index 258dd54f9a..c199e4073b 100644
+--- a/fastmcp_slim/fastmcp/cli/apps_dev_log.py
++++ b/fastmcp_slim/fastmcp/cli/apps_dev_log.py
+@@ -6,7 +6,7 @@
+ import json
+ import time
+ from collections import deque
+-from typing import Any
++from typing import Any, TypeGuard
+ 
+ _MAX_LOG_ENTRIES = 1000
+ _MAX_LOG_BYTES = 8 * 1024 * 1024
+@@ -15,6 +15,18 @@
+ _MAX_JSONRPC_ID_LENGTH = 128
+ 
+ 
++def _is_trackable_id(jsonrpc_id: object) -> TypeGuard[int | str]:
++    """Whether a JSON-RPC id can be used as a dict key and tracked.
++
++    Proxied messages come from an upstream server whose JSON is untrusted, so
++    ``id`` may be any JSON value; unhashable values (lists, dicts) would crash
++    the dict lookups below, and bools would alias integer ids.
++    """
++    if isinstance(jsonrpc_id, bool) or not isinstance(jsonrpc_id, (int, str)):
++        return False
++    return len(str(jsonrpc_id)) <= _MAX_JSONRPC_ID_LENGTH
++
++
+ class _MessageLog:
+     """Bounded in-memory buffer of MCP JSON-RPC messages for the dev UI."""
+ 
+@@ -88,13 +100,7 @@ def _append(self, entry: dict[str, Any]) -> None:
+     def _remember_request(
+         self, jsonrpc_id: int | str | None, method: str, timestamp: float
+     ) -> None:
+-        if (
+-            jsonrpc_id is None
+-            or isinstance(jsonrpc_id, bool)
+-            or not isinstance(jsonrpc_id, (int, str))
+-            or len(str(jsonrpc_id)) > _MAX_JSONRPC_ID_LENGTH
+-            or self._max_tracked_requests == 0
+-        ):
++        if not _is_trackable_id(jsonrpc_id) or self._max_tracked_requests == 0:
+             return
+ 
+         # Repeated IDs replace their older timing record and move to the newest
+@@ -140,16 +146,9 @@ def log_response(self, body: dict[str, Any]) -> None:
+             return
+ 
+         jsonrpc_id = body.get("id")
+-        method = (
+-            self._request_methods.pop(jsonrpc_id, None)
+-            if jsonrpc_id is not None
+-            else None
+-        )
+-        request_time = (
+-            self._request_times.pop(jsonrpc_id, None)
+-            if jsonrpc_id is not None
+-            else None
+-        )
++        tracked = _is_trackable_id(jsonrpc_id)
++        method = self._request_methods.pop(jsonrpc_id, None) if tracked else None
++        request_time = self._request_times.pop(jsonrpc_id, None) if tracked else None
+         timestamp = time.time()
+         duration_ms = (
+             round((timestamp - request_time) * 1000, 1) if request_time else None
+diff --git a/tests/cli/test_apps_dev_log_ids.py b/tests/cli/test_apps_dev_log_ids.py
+new file mode 100644
+index 0000000000..032189cd41
+--- /dev/null
++++ b/tests/cli/test_apps_dev_log_ids.py
+@@ -0,0 +1,40 @@
++"""Malformed JSON-RPC ids from the proxied upstream must not crash the dev
++log: ``id`` may be any JSON value, and unhashable ones (lists, dicts) would
++break the request-timing dict lookups. Mirrors the guard that
++``_remember_request`` already had. Found while auditing the log module; in
++the SSE path the per-line suppress only covers JSONDecodeError, so the
++TypeError used to escape into the streaming response."""
++
++import pytest
++
++from fastmcp.cli.apps_dev_log import _MessageLog
++
++
++@pytest.mark.anyio
++async def test_unhashable_ids_do_not_crash_the_log() -> None:
++    log = _MessageLog()
++    log.log_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call"})
++
++    for bad_id in ({"x": 1}, ["a"], 1.5, True, None):
++        log.log_response({"jsonrpc": "2.0", "id": bad_id, "result": {}})
++
++    # A well-formed response still matches the tracked request afterwards.
++    log.log_response({"jsonrpc": "2.0", "id": 1, "result": {"late": True}})
++
++    entries = [e for e in log.get_since(0) if e["direction"] == "response"]
++    assert len(entries) == 6
++    # None of the malformed ids crashed the log, and none stole the duration
++    # (True would alias integer id 1 if the guard were missing).
++    assert all(e["duration_ms"] is None for e in entries[:5])
++    assert entries[5]["duration_ms"] is not None
++
++
++def test_overlong_ids_are_not_tracked() -> None:
++    log = _MessageLog()
++    long_id = "x" * 200
++    log.log_request({"jsonrpc": "2.0", "id": long_id, "method": "m"})
++    log.log_response({"jsonrpc": "2.0", "id": long_id, "result": {}})
++    entries = log.get_since(0)
++    assert all(
++        e["duration_ms"] is None for e in entries if e["direction"] == "response"
++    )

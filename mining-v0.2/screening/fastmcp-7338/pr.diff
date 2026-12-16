@@ -1,0 +1,122 @@
+diff --git a/fastmcp_slim/fastmcp/utilities/json_schema_type.py b/fastmcp_slim/fastmcp/utilities/json_schema_type.py
+index ec3aad8135..30aeba6986 100644
+--- a/fastmcp_slim/fastmcp/utilities/json_schema_type.py
++++ b/fastmcp_slim/fastmcp/utilities/json_schema_type.py
+@@ -53,6 +53,7 @@
+ from __future__ import annotations
+ 
+ import hashlib
++import importlib.util
+ import json
+ import keyword
+ import math
+@@ -600,6 +601,10 @@ def _create_string_type(schema: Mapping[str, Any]) -> type | Annotated[Any, ...]
+ 
+     fmt = schema.get("format")
+     base: Any = FORMAT_TYPES.get(fmt, str) if fmt else str
++    if base is EmailStr and importlib.util.find_spec("email_validator") is None:
++        # EmailStr needs the optional email-validator package (installed with
++        # the client extra); without it, accept the value as plain text.
++        base = str
+ 
+     constraints = {
+         k: v
+diff --git a/fastmcp_slim/pyproject.toml b/fastmcp_slim/pyproject.toml
+index 4008bf302c..f5deab5019 100644
+--- a/fastmcp_slim/pyproject.toml
++++ b/fastmcp_slim/pyproject.toml
+@@ -6,7 +6,7 @@ authors = [{ name = "Jeremiah Lowin" }, { name = "Nate Nowack" }]
+ dependencies = [
+     "mcp-types>=2.0.0,<3.0.0",
+     "platformdirs>=4.0.0",
+-    "pydantic[email]>=2.12.0",
++    "pydantic>=2.12.0",
+     "pydantic-settings>=2.0.0",
+     "python-dotenv>=1.1.0",
+     "rich>=13.9.4",
+@@ -73,6 +73,8 @@ azure = ["certifi>=2026.10.19", "azure-identity>=1.16.0", "PyJWT>=2.12.0"]
+ client = [
+     "fastmcp-slim[mcp]=={{ version }}",
+     "beartype>=0.23.0rc2; python_version >= '3.15'",
++    # Validates `"format": "email"` in tool output and elicitation schemas.
++    "email-validator>=2.0.0",
+     "py-key-value-aio[filetree,memory]>=0.4.6,<0.6.0",
+ ]
+ code-mode = ["pydantic-monty>=1.1,<2"]
+diff --git a/tests/utilities/json_schema_type/test_constraints.py b/tests/utilities/json_schema_type/test_constraints.py
+index e5947b65d1..d028c13568 100644
+--- a/tests/utilities/json_schema_type/test_constraints.py
++++ b/tests/utilities/json_schema_type/test_constraints.py
+@@ -1,5 +1,6 @@
+ """Tests for type constraints in JSON schema conversion."""
+ 
++import sys
+ from dataclasses import Field
+ from datetime import UTC, datetime
+ 
+@@ -71,6 +72,15 @@ def test_email_rejects_invalid(self, email_string):
+         with pytest.raises(ValidationError):
+             validator.validate_python("not-an-email")
+ 
++    def test_email_without_email_validator_is_plain_text(self, monkeypatch):
++        """email-validator is optional in fastmcp-slim core (#6503)."""
++        monkeypatch.setitem(sys.modules, "email_validator", None)
++        email_type = json_schema_to_type(
++            {"type": "string", "format": "email", "description": "no validator"}
++        )
++        validator = TypeAdapter(email_type)
++        assert validator.validate_python("not-an-email") == "not-an-email"
++
+ 
+ class TestNumberConstraints:
+     """Test suite for numeric constraint validation."""
+diff --git a/uv.lock b/uv.lock
+index fb7b5b796f..5fae61df2d 100644
+--- a/uv.lock
++++ b/uv.lock
+@@ -940,7 +940,7 @@ source = { editable = "fastmcp_slim" }
+ dependencies = [
+     { name = "mcp-types" },
+     { name = "platformdirs" },
+-    { name = "pydantic", extra = ["email"] },
++    { name = "pydantic" },
+     { name = "pydantic-settings" },
+     { name = "python-dotenv" },
+     { name = "rich" },
+@@ -962,6 +962,7 @@ azure = [
+ ]
+ client = [
+     { name = "beartype", version = "0.23.0rc2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.15'" },
++    { name = "email-validator" },
+     { name = "exceptiongroup" },
+     { name = "httpx2" },
+     { name = "mcp" },
+@@ -1031,6 +1032,7 @@ requires-dist = [
+     { name = "certifi", marker = "extra == 'openai'", specifier = ">=2026.10.19" },
+     { name = "certifi", marker = "extra == 'server'", specifier = ">=2026.10.19" },
+     { name = "cyclopts", marker = "extra == 'server'", specifier = ">=4.0.0" },
++    { name = "email-validator", marker = "extra == 'client'", specifier = ">=2.0.0" },
+     { name = "exceptiongroup", marker = "extra == 'client'", specifier = ">=1.2.2" },
+     { name = "exceptiongroup", marker = "extra == 'mcp'", specifier = ">=1.2.2" },
+     { name = "exceptiongroup", marker = "extra == 'server'", specifier = ">=1.2.2" },
+@@ -1058,7 +1060,7 @@ requires-dist = [
+     { name = "prefab-ui", marker = "extra == 'apps'", specifier = ">=0.18.0" },
+     { name = "py-key-value-aio", extras = ["filetree", "memory"], marker = "extra == 'client'", specifier = ">=0.4.6,<0.6.0" },
+     { name = "py-key-value-aio", extras = ["filetree", "memory"], marker = "extra == 'server'", specifier = ">=0.4.6,<0.6.0" },
+-    { name = "pydantic", extras = ["email"], specifier = ">=2.12.0" },
++    { name = "pydantic", specifier = ">=2.12.0" },
+     { name = "pydantic-monty", marker = "extra == 'code-mode'", specifier = ">=1.1,<2" },
+     { name = "pydantic-settings", specifier = ">=2.0.0" },
+     { name = "pyjwt", marker = "extra == 'azure'", specifier = ">=2.12.0" },
+@@ -2188,11 +2190,6 @@ wheels = [
+     { url = "https://files.pythonhosted.org/packages/35/ea/a56b9fe5066f3537b7882f77e9c5dfb26d8c2eefdaed9b5fc73d57b4dc22/pydantic-2.14.1-py3-none-any.whl", hash = "sha256:9195d967ec791692a04438115466764fb8b9a27b31f14a760437694f40d6b454", size = 488106, upload-time = "2026-10-11T18:37:53.437Z" },
+ ]
+ 
+-[package.optional-dependencies]
+-email = [
+-    { name = "email-validator" },
+-]
+-
+ [[package]]
+ name = "pydantic-core"
+ version = "2.50.1"

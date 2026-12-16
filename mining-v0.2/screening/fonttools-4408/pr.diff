@@ -1,0 +1,129 @@
+diff --git a/Doc/source/merge.rst b/Doc/source/merge.rst
+index 7638e5afa7..233822b5bb 100644
+--- a/Doc/source/merge.rst
++++ b/Doc/source/merge.rst
+@@ -12,6 +12,11 @@ Run ``fonttools merge --help`` (or ``pyftmerge --help``) to list the command-lin
+ options. ``-h`` is also supported. Help is written to standard output without
+ opening any font or input-list files.
+ 
++If the merged BMP mapping exceeds the 16-bit limits of a ``cmap`` format 4
++subtable, the merger uses format 12 instead. All nominal mappings and separate
++Unicode variation mappings are retained. Such fonts require a reader that
++supports format 12. BMP maps that fit in format 4 keep their representation.
++
+ .. autoclass:: fontTools.merge.Merger
+    :members:
+    :undoc-members:
+diff --git a/Lib/fontTools/merge/__init__.py b/Lib/fontTools/merge/__init__.py
+index 7c717b1a49..a4450f670a 100644
+--- a/Lib/fontTools/merge/__init__.py
++++ b/Lib/fontTools/merge/__init__.py
+@@ -22,6 +22,7 @@
+ from fontTools.merge.cmap import (
+     computeMegaGlyphOrder,
+     computeMegaCmap,
++    cmapPostMerge,
+     renameCFFCharStrings,
+     _flattenDmap,
+ )
+@@ -230,6 +231,7 @@ def _preMerge(self, font):
+ 
+     def _postMerge(self, font):
+         layoutPostMerge(font)
++        cmapPostMerge(font)
+         self._dropPostGlyphNamesIfNeeded(font)
+ 
+         if "OS/2" in font:
+diff --git a/Lib/fontTools/merge/cmap.py b/Lib/fontTools/merge/cmap.py
+index 5ca8835782..12b7e5947e 100644
+--- a/Lib/fontTools/merge/cmap.py
++++ b/Lib/fontTools/merge/cmap.py
+@@ -5,6 +5,7 @@
+ from fontTools.merge.unicode import is_Default_Ignorable
+ from fontTools.pens.recordingPen import DecomposingRecordingPen
+ import logging
++import struct
+ 
+ log = logging.getLogger("fontTools.merge")
+ 
+@@ -212,6 +213,31 @@ def computeMegaCmap(merger, cmapTables):
+     merger.uvsDict = computeMegaUvs(merger, chosenUvsTables)
+ 
+ 
++def cmapPostMerge(font):
++    """Check the generated BMP subtable against the final glyph order."""
++    from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
++
++    if "cmap" not in font:
++        return
++    cmap = font["cmap"]
++    for index, subtable in enumerate(cmap.tables):
++        if subtable.format != 4:
++            continue
++        try:
++            subtable.compile(font)
++        except (struct.error, OverflowError):
++            # Format 4's length and array offsets are limited to 16 bits.
++            if cmap.getcmap(3, 10) is None:
++                full = CmapSubtable.newSubtable(12)
++                full.platformID, full.platEncID, full.language = 3, 10, 0
++                full.cmap = subtable.cmap
++                cmap.tables[index] = full
++            else:
++                del cmap.tables[index]
++            cmap.numSubTables = len(cmap.tables)
++        break
++
++
+ def renameCFFCharStrings(merger, glyphOrder, cffTable):
+     """Rename topDictIndex charStrings based on glyphOrder."""
+     td = cffTable.cff.topDictIndex[0]
+diff --git a/Tests/merge/merge_test.py b/Tests/merge/merge_test.py
+index c2614f9093..c5c5b68ab8 100644
+--- a/Tests/merge/merge_test.py
++++ b/Tests/merge/merge_test.py
+@@ -474,6 +474,44 @@ def test_merge_extended_uvs(first_format, second_format, high_glyph_ids):
+                 )
+ 
+ 
++@pytest.mark.parametrize(
++    "non_bmp, extra_range",
++    [(False, False), (True, False), (False, True)],
++)
++def test_merge_cmap_exceeding_format4_capacity(non_bmp, extra_range):
++    fontfiles = []
++    expected_cmap = {}
++    expected_uvs = []
++    for first_gid, start in [(0x20, 0x800), (0x40, 0x800 + 20000)]:
++        font = ttLib.TTFont(_make_fontfile_with_glyphs(first_gid, 3))
++        font.ensureDecompiled()
++        glyphs = font.getGlyphOrder()[1:]
++        cmap = {start + i: glyphs[i % 2] for i in range(20000)}
++        if first_gid == 0x40:
++            if non_bmp:
++                cmap[0x10000] = glyphs[0]
++            if extra_range:
++                cmap.update(
++                    {0x800 + 40000 + 100 + i: glyphs[i % 2] for i in range(1000)}
++                )
++        fb = FontBuilder(font=font)
++        fb.setupCharacterMap(
++            cmap, uvs=[(start, 0xFE0F, None), (start + 1, 0xFE0F, glyphs[0])]
++        )
++        fb.setupOS2()
++        fb.setupPost()
++        fontfiles.append(_compile(font))
++        expected_cmap.update(cmap)
++        expected_uvs.extend([(start, None), (start + 1, glyphs[0])])
++
++    merged = _merge_and_recompile(fontfiles)
++    assert merged.getBestCmap() == expected_cmap
++    actual_uvs = merged["cmap"].getcmap(0, 5).uvsDict
++    assert {selector: dict(mappings) for selector, mappings in actual_uvs.items()} == {
++        0xFE0F: dict(expected_uvs)
++    }
++
++
+ @pytest.mark.parametrize("reverse_order", [False, True])
+ def test_merge_prefers_format15_uvs(reverse_order):
+     font = ttLib.TTFont(_make_fontfile_with_glyphs(0x10000, 4))

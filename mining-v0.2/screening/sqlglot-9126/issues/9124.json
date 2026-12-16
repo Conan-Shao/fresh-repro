@@ -1,0 +1,8 @@
+{
+ "number": 9124,
+ "title": "SQLite: parsing drops unary + and changes comparison results",
+ "body": "Currently, when SQLGlot parses SQLite queries, it drops the unary `+` operator. This can change the rows returned and the evaluation logic.\n\n**Fully reproducible code snippet**\n\n```python\nimport sqlite3\nimport sqlglot\n\nconnection = sqlite3.connect(\":memory:\")\nconnection.executescript(\"CREATE TABLE t (x TEXT); INSERT INTO t VALUES ('1');\")\n\nquery = \"SELECT x FROM t WHERE +x = 1\"\ngenerated = sqlglot.transpile(query, read=\"sqlite\", write=\"sqlite\")[0]\n\nprint(generated)\nprint(connection.execute(query).fetchall())\nprint(connection.execute(generated).fetchall())\n```\n\nObserved on main at `2ec8bcc6091758ad67e27e84598d170f3ca8f8f2`, using Python 3.13.9 and SQLite 3.50.4:\n\n```text\nSELECT x FROM t WHERE x = 1\n[]\n[('1',)]\n```\n\nExpected: both queries return `[]`.\n\n**Official Documentation**\n\n- [SQLite expression affinity](https://www.sqlite.org/datatype3.html#affinity_of_expressions)\n- [SQLite unary plus in WHERE clauses](https://www.sqlite.org/optoverview.html#disqualifying_where_clause_terms_using_unary_)\n\nAI assistance: OpenAI Codex (GPT-6) was used for investigation, implementation, and testing. The problem description above was supplied by me.\n",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9124",
+ "labels": [],
+ "created_at": "2026-11-16T09:35:37Z"
+}

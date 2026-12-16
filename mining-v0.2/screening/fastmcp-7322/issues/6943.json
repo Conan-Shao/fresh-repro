@@ -1,0 +1,42 @@
+{
+ "number": 6943,
+ "title": "Kept-alive StdioTransport never stops its server once a Client with a sampling, elicitation or roots callback is dropped (4.2.6)",
+ "body": "> This issue was posted by Claude Code using claude-opus-5-5 on behalf of David.\n\nSince 4.2.6 (#6717), `Client._late_bound_session_kwargs` wraps `sampling_callback`, `elicitation_callback`\nand `list_roots_callback` in closures that read `self._session_kwargs`, so each closure holds the `Client`.\nThe `ClientSession` built from those kwargs lives in `_stdio_transport_connect_task`, which a kept-alive\n`StdioTransport` leaves running between connections. So that task holds session → closure → `Client` →\n`transport`, and the transport's `__del__`, which sets the stop event, never runs. The server\nsubprocess and the connection task outlive every reference the caller holds, until the interpreter exits.\n`_stdio_transport_connect_task`'s docstring states the invariant this breaks: the connection task must not\nhold a reference to the transport.\n\nRepro (fails on 4.2.6; 4.2.7a1 has the same code; passes on 4.2.5):\n\n```python\n\"\"\"Pure-FastMCP repro: does a dropped Client with a sampling handler stop its kept-alive stdio server?\"\"\"\nimport asyncio\nimport gc\nimport importlib.metadata\nimport sys\n\nfrom fastmcp import Client\nfrom fastmcp.client.transports import StdioTransport\n\n\nasync def sampling(messages, params, context):\n    return 'hi'\n\n\nasync def main(with_sampling: bool) -> None:\n    before = asyncio.all_tasks()\n    kwargs = {'sampling_handler': sampling} if with_sampling else {}\n    client = Client(StdioTransport(command=sys.executable, args=['-m', 'tests.mcp_server']), **kwargs)\n    async with client:\n        await client.list_tools()\n    tasks = asyncio.all_tasks() - before\n    del client\n    gc.collect()\n    done, pending = await asyncio.wait(tasks, timeout=15)\n    print(\n        f'fastmcp-slim {importlib.metadata.version(\"fastmcp-slim\")} sampling={with_sampling}:',\n        'server stopped' if not pending else f'HANG ({len(pending)} connection task(s) still pending after 15 s)',\n    )\n    for t in pending:\n        t.cancel()\n\n\nasyncio.run(main(sys.argv[1] == 'sampling'))\n```\n\nRun from a directory where `python -m tests.mcp_server` starts any FastMCP stdio server; pass `sampling` as the argument.\nOutput on 4.2.6: `sampling=False: server stopped`, `sampling=True: HANG (4 connection task(s) still pending after 15 s)`. On 4.2.5 both stop.\n\nSuggested fix: have the trampolines hold the client weakly (`weakref.ref(self)`), falling back to the\ncallback captured at connect when the client is gone.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6943",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-01T22:13:28Z"
+}

@@ -1,0 +1,328 @@
+diff --git a/CHANGES b/CHANGES
+index 2a3102425..e4388b59e 100644
+--- a/CHANGES
++++ b/CHANGES
+@@ -4,6 +4,7 @@ Pint Changelog
+ 0.26.3 (unreleased)
+ -------------------
+ 
++- Fix redefining a unit with `define()` or `load_definitions()` after it was used, which kept the old cached conversion; pass `rebuild_cache=False` to delay the rebuild (#922, #740)
+ - Remove the `slpm` abbreviation for `standard_liter_per_minute` (#1354)
+ - Fix assigning bare all-NaN NumPy arrays into Quantity slices, including xarray indexed assignment (#1896)
+ - Fix context relations using `[]` raising `ValueError` when no unit is defined as `= []` (#1126)
+diff --git a/docs/advanced/defining.rst b/docs/advanced/defining.rst
+index 7d0f736b5..6297be399 100644
+--- a/docs/advanced/defining.rst
++++ b/docs/advanced/defining.rst
+@@ -145,6 +145,39 @@ Same for aliases and derived dimensions:
+    program ends.
+ 
+ 
++Redefining units
++----------------
++
++Defining a unit that already exists replaces it, and logs a warning unless the
++registry was created with ``on_redefinition="ignore"`` (``"raise"`` raises a
++:class:`~pint.RedefinitionError` instead). Conversions use the new definition
++straight away, including for units derived from it:
++
++.. doctest::
++
++   >>> ureg2 = UnitRegistry(on_redefinition="ignore")
++   >>> print(ureg2.Quantity(1, "lb").to("kg"))
++   0.4535923... kilogram
++   >>> ureg2.define("pound = 0.5 kg = lb")
++   >>> print(ureg2.Quantity(1, "lb").to("kg"))
++   0.5 kilogram
++   >>> print(ureg2.Quantity(1, "ton").to("kg"))
++   1000.0 kilogram
++
++Each redefinition rebuilds the registry's cache. To redefine many units, pass
++``rebuild_cache=False`` to ``define`` or ``load_definitions`` and the cache is
++rebuilt once, by the next call without it:
++
++.. doctest::
++
++   >>> ureg2.define("pound = 0.4 kg = lb", rebuild_cache=False)
++   >>> ureg2.define("ounce = 0.025 kg = oz")
++   >>> print(ureg2.Quantity(1, "lb").to("kg"))
++   0.4 kilogram
++
++Until then, conversions may still use the old definitions.
++
++
+ Units with constants
+ --------------------
+ 
+diff --git a/pint/facets/context/registry.py b/pint/facets/context/registry.py
+index e5f5856b4..876e007e9 100644
+--- a/pint/facets/context/registry.py
++++ b/pint/facets/context/registry.py
+@@ -124,9 +124,36 @@ def remove_context(self, name_or_alias: str) -> objects.Context:
+ 
+         return context
+ 
++    def define(self, definition: str | type, rebuild_cache: bool = True) -> None:
++        with self._writing_to_plain_units():
++            super().define(definition, rebuild_cache)
++
++    def load_definitions(
++        self, file, is_resource: bool = False, rebuild_cache: bool = True
++    ):
++        with self._writing_to_plain_units():
++            return super().load_definitions(file, is_resource, rebuild_cache)
++
++    @contextmanager
++    def _writing_to_plain_units(self) -> Generator[None]:
++        """Write definitions to the plain units, not an active context overlay."""
++        if not self._initialized:
++            yield
++            return
++        del self._units.maps[:-1]
++        try:
++            yield
++        finally:
++            self._switch_context_cache_and_units()
++
+     def _build_cache(self, loaded_files=None) -> None:
++        # Build the plain cache without context overlays, and drop the
++        # per-context variants since they derive from the old plain cache.
++        del self._units.maps[:-1]
+         super()._build_cache(loaded_files)
+-        self._caches[()] = self._cache
++        self._caches = {(): self._cache}
++        self._context_units = {}
++        self._switch_context_cache_and_units()
+ 
+     def _switch_context_cache_and_units(self) -> None:
+         """If any of the active contexts redefine units, create variant self._cache
+@@ -145,6 +172,7 @@ def _switch_context_cache_and_units(self) -> None:
+         try:
+             self._cache = self._caches[key]
+             self._units.maps.insert(0, self._context_units[key])
++            return
+         except KeyError:
+             pass
+ 
+@@ -157,6 +185,7 @@ def _switch_context_cache_and_units(self) -> None:
+         self._units.maps.insert(0, units_overlay)
+ 
+         on_redefinition_backup = self._on_redefinition
++        cache_stale_backup = self._cache_stale
+         self._on_redefinition = "ignore"
+         try:
+             for ctx in reversed(self._active_ctx.contexts):
+@@ -164,6 +193,7 @@ def _switch_context_cache_and_units(self) -> None:
+                     self._redefine(definition)
+         finally:
+             self._on_redefinition = on_redefinition_backup
++            self._cache_stale = cache_stale_backup
+ 
+     def _redefine(self, definition: UnitDefinition) -> None:
+         """Redefine a unit from a context"""
+@@ -204,7 +234,7 @@ def _redefine(self, definition: UnitDefinition) -> None:
+         )
+ 
+         # Write into the context-specific self._units.maps[0] and self._cache.root_units
+-        self.define(definition)
++        self._helper_dispatch_adder(definition)
+ 
+     def enable_contexts(
+         self, *names_or_contexts: str | objects.Context, **kwargs: Any
+diff --git a/pint/facets/plain/registry.py b/pint/facets/plain/registry.py
+index 9d9ad05d8..6e2163804 100644
+--- a/pint/facets/plain/registry.py
++++ b/pint/facets/plain/registry.py
+@@ -317,6 +317,9 @@ def __init__(
+         #: Map contexts to RegistryCache
+         self._cache = RegistryCache()
+ 
++        #: Set when a definition is overwritten after initialization.
++        self._cache_stale = False
++
+         self._initialized = False
+ 
+     def _init_dynamic_classes(self) -> None:
+@@ -417,13 +420,17 @@ def non_int_type(self):
+     # Extending the registry with new unit definitions
+     ############
+ 
+-    def define(self, definition: str | type) -> None:
++    def define(self, definition: str | type, rebuild_cache: bool = True) -> None:
+         """Add unit to the registry.
+ 
+         Parameters
+         ----------
+         definition : str or Definition
+             a dimension, unit or prefix definition.
++        rebuild_cache : bool
++            if False, delay rebuilding the cache after a redefinition until the
++            next call to `define` or `load_definitions` that rebuilds it.
++            (Default value = True)
+         """
+ 
+         if isinstance(definition, str):
+@@ -434,6 +441,15 @@ def define(self, definition: str | type) -> None:
+         else:
+             self._helper_dispatch_adder(definition)
+ 
++        if rebuild_cache:
++            self._rebuild_cache_if_stale()
++
++    def _rebuild_cache_if_stale(self) -> None:
++        """Rebuild the cache if a definition was overwritten since it was built."""
++        if self._cache_stale:
++            self._cache_stale = False
++            self._build_cache()
++
+     ############
+     # Adders
+     # - we first provide some helpers that deal with repetitive task.
+@@ -496,6 +512,8 @@ def _helper_single_adder(
+                 raise RedefinitionError(key, type(value))
+             elif self._on_redefinition == "warn":
+                 logger.warning(f"Redefining '{key}' ({type(value)})")
++            if self._initialized:
++                self._cache_stale = True
+ 
+         target_dict[key] = value
+         if casei_target_dict is not None:
+@@ -535,7 +553,10 @@ def _add_unit(self, definition: UnitDefinition) -> None:
+         self._helper_adder(definition, self._units, self._units_casei)
+ 
+     def load_definitions(
+-        self, file: Iterable[str] | str | pathlib.Path, is_resource: bool = False
++        self,
++        file: Iterable[str] | str | pathlib.Path,
++        is_resource: bool = False,
++        rebuild_cache: bool = True,
+     ):
+         """Add units and prefixes defined in a definition text file.
+ 
+@@ -546,6 +567,10 @@ def load_definitions(
+         is_resource :
+             used to indicate that the file is a resource file
+             and therefore should be loaded from the package. (Default value = False)
++        rebuild_cache :
++            if False, delay rebuilding the cache after a redefinition until the
++            next call to `define` or `load_definitions` that rebuilds it.
++            (Default value = True)
+         """
+ 
+         if isinstance(file, (list, tuple)):
+@@ -557,6 +582,9 @@ def load_definitions(
+         for definition in self._def_parser.iter_parsed_project(parsed_project):
+             self._helper_dispatch_adder(definition)
+ 
++        if rebuild_cache:
++            self._rebuild_cache_if_stale()
++
+         return parsed_project
+ 
+     def _build_cache(self, loaded_files=None) -> None:
+diff --git a/pint/testsuite/test_contexts.py b/pint/testsuite/test_contexts.py
+index de59222a3..fe7b56e31 100644
+--- a/pint/testsuite/test_contexts.py
++++ b/pint/testsuite/test_contexts.py
+@@ -1132,3 +1132,17 @@ def test_to_reduced_units_skips_non_proportional_context():
+     q = ureg.Quantity(1, "nm") * ureg.Quantity(1, "Hz")
+     with ureg.context("sp"):
+         assert q.to_reduced_units().units == q.units
++
++
++def test_redefining_context_cache_reused():
++    ureg = UnitRegistry()
++    ctx = Context("c")
++    ctx.redefine("inch = 2 cm")
++    ureg.add_context(ctx)
++    with ureg.context("c"):
++        first = ureg._cache
++        assert ureg.Quantity(1, "inch").to("cm").magnitude == pytest.approx(2)
++    with ureg.context("c"):
++        assert ureg._cache is first
++        assert ureg.Quantity(1, "inch").to("cm").magnitude == pytest.approx(2)
++    assert ureg.Quantity(1, "inch").to("cm").magnitude == pytest.approx(2.54)
+diff --git a/pint/testsuite/test_issues.py b/pint/testsuite/test_issues.py
+index 1ca6964c9..32149adf1 100644
+--- a/pint/testsuite/test_issues.py
++++ b/pint/testsuite/test_issues.py
+@@ -1852,6 +1852,65 @@ def test_issue1814_unknown_operator_raises(expr):
+         ureg.Quantity(expr)
+ 
+ 
++def test_issue922_redefinition_after_use_clears_cache():
++    ureg = UnitRegistry(on_redefinition="ignore")
++    assert ureg.Quantity(1, "lb").to("kg").magnitude == pytest.approx(0.45359237)
++    ureg.define("pound = 0.5 kg = lb")
++    assert ureg.Quantity(1, "lb").to("kg").magnitude == pytest.approx(0.5)
++    assert ureg.Quantity(1, "pound").to("kg").magnitude == pytest.approx(0.5)
++    assert ureg.Quantity(1, "kg").to("lb").magnitude == pytest.approx(2)
++    # Units derived from the redefined one are refreshed too.
++    assert ureg.Quantity(1, "ton").to("kg").magnitude == pytest.approx(1000)
++
++
++def test_issue922_load_definitions_redefinition_clears_cache():
++    ureg = UnitRegistry(on_redefinition="ignore")
++    assert ureg.Quantity(1, "lb").to("kg").magnitude == pytest.approx(0.45359237)
++    ureg.load_definitions(["pound = 0.5 kg = lb"])
++    assert ureg.Quantity(1, "lb").to("kg").magnitude == pytest.approx(0.5)
++
++
++def test_issue740_redefine_new_unit():
++    ureg = UnitRegistry(on_redefinition="ignore")
++    ureg.define("eyespan = 2 cm")
++    assert ureg.Quantity(1, "eyespan").to("cm").magnitude == pytest.approx(2)
++    assert ureg.Quantity(1, "cm").to("eyespan").magnitude == pytest.approx(0.5)
++    ureg.define("eyespan = 5 cm")
++    assert ureg.Quantity(1, "eyespan").to("cm").magnitude == pytest.approx(5)
++    assert ureg.Quantity(1, "cm").to("eyespan").magnitude == pytest.approx(0.2)
++
++
++def test_issue922_redefinition_with_active_context():
++    ureg = UnitRegistry(on_redefinition="ignore")
++    ureg.define("eyespan = 2 cm")
++    ctx = Context("c")
++    ctx.redefine("inch = 2 cm")
++    ureg.add_context(ctx)
++    with ureg.context("c"):
++        assert ureg.Quantity(1, "inch").to("cm").magnitude == pytest.approx(2)
++        ureg.define("eyespan = 5 cm")
++        assert ureg.Quantity(1, "eyespan").to("cm").magnitude == pytest.approx(5)
++        assert ureg.Quantity(1, "inch").to("cm").magnitude == pytest.approx(2)
++    assert ureg.Quantity(1, "eyespan").to("cm").magnitude == pytest.approx(5)
++    assert ureg.Quantity(1, "inch").to("cm").magnitude == pytest.approx(2.54)
++
++
++def test_issue922_define_delayed_cache_rebuild(monkeypatch):
++    ureg = UnitRegistry(on_redefinition="ignore")
++    assert ureg.Quantity(1, "lb").to("kg").magnitude == pytest.approx(0.45359237)
++    calls = []
++    build_cache = ureg._build_cache
++    monkeypatch.setattr(ureg, "_build_cache", lambda *a: calls.append(build_cache()))
++
++    ureg.define("pound = 0.5 kg = lb", rebuild_cache=False)
++    ureg.load_definitions(["ounce = 0.25 lb = oz"], rebuild_cache=False)
++    assert not calls
++    ureg.define("eyespan = 2 cm")
++    assert len(calls) == 1
++    assert ureg.Quantity(1, "lb").to("kg").magnitude == pytest.approx(0.5)
++    assert ureg.Quantity(1, "oz").to("kg").magnitude == pytest.approx(0.125)
++
++
+ @pytest.mark.parametrize("attr", ["dimensionality", "dimensionless", "unitless"])
+ def test_issue1154_undefined_reference_raises_undefined_unit_error(attr):
+     ureg = UnitRegistry(["foo = 1 bar"])
+diff --git a/pint/testsuite/test_unit.py b/pint/testsuite/test_unit.py
+index e35f87b56..3c869f86b 100644
+--- a/pint/testsuite/test_unit.py
++++ b/pint/testsuite/test_unit.py
+@@ -1077,7 +1077,8 @@ def test_redefinition(self, caplog):
+             d("bla = 3.2 meter = inch")
+             d("myk- = 1000 = kilo-")
+ 
+-        assert len(caplog.records) == 5
++        redefinitions = [r for r in caplog.records if "Redefining" in r.getMessage()]
++        assert len(redefinitions) == 5
+ 
+     def test_convert_parse_str(self):
+         ureg = self.ureg

@@ -1,0 +1,215 @@
+diff --git a/fastmcp_slim/fastmcp/server/context.py b/fastmcp_slim/fastmcp/server/context.py
+index 7a8a0dc340..4e043b8cc5 100644
+--- a/fastmcp_slim/fastmcp/server/context.py
++++ b/fastmcp_slim/fastmcp/server/context.py
+@@ -635,12 +635,10 @@ async def log(
+         related_request_id = self.origin_request_id
+ 
+         # Resolve the client-requested minimum level (set via logging/setLevel),
+-        # keyed by session id, falling back to the server's configured default.
++        # falling back to the server's configured default.
+         min_level = self.fastmcp.client_log_level
+         session = self.session
+-        session_min = self.fastmcp._client_log_levels.get(
+-            _log_level_session_key(session)
+-        )
++        session_min = _get_client_log_level(self.fastmcp, session)
+         if session_min is not None:
+             min_level = session_min
+ 
+@@ -1342,17 +1340,28 @@ def _detached_request_context(context: Context) -> ServerRequestContext:
+     )
+ 
+ 
+-def _log_level_session_key(session: ServerSession) -> str:
+-    """Derive the per-session key used for logging/setLevel gating.
++# `Connection.state` key holding the level a client set with logging/setLevel
++# on a connection that has no session id.
++_CONNECTION_LOG_LEVEL_KEY = "_fastmcp_client_log_level"
++
++
++def _get_client_log_level(
++    server: FastMCP, session: ServerSession
++) -> LoggingLevel | None:
++    """Return the minimum log level the client set with logging/setLevel, if any.
+ 
+     v2 constructs sessions per-request, so the stable identity is the
+-    connection session id (stateful HTTP). stdio/in-memory has no session id,
+-    so a sentinel key is used — all such connections share one gate, matching
+-    the single-connection nature of those transports.
++    connection. A handshake-era HTTP session is keyed by its session id on the
++    server. Any other connection (stdio, in-memory, stateless HTTP, 2026-07-28)
++    has no session id, so its level lives in the connection's own state, where
++    no other client can see it and which ends with the connection.
+     """
+     connection = getattr(session, "_connection", None)
+-    session_id = getattr(connection, "session_id", None) if connection else None
+-    return session_id if session_id is not None else "__no_session__"
++    if connection is None:
++        return None
++    if connection.session_id is None:
++        return connection.state.get(_CONNECTION_LOG_LEVEL_KEY)
++    return server._client_log_levels.get(connection.session_id)
+ 
+ 
+ async def _log_to_server_and_client(
+diff --git a/fastmcp_slim/fastmcp/server/mixins/mcp_operations.py b/fastmcp_slim/fastmcp/server/mixins/mcp_operations.py
+index de0524ac7b..aad306575b 100644
+--- a/fastmcp_slim/fastmcp/server/mixins/mcp_operations.py
++++ b/fastmcp_slim/fastmcp/server/mixins/mcp_operations.py
+@@ -407,26 +407,30 @@ async def _on_set_logging_level(
+     ) -> mcp_types.EmptyResult:
+         """Handle MCP 'logging/setLevel' requests.
+ 
+-        Stores the requested minimum log level keyed by session id so that
+-        subsequent log messages below this level are suppressed. v2 sessions are
+-        per-request, so this state lives on the FastMCP server.
++        Stores the requested minimum log level so that subsequent log messages
++        below this level are suppressed. v2 sessions are per-request, so the
++        level lives on the FastMCP server keyed by session id, or on the
++        connection itself when it has no session id (stdio, in-memory,
++        stateless HTTP).
+         """
+-        from fastmcp.server.context import _log_level_session_key
++        from fastmcp.server.context import _CONNECTION_LOG_LEVEL_KEY
+ 
+         with bind_request_context(ctx) as rc:
+             logger.debug(
+                 f"[{self.name}] Handler called: set_logging_level %s", params.level
+             )
+-            session_id = _log_level_session_key(rc.session)
++            connection = rc.session._connection
++            session_id = connection.session_id
++            if session_id is None:
++                connection.state[_CONNECTION_LOG_LEVEL_KEY] = params.level
++                return EmptyResult()
+             self._client_log_levels[session_id] = params.level
+-            if session_id != "__no_session__":
+-                connection = rc.session._connection
+-                cleanup_key = "_fastmcp_log_level_cleanup_registered"
+-                if not connection.state.get(cleanup_key):
+-                    connection.exit_stack.callback(
+-                        self._client_log_levels.pop, session_id, None
+-                    )
+-                    connection.state[cleanup_key] = True
++            cleanup_key = "_fastmcp_log_level_cleanup_registered"
++            if not connection.state.get(cleanup_key):
++                connection.exit_stack.callback(
++                    self._client_log_levels.pop, session_id, None
++                )
++                connection.state[cleanup_key] = True
+             return EmptyResult()
+ 
+     async def _on_complete(
+diff --git a/fastmcp_slim/fastmcp/server/server.py b/fastmcp_slim/fastmcp/server/server.py
+index e7631da3b3..e2625897af 100644
+--- a/fastmcp_slim/fastmcp/server/server.py
++++ b/fastmcp_slim/fastmcp/server/server.py
+@@ -483,10 +483,10 @@ def __init__(
+             else fastmcp.settings.client_log_level
+         )
+ 
+-        # Per-session minimum log level requested by clients via logging/setLevel.
+-        # Keyed by session id (a sentinel for stdio where session_id is None).
+-        # v2 sessions are per-request so this state lives on the server, not the
+-        # session object.
++        # Per-session minimum log level requested by clients via logging/setLevel,
++        # keyed by session id. Connections without one (stdio, in-memory,
++        # stateless HTTP) keep theirs in `Connection.state`. v2 sessions are
++        # per-request so this state lives on the server, not the session object.
+         self._client_log_levels: dict[str, mcp_types.LoggingLevel] = {}
+ 
+         self.experimental_capabilities: dict[str, dict[str, Any]] = (
+diff --git a/tests/client/test_logs.py b/tests/client/test_logs.py
+index 6094ac56aa..0e35da0e53 100644
+--- a/tests/client/test_logs.py
++++ b/tests/client/test_logs.py
+@@ -1,4 +1,5 @@
+ import logging
++from typing import Literal
+ 
+ import pytest
+ from mcp import LoggingLevel
+@@ -6,6 +7,7 @@
+ 
+ from fastmcp import Client, Context, FastMCP
+ from fastmcp.client.logging import LogMessage, create_log_callback
++from fastmcp.utilities.tests import asgi_server
+ 
+ 
+ class LogHandler:
+@@ -191,6 +193,74 @@ async def echo_log(
+         assert log_handler.logs[0].data["msg"] == "warning msg"
+         assert log_handler.logs[1].data["msg"] == "error msg"
+ 
++    async def test_level_applies_only_to_the_connection_that_set_it(
++        self, fastmcp_server: FastMCP
++    ):
++        """setLevel from one client does not filter another client's logs."""
++        setter_handler = LogHandler()
++        other_handler = LogHandler()
++        async with (
++            Client(
++                fastmcp_server, mode="legacy", log_handler=setter_handler.handle_log
++            ) as setter,
++            Client(
++                fastmcp_server, mode="legacy", log_handler=other_handler.handle_log
++            ) as other,
++        ):
++            await setter.set_logging_level("error")
++            for client in (setter, other):
++                await client.call_tool(
++                    "echo_log", {"message": "info msg", "level": "info"}
++                )
++                await client.call_tool(
++                    "echo_log", {"message": "error msg", "level": "error"}
++                )
++
++        assert [log.data["msg"] for log in setter_handler.logs] == ["error msg"]
++        assert [log.data["msg"] for log in other_handler.logs] == [
++            "info msg",
++            "error msg",
++        ]
++
++    async def test_level_does_not_outlive_its_connection(self, fastmcp_server: FastMCP):
++        """A later connection starts from the server default, not a past client's level."""
++        async with Client(fastmcp_server, mode="legacy") as first:
++            await first.set_logging_level("error")
++
++        log_handler = LogHandler()
++        async with Client(
++            fastmcp_server, mode="legacy", log_handler=log_handler.handle_log
++        ) as second:
++            await second.call_tool("echo_log", {"message": "info msg", "level": "info"})
++
++        assert [log.data["msg"] for log in log_handler.logs] == ["info msg"]
++
++    @pytest.mark.parametrize("other_mode", ["legacy", "auto"])
++    async def test_stateless_http_level_does_not_reach_other_clients(
++        self, fastmcp_server: FastMCP, other_mode: Literal["legacy", "auto"]
++    ):
++        """A stateless server has no session to hold a level, so setLevel is not shared."""
++        log_handler = LogHandler()
++        async with asgi_server(fastmcp_server, stateless_http=True) as server:
++            async with (
++                server.client(mode="legacy") as setter,
++                server.client(
++                    mode=other_mode, log_handler=log_handler.handle_log
++                ) as other,
++            ):
++                await setter.set_logging_level("error")
++                await other.call_tool(
++                    "echo_log", {"message": "info msg", "level": "info"}
++                )
++                await other.call_tool(
++                    "echo_log", {"message": "error msg", "level": "error"}
++                )
++
++        assert [log.data["msg"] for log in log_handler.logs] == [
++            "info msg",
++            "error msg",
++        ]
++
+ 
+ class TestDefaultLogHandler:
+     """Tests for default_log_handler with data as any JSON-serializable type."""

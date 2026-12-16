@@ -1,0 +1,31 @@
+{
+ "number": 5774,
+ "title": "Double-clicking Allow Access on the OAuthProxy consent page ends the flow on \"Invalid or expired consent token\"",
+ "body": "### What happened?\n\nDouble-clicking **Allow Access** on the `OAuthProxy` consent page ends the OAuth flow on an \"Invalid or expired consent token\" page, even though the first submit was accepted. The first `POST /consent` returns a 302 to the upstream IdP, the second returns a 400, and the browser shows the 400. I expected the repeated submit to continue the flow, the same way a second render of the page no longer breaks it since #4818.\n\nWe hit this connecting Claude to a server behind `OAuthProxy` on 4.1.0, with the two submits 0.6 seconds apart. Clicking once on a retry completes normally.\n\n### Example Code\n\n```python\nimport asyncio\nimport re\nfrom urllib.parse import parse_qs, urlparse\n\nfrom key_value.aio.stores.memory import MemoryStore\nfrom mcp.server.auth.provider import AuthorizationParams\nfrom mcp.shared.auth import OAuthClientInformationFull\nfrom pydantic import AnyUrl\nfrom starlette.applications import Starlette\nfrom starlette.testclient import TestClient\n\nfrom fastmcp.server.auth.auth import AccessToken, TokenVerifier\nfrom fastmcp.server.auth.oauth_proxy import OAuthProxy\n\n\nclass Verifier(TokenVerifier):\n    async def verify_token(self, token: str) -> AccessToken:\n        return AccessToken(token=token, client_id=\"c\", scopes=[])\n\n\nasync def main() -> None:\n    proxy = OAuthProxy(\n        upstream_authorization_endpoint=\"https://idp.example/authorize\",\n        upstream_token_endpoint=\"https://idp.example/token\",\n        upstream_client_id=\"id\",\n        upstream_client_secret=\"secret\",\n        token_verifier=Verifier(),\n        base_url=\"https://myserver.com\",\n        client_storage=MemoryStore(),\n        jwt_signing_key=\"test-secret\",\n    )\n    redirect = AnyUrl(\"http://localhost:9090/cb\")\n    client = OAuthClientInformationFull(client_id=\"c\", client_secret=\"s\", redirect_uris=[redirect])\n    await proxy.register_client(client)\n    params = AuthorizationParams(\n        redirect_uri=redirect,\n        redirect_uri_provided_explicitly=True,\n        state=\"s\",\n        code_challenge=\"challenge\",\n        scopes=[],\n    )\n    consent_url = await proxy.authorize(client, params)\n    txn_id = parse_qs(urlparse(consent_url).query)[\"txn_id\"][0]\n\n    app = Starlette(routes=proxy.get_routes())\n    with TestClient(app, base_url=\"https://myserver.com\") as browser:\n        html = browser.get(f\"/consent?txn_id={txn_id}\").text\n        csrf = re.search(r'name=\"csrf_token\"\\s+value=\"([^\"]+)\"', html).group(1)\n        form = {\"action\": \"approve\", \"txn_id\": txn_id, \"csrf_token\": csrf}\n\n        first = browser.post(\"/consent\", data=form, follow_redirects=False)\n        second = browser.post(\"/consent\", data=form, follow_redirects=False)\n        print(first.status_code, second.status_code)  # 302 400\n\n\nif __name__ == \"__main__\":\n    asyncio.run(main())\n```\n\n### Version Information\n\n```text\nReproduces on 4.1.0 from PyPI, and on main:\n\nFastMCP version:                     4.1.1.dev5+fb52bd36\nMCP version:                                       2.0.0\nPython version:                                  3.12.13\nPlatform:                     macOS-27.0-arm64-arm-64bit\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5774",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-16T23:12:02Z"
+}

@@ -1,0 +1,20 @@
+{
+ "number": 6472,
+ "title": "list_skills() and the skills proxy stop paginating at an empty-string cursor",
+ "body": "### What happened?\n\n`Client.list_skills()` stops paginating when a server returns `\"\"` as its continuation cursor, so it silently returns only the first page. A `ProxyProvider(..., skills=True)` gateway truncates the backend catalog the same way.\n\n#5026 (for #5025) fixed this for `list_tools`, `list_resources`, `list_resource_templates` and `list_prompts`: cursors are opaque, so pagination ends only when `next_cursor` is absent. The skills loops are newer and still use a truthiness check:\n\n- `fastmcp_slim/fastmcp/client/mixins/skills.py`: `if not result.next_cursor: break`\n- `fastmcp_slim/fastmcp/skills/_proxy.py` (`_ProxiedSkills._list_backend`): `if not page.next_cursor or page.next_cursor in seen: return entries`\n\n### Example Code\n\n```python\nimport asyncio\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.server.providers.proxy import ProxyClient, ProxyProvider\nfrom fastmcp.skills import Skill, SkillsClientExtension\nfrom fastmcp.skills.extension import SkillsExtension\nfrom fastmcp.skills.provider import SkillCatalogProvider\n\n\nclass EmptyCursorSkills(SkillsExtension):\n    \"\"\"Real paginated listing, but page 1's continuation cursor is spelled \"\".\"\"\"\n\n    first_cursor: str | None = None\n\n    async def _handle_list(self, context, params):\n        if params.cursor == \"\":\n            params = params.model_copy(update={\"cursor\": self.first_cursor})\n        result = await super()._handle_list(context, params)\n        if params.cursor is None and result.next_cursor is not None:\n            self.first_cursor = result.next_cursor\n            result = result.model_copy(update={\"next_cursor\": \"\"})\n        return result\n\n\nasync def main() -> None:\n    provider = SkillCatalogProvider(\n        [\n            Skill(name=\"deploy\", description=\"Deploy\", instructions=\"# Deploy\\n\"),\n            Skill(name=\"review\", description=\"Review\", instructions=\"# Review\\n\"),\n        ]\n    )\n    backend = FastMCP(\"backend\", providers=[provider], list_page_size=1)\n    backend.add_extension(EmptyCursorSkills(providers=[provider]))\n\n    async with Client(backend, mode=\"auto\", extensions=[SkillsClientExtension()]) as c:\n        page1 = await c.list_skills_mcp()\n        page2 = await c.list_skills_mcp(cursor=page1.next_cursor)\n        print(\"manual pages:\", [s.frontmatter.name for s in page1.skills + page2.skills])\n        print(\"list_skills():\", [s.frontmatter.name for s in await c.list_skills()])\n\n    gateway = FastMCP(\"gateway\")\n    gateway.add_provider(\n        ProxyProvider(lambda: ProxyClient(backend, mode=\"auto\"), skills=True)\n    )\n    async with Client(gateway, mode=\"auto\", extensions=[SkillsClientExtension()]) as c:\n        print(\"gateway list_skills():\", [s.frontmatter.name for s in await c.list_skills()])\n\n\nasyncio.run(main())\n```\n\n```\nmanual pages: ['deploy', 'review']\nlist_skills(): ['deploy']\ngateway list_skills(): ['deploy']\n```\n\nExpected `['deploy', 'review']` from all three, as `list_tools()` and the other list helpers already do.\n\n### Version Information\n\n```Text\nmain at 55780f73, Python 3.12.14, Windows 11\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6472",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-13T03:06:28Z"
+}

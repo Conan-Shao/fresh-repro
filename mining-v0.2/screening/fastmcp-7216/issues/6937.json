@@ -1,0 +1,42 @@
+{
+ "number": 6937,
+ "title": "OpenAPI tools silently drop explicitly allowed request body fields on writes",
+ "body": "A FastAPI request model with `extra=\"allow\"` publishes an OpenAPI body with named properties and `additionalProperties: true`. Calling its generated FastMCP tool returns `{\"saved\": true}`, but the endpoint receives only `{\"name\": \"build\"}`. I expected it to receive `team` and `region` too, as it does with a direct HTTP PUT. For a replacement endpoint this can erase stored settings.\n\n```python\nimport asyncio\n\nfrom fastapi import FastAPI\nfrom fastmcp import Client, FastMCP\nfrom pydantic import BaseModel, ConfigDict\n\napp = FastAPI()\nstored = {}\n\n\nclass Settings(BaseModel):\n    model_config = ConfigDict(extra=\"allow\")\n    name: str\n\n\n@app.put(\"/settings\", operation_id=\"save_settings\")\ndef save(settings: Settings):\n    stored.clear()\n    stored.update(settings.model_dump())\n    return {\"saved\": True}\n\n\nasync def main():\n    async with Client(FastMCP.from_fastapi(app=app)) as client:\n        result = await client.call_tool(\n            \"save_settings\", {\"name\": \"build\", \"team\": \"infra\", \"region\": \"east\"}\n        )\n        print(result.data)\n        print(stored)\n\n\nasyncio.run(main())\n```\n\nReproduced on FastMCP 4.2.6 and main at b8a52081, with Python 3.12 on macOS arm64.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6937",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-01T14:07:23Z"
+}

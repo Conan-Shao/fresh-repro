@@ -1,0 +1,128 @@
+diff --git a/sqlglot/dialects/dialect.py b/sqlglot/dialects/dialect.py
+index 0d30f0f72f..dd2fd3cff7 100644
+--- a/sqlglot/dialects/dialect.py
++++ b/sqlglot/dialects/dialect.py
+@@ -1916,6 +1916,21 @@ def months_between_sql(self: Generator, expression: exp.MonthsBetween) -> str:
+     return self.sql(result)
+ 
+ 
++def build_array_lambda_func(
++    exp_class: Type[E], name: str, *, supports_mask: bool = False
++) -> t.Callable[[list[exp.Expr]], E | exp.Anonymous]:
++    def _builder(args: list[exp.Expr]) -> E | exp.Anonymous:
++        predicate = seq_get(args, 0)
++        is_mask = supports_mask and not isinstance(predicate, exp.Lambda)
++        if is_mask or len(args) > 2:
++            # The shared expression represents a lambda over a single array.
++            return exp.Anonymous(this=name, expressions=args)
++
++        return exp_class(this=seq_get(args, 1), expression=predicate)
++
++    return _builder
++
++
+ def build_formatted_time(
+     exp_class: Type[E], dialect_override: str | None = None, default: bool | str | None = None
+ ) -> t.Callable[[BuilderArgs, Dialect], E]:
+diff --git a/sqlglot/generators/doris.py b/sqlglot/generators/doris.py
+index 41afa3c64f..2434286e04 100644
+--- a/sqlglot/generators/doris.py
++++ b/sqlglot/generators/doris.py
+@@ -61,6 +61,7 @@ def match_sql(self, expression: exp.Match) -> str:
+         exp.ArgMax: rename_func("MAX_BY"),
+         exp.ArgMin: rename_func("MIN_BY"),
+         exp.ArrayAgg: rename_func("COLLECT_LIST"),
++        exp.ArrayFilter: lambda self, e: self.func("ARRAY_FILTER", e.expression, e.this),
+         exp.ArrayToString: rename_func("ARRAY_JOIN"),
+         exp.ArrayUniqueAgg: rename_func("COLLECT_SET"),
+         exp.CurrentDate: lambda self, _: self.func("CURRENT_DATE"),
+diff --git a/sqlglot/parsers/clickhouse.py b/sqlglot/parsers/clickhouse.py
+index 57d36b98e5..d173ad7ed0 100644
+--- a/sqlglot/parsers/clickhouse.py
++++ b/sqlglot/parsers/clickhouse.py
+@@ -6,6 +6,7 @@
+ 
+ from sqlglot import exp, parser
+ from sqlglot.dialects.dialect import (
++    build_array_lambda_func,
+     build_date_delta,
+     build_formatted_time,
+     build_json_extract_path,
+@@ -89,20 +90,6 @@ def _build_split(exp_class: Type[E]) -> t.Callable[[list], E]:
+     )
+ 
+ 
+-def _build_array_lambda_func(
+-    exp_class: Type[E], name: str
+-) -> t.Callable[[list], E | exp.Anonymous]:
+-    def _builder(args: list) -> E | exp.Anonymous:
+-        # Other dialects can't express arrayMap((x, y) -> x + y, arr1, arr2), which
+-        # iterates over multiple arrays at once, so we keep it as an anonymous function
+-        if len(args) > 2:
+-            return exp.Anonymous(this=name, expressions=args)
+-
+-        return exp_class(this=seq_get(args, 1), expression=seq_get(args, 0))
+-
+-    return _builder
+-
+-
+ # Skip the 'week' unit since ClickHouse's toStartOfWeek
+ # uses an extra mode argument to specify the first day of the week
+ TIMESTAMP_TRUNC_UNITS = {
+@@ -303,8 +290,8 @@ class ClickHouseParser(parser.Parser):
+         "ARRAYREVERSESORT": _build_array_sort("arrayReverseSort", asc=False),
+         "ARRAYSLICE": exp.ArraySlice.from_arg_list,
+         "ARRAYSORT": _build_array_sort("arraySort", asc=True),
+-        "ARRAYFILTER": _build_array_lambda_func(exp.ArrayFilter, "arrayFilter"),
+-        "ARRAYMAP": _build_array_lambda_func(exp.Transform, "arrayMap"),
++        "ARRAYFILTER": build_array_lambda_func(exp.ArrayFilter, "arrayFilter"),
++        "ARRAYMAP": build_array_lambda_func(exp.Transform, "arrayMap"),
+         "CURRENTDATABASE": exp.CurrentDatabase.from_arg_list,
+         "CURRENTSCHEMAS": exp.CurrentSchemas.from_arg_list,
+         "COUNTIF": _build_count_if,
+diff --git a/sqlglot/parsers/doris.py b/sqlglot/parsers/doris.py
+index da593966d9..0a7b29a400 100644
+--- a/sqlglot/parsers/doris.py
++++ b/sqlglot/parsers/doris.py
+@@ -2,7 +2,7 @@
+ 
+ 
+ from sqlglot import exp
+-from sqlglot.dialects.dialect import build_date_delta_with_interval
++from sqlglot.dialects.dialect import build_array_lambda_func, build_date_delta_with_interval
+ from sqlglot.helper import seq_get
+ from sqlglot.parsers.mysql import MySQLParser
+ from sqlglot.tokens import TokenType
+@@ -42,6 +42,9 @@ class DorisParser(MySQLParser):
+     FUNCTIONS = {
+         **MySQLParser.FUNCTIONS,
+         "ADDDATE": build_date_delta_with_interval(exp.DateAdd, default_unit="DAY"),
++        "ARRAY_FILTER": build_array_lambda_func(
++            exp.ArrayFilter, "ARRAY_FILTER", supports_mask=True
++        ),
+         "COLLECT_SET": exp.ArrayUniqueAgg.from_arg_list,
+         "DATE_ADD": build_date_delta_with_interval(exp.DateAdd, default_unit="DAY"),
+         "DATE_SUB": build_date_delta_with_interval(exp.DateSub, default_unit="DAY"),
+diff --git a/tests/dialects/test_doris.py b/tests/dialects/test_doris.py
+index 38d97787fb..0388d4ef72 100644
+--- a/tests/dialects/test_doris.py
++++ b/tests/dialects/test_doris.py
+@@ -89,6 +89,18 @@ def test_doris(self):
+ 
+         self.validate_identity("L2_DISTANCE(x, y)")
+ 
++    def test_array_filter(self):
++        self.validate_all(
++            "ARRAY_FILTER(x -> x > 1, arr)",
++            read={"spark": "FILTER(arr, x -> x > 1)"},
++            write={
++                "doris": "ARRAY_FILTER(x -> x > 1, arr)",
++                "spark": "FILTER(arr, x -> x > 1)",
++            },
++        )
++        self.validate_identity("ARRAY_FILTER((a, b) -> a > b, arr1, arr2)")
++        self.validate_identity("ARRAY_FILTER(arr, mask)")
++
+     def test_identity(self):
+         self.validate_identity("CREATE TABLE t (c INT) PROPERTIES ('x'='y')")
+         self.validate_identity("CREATE TABLE t (c INT) COMMENT 'c'")

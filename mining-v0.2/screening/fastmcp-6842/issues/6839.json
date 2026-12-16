@@ -1,0 +1,42 @@
+{
+ "number": 6839,
+ "title": "OpenAPI tool $defs order changes per process (set iteration in parser)",
+ "body": "`OpenAPIParser._extract_schema_dependencies` collects the referenced schema names in a `set` and builds `request_schemas` / `response_schemas` by iterating it (`fastmcp_slim/fastmcp/utilities/openapi/parser.py`, `needed_schemas`). String hashing is salted per process, so the `$defs` key order in a tool's `inputSchema` changes on every server start.\n\nEffect: `tools/list` is byte-different across processes and restarts for the same spec. Clients that prompt-cache the tool list (and anyone diffing it) get a cold cache after each deploy, and across replicas behind a load balancer.\n\nSame class as #4565 (`required` order).\n\n### Reproduction (main @ fbdb50f)\n\n```python\nfrom fastmcp.utilities.openapi.parser import parse_openapi_to_http_routes\n\nnames = [f\"M{i}\" for i in range(12)]\nschemas = {n: {\"type\": \"object\", \"properties\": {\"x\": {\"type\": \"string\"}}} for n in names}\nschemas[\"Body\"] = {\"type\": \"object\", \"properties\": {n.lower(): {\"$ref\": f\"#/components/schemas/{n}\"} for n in names}}\nspec = {\n    \"openapi\": \"3.1.0\", \"info\": {\"title\": \"t\", \"version\": \"1\"}, \"components\": {\"schemas\": schemas},\n    \"paths\": {\"/x\": {\"post\": {\"operationId\": \"x\",\n        \"requestBody\": {\"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/Body\"}}}},\n        \"responses\": {\"200\": {\"description\": \"ok\"}}}}},\n}\nroute = parse_openapi_to_http_routes(spec)[0]\nprint(list(route.flat_param_schema[\"$defs\"])[:5])\n```\n\n```\n$ PYTHONHASHSEED=1 python repro.py\n['M5', 'M3', 'M10', 'M7', 'M11']\n$ PYTHONHASHSEED=2 python repro.py\n['M8', 'M11', 'M2', 'M4', 'M0']\n```\n\n### Expected\n\nThe same spec gives the same `$defs` order in every process, e.g. the order of `components.schemas`:\n\n```python\nreturn {name: schema for name, schema in all_schemas.items() if name in needed_schemas}\n```\n\nHappy to send that PR with a regression test (two subprocesses with different `PYTHONHASHSEED`) if you assign me.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6839",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-26T06:47:59Z"
+}

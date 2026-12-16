@@ -1,0 +1,172 @@
+diff --git a/CHANGES b/CHANGES
+index 1f9ee9258..8a5a49261 100644
+--- a/CHANGES
++++ b/CHANGES
+@@ -20,6 +20,7 @@ Pint Changelog
+ - Fix LaTeX formatting of arrays not displaying values (#1887)
+ - Drop the archived `pytest-subtests` test dependency; the `test` extra now requires pytest>=9, which ships the `subtests` fixture (#2502)
+ - Remove deprecated APIs: `ureg[...]` (use `ureg(...)` or `parse_expression`), `Quantity.format_babel`/`Unit.format_babel`, and registry `fmt_locale`, `set_fmt_locale` and `default_format` (use `ureg.formatter`)
++- Fix return type of reflected addition (`scalar + Quantity`), which was inferred as `PlainQuantity` instead of `Quantity` (#2545)
+ 
+ 
+ 0.26.2 (2026-10-19)
+diff --git a/pint/registry.py b/pint/registry.py
+index f5112216a..b52bec6a8 100644
+--- a/pint/registry.py
++++ b/pint/registry.py
+@@ -203,6 +203,8 @@ def __add__[U: Magnitude](
+             | opt.CanRAdd[MagnitudeT_co, U],
+         ) -> Quantity[U]: ...
+ 
++        __radd__ = __add__
++
+         def __isub__[T: Magnitude, U: Magnitude](
+             self: Quantity[opt.CanISub[T, U]], other: Quantity[T] | T
+         ) -> Quantity[U]: ...
+diff --git a/pint/testsuite/test_quantity.py b/pint/testsuite/test_quantity.py
+index 2301f0d37..2eb762a50 100644
+--- a/pint/testsuite/test_quantity.py
++++ b/pint/testsuite/test_quantity.py
+@@ -8,7 +8,7 @@
+ import operator as op
+ import pickle
+ import warnings
+-from typing import TYPE_CHECKING, assert_type
++from typing import TYPE_CHECKING
+ from unittest.mock import patch
+ 
+ import pytest
+@@ -79,13 +79,6 @@ def test_quantity_creation(self, caplog):
+         with pytest.raises(DimensionalityError):
+             self.Q_("3 kg", "m")
+ 
+-    def test_round(self) -> None:
+-        x: Q_[float] = self.Q_(1.1, "kg")
+-        round1 = assert_type(round(x), "Q_[int]")
+-        round2 = assert_type(round(x, 0), "Q_[float]")
+-        assert isinstance(round1.magnitude, int)
+-        assert isinstance(round2.magnitude, float)
+-
+     def test_quantity_with_quantity(self):
+         x: Q_[float] = self.Q_(4.2, "m")
+         assert self.Q_(x, "m").magnitude == 4.2
+@@ -1263,29 +1256,7 @@ def _test_numeric(self, unit, ifunc):
+         # self._test_quantity_ifloordiv(unit, ifunc)
+ 
+     def test_float(self):
+-        # Runtime tests
+         self._test_numeric(1.0, self._test_not_inplace)
+-        # Typing tests (TODO: expand these with more cases)
+-        if TYPE_CHECKING:
+-            from typing import Any  # noqa
+-
+-            x: Q_[float] = self.Q_(1.0)
+-            y: Q_[float] = self.Q_(1.0)
+-            assert_type(x + y, "Q_[float]")
+-            assert_type(x - y, "Q_[float]")
+-            assert_type(x * y, "Q_[float]")
+-            assert_type(x / y, "Q_[float]")
+-            assert_type(x // y, "Q_[float]")
+-            assert_type(x % y, "Q_[float]")
+-            assert_type(x**y, "Q_[Any]")  # NOTE: This is a known problem in typeshed
+-            assert_type(divmod(x, y), "tuple[Q_[float], Q_[float]]")
+-            x += y
+-            x -= y
+-            x *= y
+-            x /= y
+-            x //= y
+-            x %= y
+-            x **= y
+ 
+     def test_fraction(self):
+         import fractions
+@@ -1299,7 +1270,6 @@ def test_nparray(self):
+     def test_quantity_abs_round(self) -> None:
+         x: Q_[float] = self.Q_(-4.2, "meter")
+         y: Q_[float] = self.Q_(4.2, "meter")
+-        c: Q_[complex] = self.Q_(3 + 2j, "meter")
+ 
+         for fun in (abs, round, op.pos, op.neg):
+             zx = self.Q_(fun(x.magnitude), "meter")
+@@ -1311,15 +1281,6 @@ def test_quantity_abs_round(self) -> None:
+             assert rx is not zx, f"while testing {fun}"
+             assert ry is not zy, f"while testing {fun}"
+ 
+-        # type checking tests
+-        assert_type(abs(x), "Q_[float]")
+-        assert_type(abs(c), "Q_[float]")
+-        assert_type(round(x), "Q_[int]")
+-        assert_type(+x, "Q_[float]")
+-        assert_type(+c, "Q_[complex]")
+-        assert_type(-x, "Q_[float]")
+-        assert_type(-c, "Q_[complex]")
+-
+     def test_quantity_float_complex(self) -> None:
+         x: Q_[float] = self.Q_(-4.2, None)
+         y: Q_[float] = self.Q_(4.2, None)
+diff --git a/pint/testsuite/typing/test_quantity.py b/pint/testsuite/typing/test_quantity.py
+new file mode 100644
+index 000000000..2a8012905
+--- /dev/null
++++ b/pint/testsuite/typing/test_quantity.py
+@@ -0,0 +1,60 @@
++from __future__ import annotations
++
++from typing import Any, assert_type
++
++from pint import Quantity, UnitRegistry
++
++
++def test_round(sess_registry: UnitRegistry) -> None:
++    x: Quantity[float] = sess_registry.Quantity(1.1, "kg")
++    round1 = assert_type(round(x), Quantity[int])
++    round2 = assert_type(round(x, 0), Quantity[float])
++    assert isinstance(round1.magnitude, int)
++    assert isinstance(round2.magnitude, float)
++
++
++def test_unary(sess_registry: UnitRegistry) -> None:
++    x: Quantity[float] = sess_registry.Quantity(-4.2, "meter")
++    c: Quantity[complex] = sess_registry.Quantity(3 + 2j, "meter")
++
++    assert_type(abs(x), Quantity[float])
++    assert_type(abs(c), Quantity[float])
++    assert_type(round(x), Quantity[int])
++    assert_type(+x, Quantity[float])
++    assert_type(+c, Quantity[complex])
++    assert_type(-x, Quantity[float])
++    assert_type(-c, Quantity[complex])
++
++
++def test_binary(sess_registry: UnitRegistry) -> None:
++    x: Quantity[float] = sess_registry.Quantity(1.0)
++    y: Quantity[float] = sess_registry.Quantity(1.0)
++
++    assert_type(x + y, Quantity[float])
++    assert_type(x - y, Quantity[float])
++    assert_type(x * y, Quantity[float])
++    assert_type(x / y, Quantity[float])
++    assert_type(x // y, Quantity[float])
++    assert_type(x % y, Quantity[float])
++    assert_type(x**y, Quantity[Any])  # NOTE: This is a known problem in typeshed
++    assert_type(divmod(x, y), tuple[Quantity[float], Quantity[float]])
++
++
++def test_reflected(sess_registry: UnitRegistry) -> None:
++    x: Quantity[float] = sess_registry.Quantity(2.0)
++
++    assert_type(1.0 + x, Quantity[float])
++    assert_type(1.0 - x, Quantity[float])
++
++
++def test_inplace(sess_registry: UnitRegistry) -> None:
++    x: Quantity[float] = sess_registry.Quantity(1.0)
++    y: Quantity[float] = sess_registry.Quantity(1.0)
++
++    x += y
++    x -= y
++    x *= y
++    x /= y
++    x //= y
++    x %= y
++    x **= y

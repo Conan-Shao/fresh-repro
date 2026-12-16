@@ -1,0 +1,42 @@
+{
+ "number": 6912,
+ "title": "OpenAI and Anthropic sampling handlers reject a tool_choice without mode",
+ "body": "### What happened?\n\n`ToolChoice.mode` is optional in the MCP schema, and leaving it out means `auto` (\"Model decides whether to use tools (default)\"). A server can therefore send `\"toolChoice\": {}` in a `sampling/createMessage` request.\n\n`OpenAISamplingHandler` and `AnthropicSamplingHandler` only match the three literal modes, so that request fails with `ValueError: Unsupported tool_choice mode: None` before the model is called (`handlers/openai.py` ~L405-414, `handlers/anthropic.py` ~L452-459 on main). `GoogleGenAISamplingHandler` already falls back to auto for the same input.\n\nCalling the tool below from a `Client` that uses `OpenAISamplingHandler` (OpenAI client mocked, client advertising the `sampling.tools` capability):\n\n```\nis_error: True\ncontent: Error calling tool 'ask': Unsupported tool_choice mode: None\ntool_choice sent to OpenAI: <API never called>\n```\n\nExpected: the handler maps the omitted mode to the provider's `auto`, as the Google handler does.\n\nHow I found it: I read the sampling handlers with an AI coding assistant, compared them with the MCP schema and the Google handler, then reproduced it locally with the snippet below. I have a fix with tests ready (unknown modes still raise) and can open a PR if that helps.\n\n### Example Code\n\n```python\nfrom mcp_types import SamplingMessage, TextContent, Tool, ToolChoice\n\n@mcp.tool\nasync def ask(ctx: Context) -> str:\n    result = await ctx.session.create_message(\n        messages=[SamplingMessage(role=\"user\", content=TextContent(type=\"text\", text=\"hi\"))],\n        max_tokens=50,\n        tools=[Tool(name=\"lookup\", input_schema={\"type\": \"object\"})],\n        tool_choice=ToolChoice(),  # goes out as \"toolChoice\": {}\n    )\n    return str(result.content)\n```\n\n### Version Information\n\n```\nfastmcp main @ fafcb73d3e\nPython 3.12, macOS 26\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6912",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-29T15:48:24Z"
+}

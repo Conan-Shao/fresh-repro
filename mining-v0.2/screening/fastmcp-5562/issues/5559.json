@@ -1,0 +1,53 @@
+{
+ "number": 5559,
+ "title": "Configuration helpers still discard explicit port=0",
+ "body": "### What happened?\n\nOn current `main` (`5baeacfe20eca735cb949564b4915f93a622b916`), two configuration helpers still discard an explicit HTTP port of zero:\n\n- `load_and_merge_config(\"server.py\", port=0)` leaves `deployment.port` unset, or keeps an existing configured port.\n- `MCPServerConfig(..., deployment={\"transport\": \"http\", \"port\": 0}).run_server()` omits `port` when calling `server.run_async()`, so the server uses its runtime default instead of an OS-assigned port.\n\nThis is a remaining configuration-path case related to #3832 / #3833. The CLI run command and HTTP transport already preserve zero after that fix. `None` should continue to mean “use the default”; an explicit `0` should reach the HTTP transport unchanged.\n\n### Reproduction\n\nThe mocks below only replace loading the example server file and starting its network listener, so the printed arguments show what the real configuration methods forward.\n\n```python\nimport asyncio\nfrom unittest.mock import AsyncMock, patch\n\nfrom fastmcp import FastMCP\nfrom fastmcp.utilities.cli import load_and_merge_config\nfrom fastmcp.utilities.mcp_server_config import MCPServerConfig\nfrom fastmcp.utilities.mcp_server_config.v1.sources.filesystem import FileSystemSource\n\n\nasync def main():\n    merged, _ = load_and_merge_config(\"server.py\", port=0)\n    print(\"merged port:\", merged.deployment.port)\n    config = MCPServerConfig(\n        source={\"path\": \"server.py\"},\n        deployment={\"transport\": \"http\", \"port\": 0},\n    )\n    server = FastMCP(\"port-repro\")\n    with (\n        patch.object(FileSystemSource, \"load_server\", AsyncMock(return_value=server)),\n        patch.object(server, \"run_async\", AsyncMock()) as run,\n    ):\n        await config.run_server()\n        print(\"run_async kwargs:\", run.call_args.kwargs)\n\n\nasyncio.run(main())\n```\n\nActual output:\n\n```text\nmerged port: None\nrun_async kwargs: {'transport': 'http'}\n```\n\nExpected output:\n\n```text\nmerged port: 0\nrun_async kwargs: {'transport': 'http', 'port': 0}\n```\n\n### Environment\n\nFastMCP main at `5baeacfe20eca735cb949564b4915f93a622b916`, Python 3.12.14, Linux. Prepared and reproduced with OpenAI Codex assistance.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5559",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 9176906422,
+   "node_id": "LA_kwDONWxnec8AAAACIvx6tg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/fastmcp.json",
+   "name": "fastmcp.json",
+   "color": "9ee5b5",
+   "default": false,
+   "description": "Functionality related to fastmcp.json or FastMCPConfig files.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11739863688,
+   "node_id": "LA_kwDONWxnec8AAAACu8AaiA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/low-priority",
+   "name": "low-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-06T13:00:54Z"
+}

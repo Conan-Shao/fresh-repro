@@ -1,0 +1,31 @@
+{
+ "number": 3802,
+ "title": "Allow background task result TTL to be configured via environment variable",
+ "body": "### Enhancement\n\n  # Problem\n\n  FastMCP exposes several Docket worker settings via `FASTMCP_DOCKET_*` environment variables, but the result TTL is not among them.\n  Operators running long-duration background tasks have no way to extend how long results are retained in Redis without modifying installed package code.\n\n  # Use case\n\n  A server runs multi-hour background tasks. The default 15-minute TTL means results may expire before clients retrieve them. There's currently no supported way to increase retention to match the actual task duration.\n\n # Expected behavior\n\nSomething like FASTMCP_DOCKET_EXECUTION_TTL that controls how long completed task results are kept, consistent with how other Docket settings are already configurable.",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/3802",
+ "labels": [
+  {
+   "id": 7818657029,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc9BQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/enhancement",
+   "name": "enhancement",
+   "color": "C2E0C6",
+   "default": true,
+   "description": "Improvement to existing functionality. For issues and smaller PR improvements.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-04-09T15:01:31Z"
+}

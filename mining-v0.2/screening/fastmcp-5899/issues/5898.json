@@ -1,0 +1,31 @@
+{
+ "number": 5898,
+ "title": "logging/setLevel from one client changes the log level for every client on a stateless HTTP server",
+ "body": "On a server run with `stateless_http=True`, a client that sends `logging/setLevel` (the Inspector, IDE clients, `Client.set_logging_level`) changes which `Context.log` messages every other client receives, including clients on the 2026-07-28 protocol. The level is never released, so it stays in effect until the process restarts. The docs describe `logging/setLevel` as a per-session override, and stateful HTTP behaves that way, so anyone running the documented serverless or multi-worker setup with more than one client is affected.\n\nMinimal reproduction, saved as `repro.py` and run with `uv run python repro.py`:\n\n```python\nimport asyncio\n\nfrom fastmcp import Client, Context, FastMCP\nfrom fastmcp.utilities.tests import asgi_server\n\nmcp = FastMCP(\"levels\")\n\n\n@mcp.tool\nasync def work(ctx: Context) -> str:\n    await ctx.info(\"info message\")\n    await ctx.error(\"error message\")\n    return \"ok\"\n\n\nasync def main() -> None:\n    received: list[str] = []\n\n    async def on_log(message) -> None:\n        received.append(message.data[\"msg\"])\n\n    async with asgi_server(mcp, stateless_http=True) as server:\n        async with (\n            server.client(mode=\"legacy\") as setter,\n            server.client(mode=\"legacy\", log_handler=on_log) as other,\n        ):\n            await setter.set_logging_level(\"error\")\n            await other.call_tool(\"work\", {})\n\n    print(received)\n\n\nasyncio.run(main())\n```\n\nActual output:\n\n```\n['error message']\n```\n\nExpected: the second client never called `logging/setLevel`, so it receives both messages, `['info message', 'error message']`.\n\nThe same happens for stdio and in-memory connections, where a later `Client` that never called `set_logging_level` is filtered by an earlier one. In each case the connection has no session id and the level is stored under a single shared key.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5898",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T22:18:13Z"
+}

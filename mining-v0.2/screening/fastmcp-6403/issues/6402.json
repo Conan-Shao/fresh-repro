@@ -1,0 +1,42 @@
+{
+ "number": 6402,
+ "title": "generate-cli labels `int | None` and other union parameters as `string`",
+ "body": "### What happened?\n\nThe CLI from `fastmcp generate-cli` shows every optional or union parameter as `string`, both in `list-tools` and in the SKILL.md table. So SKILL.md tells an agent that `--limit` below takes a string when it's an `int | None`. `fastmcp list` on the same server gets the types right.\n\n### Example Code\n\n```python\n# server.py\nfrom fastmcp import FastMCP\n\nmcp = FastMCP(\"Demo\")\n\n\n@mcp.tool\ndef search(\n    query: str,\n    count: int,\n    key: str | int,\n    limit: int | None = None,\n    ids: list[int] | None = None,\n) -> str:\n    return \"ok\"\n```\n\n```text\n$ fastmcp generate-cli server.py cli.py\n$ python cli.py list-tools\n  search(query: string, count: integer, key: string, limit: string = ..., ids: string = ...)\n```\n\nSKILL.md:\n\n```text\n| `--key` | string | yes | JSON string |\n| `--limit` | string | no | JSON string |\n| `--ids` | string | no | JSON string |\n```\n\n`fastmcp list server.py` shows `key: str | int, limit: int | None = ..., ids: list | None = ...`.\n\n### Version Information\n\n```text\nFastMCP version: 4.2.0a5.dev31+d8c4edfb\nMCP version: 2.3.0\nPython version: 3.12.12\nPlatform: macOS-26.6.2-arm64-arm-64bit\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6402",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-10T15:09:33Z"
+}

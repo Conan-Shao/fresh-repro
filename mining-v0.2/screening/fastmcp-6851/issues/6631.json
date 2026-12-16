@@ -1,0 +1,20 @@
+{
+ "number": 6631,
+ "title": "Task context snapshot repr exposes bearer tokens",
+ "body": "\n## Affected revision\n\n- Repository: `PrefectHQ/fastmcp`\n- Location: `fastmcp_tasks/fastmcp_tasks/context.py:159`\n\n\n## Summary\n\n`TaskContextSnapshot` stores the caller's serialized OAuth access token and the full HTTP header map (including `Authorization`) so a background worker can restore the request identity. Because it is a `@dataclass` with the generated `__repr__`, both values are printed in clear text whenever the snapshot is formatted — in debug logs, structured error reports, pytest failure output, or any `repr(snapshot)`/f-string. A user can leak a live bearer token simply by logging the task context.\n\n## Expected behavior\n\nFormatting the snapshot should never disclose credentials. The token and the sensitive headers should be restored internally for the worker, but the object's displayed representation should mask them (for example `access_token_json='**********'` and only the names of sensitive headers).\n\n## Actual behavior\n\n```python\nsnap = TaskContextSnapshot(\n    access_token_json='{\"access_token\":\"eyJhbGciOiJSUzI1NiJ9.SECRET-JWT-SIGNATURE\"}',\n    http_headers={\"authorization\": \"Bearer sk-live-SECRET-TOKEN\"},\n    session_id=\"sess-1\",\n)\nprint(repr(snap))\n```\n\n```text\n$ python repro.py\nrepr(snapshot) -> TaskContextSnapshot(access_token_json='{\"access_token\":\"eyJhbGciOiJSUzI1NiJ9.SECRET-JWT-SIGNATURE\"}', http_headers={'authorization': 'Bearer sk-live-SECRET-TOKEN'}, origin_request_id=None, session_id='sess-1', owning_tool_name=None, owning_tool_version=None)\ncontains access token: True\ncontains Authorization header: True\n```\n\nThe full JWT and bearer header appear in the object's string form.\n\n## Root cause\n\nThe dataclass declares the two sensitive fields as ordinary fields:\n\n```python\naccess_token_json: str | None = None\nhttp_headers: dict[str, str] | None = None\n```\n\nso the generated `__repr__` includes them, and there is no custom `__repr__`. The encryption applied when the snapshot is written to the task store protects the stored payload, but it does not protect the in-memory object's representation, which is the form that ends up in logs and tracebacks.\n\n## Suggested fix\n\nMark the sensitive fields as excluded from `repr` (and optionally from `str`) while keeping them in equality/serialization as needed:\n\n```python\naccess_token_json: str | None = field(default=None, repr=False)\nhttp_headers: dict[str, str] | None = field(default=None, repr=False)\n```\n\nIf a visible indicator is useful, add a custom `__repr__` that reports whether a token and an authorization header are present without showing their values. Add a test asserting that `repr(snapshot)` does not contain the token or header value.",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6631",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-21T13:22:49Z"
+}

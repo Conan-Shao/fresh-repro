@@ -1,0 +1,42 @@
+{
+ "number": 6503,
+ "title": "fastmcp-slim requires pydantic[email], so server-only installs carry email-validator and dnspython",
+ "body": "### Enhancement\n\n`fastmcp-slim` declares `pydantic[email]>=2.12.0` as a core dependency, so every install pulls in `email-validator` and `dnspython`.\n\nAs far as I can tell the only use is the `\"email\": EmailStr` entry in `fastmcp/utilities/json_schema_type.py`, which is reached from the client and CLI (`client/elicitation.py`, `client/mixins/tools.py`). We run a FastMCP server only and never hit that path, but we still get dependency and security update PRs for `dnspython` (most recently the 2.9.2 WKS parsing fix) for code that is never loaded.\n\nIt would be nice if a server-only install didn't need the email extra. Consumers can't opt out of an extra declared by a dependency, so today the only way is a resolver override like uv's `exclude-dependencies`, which then breaks `format: email` schemas at runtime.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6503",
+ "labels": [
+  {
+   "id": 7818657029,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc9BQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/enhancement",
+   "name": "enhancement",
+   "color": "C2E0C6",
+   "default": true,
+   "description": "Improvement to existing functionality. For issues and smaller PR improvements.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8749772456,
+   "node_id": "LA_kwDONWxnec8AAAACCYbuqA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/dependencies",
+   "name": "dependencies",
+   "color": "ededed",
+   "default": false,
+   "description": "Updates to project dependencies. Automatically applied to dependabot PRs.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-16T11:14:03Z"
+}

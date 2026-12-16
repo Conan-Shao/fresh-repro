@@ -1,0 +1,256 @@
+diff --git a/sqlglot/generator.py b/sqlglot/generator.py
+index b7681da70a..0b57afdef1 100644
+--- a/sqlglot/generator.py
++++ b/sqlglot/generator.py
+@@ -303,6 +303,9 @@ class Generator:
+     # Window functions that support NULLS FIRST/LAST
+     WINDOW_FUNCS_WITH_NULL_ORDERING: t.ClassVar[tuple[type[exp.Expression], ...]] = ()
+ 
++    # Window functions that require an ORDER BY in their window specification
++    WINDOW_FUNCS_REQUIRING_ORDER: t.ClassVar[tuple[type[exp.Expression], ...]] = ()
++
+     # Whether ignore nulls is inside the agg or outside.
+     # FIRST(x IGNORE NULLS) OVER vs FIRST (x) IGNORE NULLS OVER
+     IGNORE_NULLS_IN_FUNC = False
+@@ -3753,6 +3756,17 @@ def window_sql(self, expression: exp.Window) -> str:
+         this = self.sql(expression, "this")
+         partition = self.partition_by_sql(expression)
+         order = expression.args.get("order")
++        if not order and self.WINDOW_FUNCS_REQUIRING_ORDER and not expression.args.get("alias"):
++            func = expression.this
++            if isinstance(func, (exp.IgnoreNulls, exp.RespectNulls)):
++                func = func.this
++            if isinstance(func, self.WINDOW_FUNCS_REQUIRING_ORDER):
++                # Without an ordering all rows of a partition are peers, which is
++                # also the case when ordering by the partition keys themselves
++                partition_by = expression.args.get("partition_by")
++                order = exp.Order(
++                    expressions=[e.copy() for e in partition_by] if partition_by else [exp.null()]
++                )
+         order = self.order_sql(order, flat=True) if order else ""
+         spec = self.sql(expression, "spec")
+         alias = self.sql(expression, "alias")
+diff --git a/sqlglot/generators/bigquery.py b/sqlglot/generators/bigquery.py
+index c6bf2039a6..a921b73a1d 100644
+--- a/sqlglot/generators/bigquery.py
++++ b/sqlglot/generators/bigquery.py
+@@ -370,6 +370,17 @@ class BigQueryGenerator(generator.Generator):
+ 
+     SAFE_JSON_PATH_KEY_RE = re.compile(r"^[\-\w]*$")
+ 
++    WINDOW_FUNCS_REQUIRING_ORDER = (
++        exp.CumeDist,
++        exp.DenseRank,
++        exp.FirstValue,
++        exp.LastValue,
++        exp.NthValue,
++        exp.Ntile,
++        exp.PercentRank,
++        exp.Rank,
++    )
++
+     WINDOW_FUNCS_WITH_NULL_ORDERING = (
+         exp.CumeDist,
+         exp.DenseRank,
+diff --git a/sqlglot/generators/databricks.py b/sqlglot/generators/databricks.py
+index b4155db4b3..09e149bdb1 100644
+--- a/sqlglot/generators/databricks.py
++++ b/sqlglot/generators/databricks.py
+@@ -31,6 +31,19 @@ class DatabricksGenerator(SparkGenerator):
+     PARSE_JSON_NAME: str | None = "PARSE_JSON"
+     SUPPORTS_TEMPORAL_PRECISION = True
+ 
++    # Known limitation: with no partition keys to order by, CUME_DIST() OVER () becomes
++    # CUME_DIST() OVER (ORDER BY NULL), which Databricks still rejects with
++    # "EvalBatch not supported for window function"
++    WINDOW_FUNCS_REQUIRING_ORDER = (
++        exp.CumeDist,
++        exp.DenseRank,
++        exp.NthValue,
++        exp.Ntile,
++        exp.PercentRank,
++        exp.Rank,
++        exp.RowNumber,
++    )
++
+     TRANSFORMS = {
+         k: v
+         for k, v in {
+diff --git a/sqlglot/generators/snowflake.py b/sqlglot/generators/snowflake.py
+index d38bddd87a..fbce0803b0 100644
+--- a/sqlglot/generators/snowflake.py
++++ b/sqlglot/generators/snowflake.py
+@@ -670,6 +670,18 @@ def dynamicidentifier_sql(self, expression: exp.DynamicIdentifier) -> str:
+ 
+     RESPECT_IGNORE_NULLS_UNSUPPORTED_EXPRESSIONS = (exp.ArrayAgg,)
+ 
++    WINDOW_FUNCS_REQUIRING_ORDER = (
++        exp.CumeDist,
++        exp.DenseRank,
++        exp.FirstValue,
++        exp.LastValue,
++        exp.NthValue,
++        exp.Ntile,
++        exp.PercentRank,
++        exp.Rank,
++        exp.RowNumber,
++    )
++
+     def with_properties(self, properties: exp.Properties) -> str:
+         return self.properties(properties, wrapped=False, prefix=self.sep(""), sep=" ")
+ 
+diff --git a/tests/dialects/test_dialect.py b/tests/dialects/test_dialect.py
+index b43446ad8f..05303666e2 100644
+--- a/tests/dialects/test_dialect.py
++++ b/tests/dialects/test_dialect.py
+@@ -3759,6 +3759,56 @@ def test_qualify(self):
+             },
+         )
+ 
++    def test_window_funcs_requiring_order(self):
++        for func, without_order in (
++            ("ROW_NUMBER()", {"bigquery"}),
++            ("RANK()", set()),
++            ("DENSE_RANK()", set()),
++            ("PERCENT_RANK()", set()),
++            ("CUME_DIST()", set()),
++            ("NTILE(2)", set()),
++            ("NTH_VALUE(x, 2)", set()),
++            ("FIRST_VALUE(x)", {"databricks"}),
++            ("LAST_VALUE(x)", {"databricks"}),
++            ("SUM(x)", {"bigquery", "databricks", "snowflake"}),
++        ):
++            with self.subTest(func):
++                unordered = f"SELECT {func} OVER (PARTITION BY a, b) FROM t"
++                ordered = f"SELECT {func} OVER (PARTITION BY a, b ORDER BY a, b) FROM t"
++
++                self.validate_all(
++                    unordered,
++                    write={
++                        "trino": unordered,
++                        **{
++                            dialect: unordered if dialect in without_order else ordered
++                            for dialect in ("bigquery", "databricks", "snowflake")
++                        },
++                    },
++                )
++
++        self.validate_all(
++            "SELECT ROW_NUMBER() OVER () FROM t",
++            write={
++                "bigquery": "SELECT ROW_NUMBER() OVER () FROM t",
++                "databricks": "SELECT ROW_NUMBER() OVER (ORDER BY NULL) FROM t",
++                "snowflake": "SELECT ROW_NUMBER() OVER (ORDER BY NULL) FROM t",
++            },
++        )
++        # Known limitation: Databricks still rejects this, there are no partition keys to order by
++        self.validate_all(
++            "SELECT CUME_DIST() OVER () FROM t",
++            write={
++                "databricks": "SELECT CUME_DIST() OVER (ORDER BY NULL) FROM t",
++            },
++        )
++        self.validate_all(
++            "SELECT ROW_NUMBER() OVER (PARTITION BY a ORDER BY b) FROM t",
++            write={
++                "databricks": "SELECT ROW_NUMBER() OVER (PARTITION BY a ORDER BY b) FROM t",
++            },
++        )
++
+     def test_window_exclude(self):
+         for option in ("CURRENT ROW", "TIES", "GROUP"):
+             self.validate_all(
+diff --git a/tests/dialects/test_snowflake.py b/tests/dialects/test_snowflake.py
+index f330f9e7c0..75bb680993 100644
+--- a/tests/dialects/test_snowflake.py
++++ b/tests/dialects/test_snowflake.py
+@@ -1776,7 +1776,7 @@ def test_snowflake(self):
+         self.validate_all(
+             "SELECT NTH_VALUE(is_deleted, 2) FROM FIRST IGNORE NULLS OVER (PARTITION BY id) AS nth_is_deleted FROM my_table",
+             write={
+-                "snowflake": "SELECT NTH_VALUE(is_deleted, 2) FROM FIRST IGNORE NULLS OVER (PARTITION BY id) AS nth_is_deleted FROM my_table",
++                "snowflake": "SELECT NTH_VALUE(is_deleted, 2) FROM FIRST IGNORE NULLS OVER (PARTITION BY id ORDER BY id) AS nth_is_deleted FROM my_table",
+                 "duckdb": "SELECT NTH_VALUE(is_deleted, 2 IGNORE NULLS) OVER (PARTITION BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS nth_is_deleted FROM my_table",
+             },
+         )
+@@ -1785,7 +1785,7 @@ def test_snowflake(self):
+         self.validate_all(
+             "SELECT NTH_VALUE(is_deleted, 2) FROM LAST RESPECT NULLS OVER (PARTITION BY id) AS nth_is_deleted FROM my_table",
+             write={
+-                "snowflake": "SELECT NTH_VALUE(is_deleted, 2) FROM LAST RESPECT NULLS OVER (PARTITION BY id) AS nth_is_deleted FROM my_table",
++                "snowflake": "SELECT NTH_VALUE(is_deleted, 2) FROM LAST RESPECT NULLS OVER (PARTITION BY id ORDER BY id) AS nth_is_deleted FROM my_table",
+                 "duckdb": "SELECT NTH_VALUE(is_deleted, 2 RESPECT NULLS) OVER (PARTITION BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS nth_is_deleted FROM my_table",
+             },
+         )
+@@ -1793,7 +1793,7 @@ def test_snowflake(self):
+         self.validate_all(
+             "SELECT NTH_VALUE(is_deleted, 2) OVER (PARTITION BY id) AS nth_is_deleted FROM my_table",
+             write={
+-                "snowflake": "SELECT NTH_VALUE(is_deleted, 2) OVER (PARTITION BY id) AS nth_is_deleted FROM my_table",
++                "snowflake": "SELECT NTH_VALUE(is_deleted, 2) OVER (PARTITION BY id ORDER BY id) AS nth_is_deleted FROM my_table",
+                 "duckdb": "SELECT NTH_VALUE(is_deleted, 2) OVER (PARTITION BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS nth_is_deleted FROM my_table",
+             },
+         )
+@@ -1801,7 +1801,7 @@ def test_snowflake(self):
+         self.validate_all(
+             "SELECT NTH_VALUE(is_deleted, 2) OVER (PARTITION BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS nth_is_deleted FROM my_table",
+             write={
+-                "snowflake": "SELECT NTH_VALUE(is_deleted, 2) OVER (PARTITION BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS nth_is_deleted FROM my_table",
++                "snowflake": "SELECT NTH_VALUE(is_deleted, 2) OVER (PARTITION BY id ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS nth_is_deleted FROM my_table",
+                 "duckdb": "SELECT NTH_VALUE(is_deleted, 2) OVER (PARTITION BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS nth_is_deleted FROM my_table",
+             },
+         )
+@@ -1818,14 +1818,14 @@ def test_snowflake(self):
+                 self.validate_all(
+                     f"SELECT {func}(is_deleted){options} OVER (PARTITION BY id) AS nth_is_deleted FROM my_table",
+                     write={
+-                        "snowflake": f"SELECT {func}(is_deleted){options} OVER (PARTITION BY id) AS nth_is_deleted FROM my_table",
++                        "snowflake": f"SELECT {func}(is_deleted){options} OVER (PARTITION BY id ORDER BY id) AS nth_is_deleted FROM my_table",
+                         "duckdb": f"SELECT {func}(is_deleted{options}) OVER (PARTITION BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS nth_is_deleted FROM my_table",
+                     },
+                 )
+                 self.validate_all(
+                     f"SELECT {func}(is_deleted){options} OVER (PARTITION BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS nth_is_deleted FROM my_table",
+                     write={
+-                        "snowflake": f"SELECT {func}(is_deleted){options} OVER (PARTITION BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS nth_is_deleted FROM my_table",
++                        "snowflake": f"SELECT {func}(is_deleted){options} OVER (PARTITION BY id ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS nth_is_deleted FROM my_table",
+                         "duckdb": f"SELECT {func}(is_deleted{options}) OVER (PARTITION BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS nth_is_deleted FROM my_table",
+                     },
+                 )
+@@ -3716,31 +3716,31 @@ def test_null_treatment(self):
+         self.validate_all(
+             r"SELECT FIRST_VALUE(TABLE1.COLUMN1) OVER (PARTITION BY RANDOM_COLUMN1, RANDOM_COLUMN2 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS MY_ALIAS FROM TABLE1",
+             write={
+-                "snowflake": r"SELECT FIRST_VALUE(TABLE1.COLUMN1) OVER (PARTITION BY RANDOM_COLUMN1, RANDOM_COLUMN2) AS MY_ALIAS FROM TABLE1"
++                "snowflake": r"SELECT FIRST_VALUE(TABLE1.COLUMN1) OVER (PARTITION BY RANDOM_COLUMN1, RANDOM_COLUMN2 ORDER BY RANDOM_COLUMN1, RANDOM_COLUMN2) AS MY_ALIAS FROM TABLE1"
+             },
+         )
+         self.validate_all(
+             r"SELECT FIRST_VALUE(TABLE1.COLUMN1 RESPECT NULLS) OVER (PARTITION BY RANDOM_COLUMN1, RANDOM_COLUMN2 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS MY_ALIAS FROM TABLE1",
+             write={
+-                "snowflake": r"SELECT FIRST_VALUE(TABLE1.COLUMN1) RESPECT NULLS OVER (PARTITION BY RANDOM_COLUMN1, RANDOM_COLUMN2) AS MY_ALIAS FROM TABLE1"
++                "snowflake": r"SELECT FIRST_VALUE(TABLE1.COLUMN1) RESPECT NULLS OVER (PARTITION BY RANDOM_COLUMN1, RANDOM_COLUMN2 ORDER BY RANDOM_COLUMN1, RANDOM_COLUMN2) AS MY_ALIAS FROM TABLE1"
+             },
+         )
+         self.validate_all(
+             r"SELECT FIRST_VALUE(TABLE1.COLUMN1) RESPECT NULLS OVER (PARTITION BY RANDOM_COLUMN1, RANDOM_COLUMN2 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS MY_ALIAS FROM TABLE1",
+             write={
+-                "snowflake": r"SELECT FIRST_VALUE(TABLE1.COLUMN1) RESPECT NULLS OVER (PARTITION BY RANDOM_COLUMN1, RANDOM_COLUMN2) AS MY_ALIAS FROM TABLE1"
++                "snowflake": r"SELECT FIRST_VALUE(TABLE1.COLUMN1) RESPECT NULLS OVER (PARTITION BY RANDOM_COLUMN1, RANDOM_COLUMN2 ORDER BY RANDOM_COLUMN1, RANDOM_COLUMN2) AS MY_ALIAS FROM TABLE1"
+             },
+         )
+         self.validate_all(
+             r"SELECT FIRST_VALUE(TABLE1.COLUMN1 IGNORE NULLS) OVER (PARTITION BY RANDOM_COLUMN1, RANDOM_COLUMN2 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS MY_ALIAS FROM TABLE1",
+             write={
+-                "snowflake": r"SELECT FIRST_VALUE(TABLE1.COLUMN1) IGNORE NULLS OVER (PARTITION BY RANDOM_COLUMN1, RANDOM_COLUMN2) AS MY_ALIAS FROM TABLE1"
++                "snowflake": r"SELECT FIRST_VALUE(TABLE1.COLUMN1) IGNORE NULLS OVER (PARTITION BY RANDOM_COLUMN1, RANDOM_COLUMN2 ORDER BY RANDOM_COLUMN1, RANDOM_COLUMN2) AS MY_ALIAS FROM TABLE1"
+             },
+         )
+         self.validate_all(
+             r"SELECT FIRST_VALUE(TABLE1.COLUMN1) IGNORE NULLS OVER (PARTITION BY RANDOM_COLUMN1, RANDOM_COLUMN2 ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS MY_ALIAS FROM TABLE1",
+             write={
+-                "snowflake": r"SELECT FIRST_VALUE(TABLE1.COLUMN1) IGNORE NULLS OVER (PARTITION BY RANDOM_COLUMN1, RANDOM_COLUMN2) AS MY_ALIAS FROM TABLE1"
++                "snowflake": r"SELECT FIRST_VALUE(TABLE1.COLUMN1) IGNORE NULLS OVER (PARTITION BY RANDOM_COLUMN1, RANDOM_COLUMN2 ORDER BY RANDOM_COLUMN1, RANDOM_COLUMN2) AS MY_ALIAS FROM TABLE1"
+             },
+         )
+         self.validate_all(

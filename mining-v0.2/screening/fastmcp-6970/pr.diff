@@ -1,0 +1,101 @@
+diff --git a/fastmcp_slim/fastmcp/cli/client.py b/fastmcp_slim/fastmcp/cli/client.py
+index cf6e76bc08..a8dbff9770 100644
+--- a/fastmcp_slim/fastmcp/cli/client.py
++++ b/fastmcp_slim/fastmcp/cli/client.py
+@@ -270,17 +270,26 @@ def _build_client(
+ ) -> Client:
+     """Build a ``Client`` from a resolved server spec.
+ 
+-    Applies ``auth='oauth'`` automatically for HTTP-based targets unless
+-    the caller explicitly passes ``--auth none`` to disable it. ``skills=True``
+-    opts the client into the Skills extension, ``events=True`` into Events.
++    Preserves configured non-OAuth auth and applies the CLI's OAuth token storage
++    to HTTP targets that use OAuth. The caller can pass ``--auth none`` to disable
++    transport auth. ``skills=True`` opts the client into the Skills extension,
++    ``events=True`` into Events.
+ 
+     ``auth=None`` means "not specified" (use default), ``auth="none"``
+     means "explicitly disabled".
+     """
+     if auth == "none":
+         effective_auth: str | OAuth | None = None
++        if isinstance(resolved, (StreamableHttpTransport, SSETransport)):
++            resolved._set_auth(None)
+     elif auth is not None:
+         effective_auth = auth
++    elif (
++        isinstance(resolved, (StreamableHttpTransport, SSETransport))
++        and resolved.auth is not None
++        and not isinstance(resolved.auth, OAuth)
++    ):
++        effective_auth = None
+     elif _is_http_target(resolved):
+         effective_auth = "oauth"
+     else:
+diff --git a/tests/cli/test_client_auth_override.py b/tests/cli/test_client_auth_override.py
+new file mode 100644
+index 0000000000..d0f37021eb
+--- /dev/null
++++ b/tests/cli/test_client_auth_override.py
+@@ -0,0 +1,61 @@
++from pathlib import Path
++from typing import Literal
++
++import pytest
++from cryptography.fernet import Fernet
++from mcp.shared.auth import OAuthToken
++
++from fastmcp import FastMCP
++from fastmcp.cli.client import _build_client
++from fastmcp.client.auth.oauth import OAuth
++from fastmcp.client.transports import SSETransport, StreamableHttpTransport
++from fastmcp.server.dependencies import get_http_headers
++from fastmcp.settings import Settings
++from fastmcp.utilities.tests import asgi_server, temporary_settings
++
++
++@pytest.mark.parametrize("transport", ["http", "sse"])
++@pytest.mark.parametrize(
++    ("auth", "expected"),
++    [
++        (None, "Bearer configured-token"),
++        ("none", None),
++        ("replacement-token", "Bearer replacement-token"),
++    ],
++)
++async def test_cli_auth_override_for_configured_transport(
++    transport: Literal["http", "sse"], auth: str | None, expected: str | None
++) -> None:
++    server = FastMCP("headers")
++
++    @server.tool
++    def authorization() -> str | None:
++        return get_http_headers(include={"authorization"}).get("authorization")
++
++    async with asgi_server(server, transport=transport) as running:
++        resolved = running.transport(auth="configured-token")
++        async with _build_client(resolved, auth=auth) as client:
++            result = await client.call_tool("authorization")
++
++    assert result.data == expected
++
++
++@pytest.mark.parametrize("transport_cls", [StreamableHttpTransport, SSETransport])
++async def test_configured_oauth_keeps_cli_token_storage(
++    transport_cls: type[StreamableHttpTransport] | type[SSETransport],
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    monkeypatch.setenv("FASTMCP_OAUTH_ENCRYPTION_KEY", Fernet.generate_key().decode())
++    with temporary_settings(**Settings(home=tmp_path, _env_file=None).model_dump()):
++        first = _build_client(
++            transport_cls("https://example.com/mcp", auth="oauth")
++        ).transport.auth
++        assert isinstance(first, OAuth)
++        token = OAuthToken(access_token="synthetic-access-token", token_type="Bearer")
++        await first.token_storage_adapter.set_tokens(token)
++        second = _build_client(
++            transport_cls("https://example.com/mcp", auth="oauth")
++        ).transport.auth
++        assert isinstance(second, OAuth)
++        assert await second.token_storage_adapter.get_tokens() == token

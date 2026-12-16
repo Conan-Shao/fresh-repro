@@ -1,0 +1,118 @@
+diff --git a/sqlglot-integration-tests b/sqlglot-integration-tests
+index cba9106abf..d68d52e866 160000
+--- a/sqlglot-integration-tests
++++ b/sqlglot-integration-tests
+@@ -1 +1 @@
+-Subproject commit cba9106abff284022bc48662fac4b86c2c45a036
++Subproject commit d68d52e866c5afc06b0a5c56304f763cdea71826
+diff --git a/sqlglot/generators/databricks.py b/sqlglot/generators/databricks.py
+index f78ef59be1..7513053b5a 100644
+--- a/sqlglot/generators/databricks.py
++++ b/sqlglot/generators/databricks.py
+@@ -32,6 +32,7 @@ class DatabricksGenerator(SparkGenerator):
+     SUPPORTS_TEMPORAL_PRECISION = True
+     SUPPORTS_OPTIMIZE = True
+     MERGE_SCHEMA_EVOLUTION_MIN_VERSION = (15, 2)
++    ORDERED_PERCENTILE_MIN_VERSIONS = {exp.PercentileCont: (10, 4), exp.PercentileDisc: (11, 3)}
+ 
+     # Known limitation: with no partition keys to order by, CUME_DIST() OVER () becomes
+     # CUME_DIST() OVER (ORDER BY NULL), which Databricks still rejects with
+diff --git a/sqlglot/generators/spark.py b/sqlglot/generators/spark.py
+index 091911a247..1a319e74ca 100644
+--- a/sqlglot/generators/spark.py
++++ b/sqlglot/generators/spark.py
+@@ -71,6 +71,7 @@ class SparkGenerator(Spark2Generator):
+     SUPPORTS_MEDIAN = True
+     SUPPORTS_UNIX_SECONDS = True
+     MERGE_SCHEMA_EVOLUTION_MIN_VERSION = (4, 0)
++    ORDERED_PERCENTILE_MIN_VERSIONS = dict.fromkeys(exp.PERCENTILES, (3, 3))
+     SUPPORTS_DECODE_CASE = True
+     SET_ASSIGNMENT_REQUIRES_VARIABLE_KEYWORD = True
+ 
+diff --git a/sqlglot/generators/spark2.py b/sqlglot/generators/spark2.py
+index 1871ca7725..9c820d8ca6 100644
+--- a/sqlglot/generators/spark2.py
++++ b/sqlglot/generators/spark2.py
+@@ -135,6 +135,7 @@ class Spark2Generator(HiveGenerator):
+     CAN_IMPLEMENT_ARRAY_ANY = True
+     ALTER_SET_TYPE = "TYPE"
+     PARSE_JSON_NAME: str | None = None
++    ORDERED_PERCENTILE_MIN_VERSIONS: t.ClassVar[dict[type[exp.Expr], tuple[int, ...]]] = {}
+ 
+     PROPERTIES_LOCATION = {
+         **HiveGenerator.PROPERTIES_LOCATION,
+@@ -225,9 +226,6 @@ class Spark2Generator(HiveGenerator):
+             exp.UnixToTime: _unix_to_time_sql,
+             exp.VariancePop: rename_func("VAR_POP"),
+             exp.WeekOfYear: rename_func("WEEKOFYEAR"),
+-            exp.WithinGroup: transforms.preprocess(
+-                [transforms.remove_within_group_for_percentiles]
+-            ),
+             exp.ILike: None,
+             exp.Left: None,
+             exp.MonthsBetween: None,
+@@ -239,6 +237,15 @@ class Spark2Generator(HiveGenerator):
+     WRAP_DERIVED_VALUES = False
+     CREATE_FUNCTION_RETURN_AS = False
+ 
++    def withingroup_sql(self, expression: exp.WithinGroup) -> str:
++        min_version = self.ORDERED_PERCENTILE_MIN_VERSIONS.get(type(expression.this))
++        if min_version is None or self.dialect.version < min_version:
++            percentile = transforms.remove_within_group_for_percentiles(expression)
++            if percentile is not expression:
++                return self.sql(percentile)
++
++        return super().withingroup_sql(expression)
++
+     def format_sql(self, expression: exp.Format) -> str:
+         if expression.args.get("is_fmt"):
+             return super().format_sql(expression)
+diff --git a/tests/dialects/test_postgres.py b/tests/dialects/test_postgres.py
+index 6eef89bb95..3dd4aa4546 100644
+--- a/tests/dialects/test_postgres.py
++++ b/tests/dialects/test_postgres.py
+@@ -1129,10 +1129,10 @@ def test_postgres(self):
+         self.validate_all(
+             "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount)",
+             write={
+-                "databricks": "SELECT PERCENTILE_APPROX(amount, 0.5)",
++                "databricks": "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount NULLS LAST)",
+                 "postgres": "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount)",
+                 "presto": "SELECT APPROX_PERCENTILE(amount, 0.5)",
+-                "spark": "SELECT PERCENTILE_APPROX(amount, 0.5)",
++                "spark": "SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY amount NULLS LAST)",
+                 "trino": "SELECT APPROX_PERCENTILE(amount, 0.5)",
+             },
+         )
+diff --git a/tests/dialects/test_spark.py b/tests/dialects/test_spark.py
+index 094e5a2841..0778056c61 100644
+--- a/tests/dialects/test_spark.py
++++ b/tests/dialects/test_spark.py
+@@ -1782,6 +1782,27 @@ def test_transpile_annotated_exploded_column(self):
+                 """WITH "t" AS (SELECT ARRAY[CAST(ROW(ARRAY[1, 2]) AS ROW("a" ARRAY(INTEGER)))] AS "arr") SELECT "t2"."x" AS "x" FROM "t" AS "t" CROSS JOIN UNNEST("t"."arr") AS "t1"("a") CROSS JOIN UNNEST("t1"."a") AS "t2"("x")""",
+             )
+ 
++    def test_ordered_percentiles(self):
++        cont = "PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY x DESC)"
++        disc = "PERCENTILE_DISC(0.25) WITHIN GROUP (ORDER BY x DESC)"
++        approx = "PERCENTILE_APPROX(x, 0.25)"
++        source = "FROM VALUES (0), (10) AS t(x)"
++        sql = f"SELECT {cont}, {disc} {source}"
++        fallback = f"SELECT {approx}, {approx} {source}"
++        self.validate_all(
++            sql,
++            read={"databricks": sql},
++            write={
++                "spark2": fallback,
++                "spark, version=3.2": fallback,
++                "spark, version=3.3": sql,
++                "databricks, version=10.3": fallback,
++                "databricks, version=10.4": f"SELECT {cont}, {approx} {source}",
++                "databricks, version=11.3": sql,
++                "databricks": sql,
++            },
++        )
++
+     def test_approx_percentile(self):
+         self.validate_all(
+             "PERCENTILE_APPROX(DISTINCT col, 0.3)",

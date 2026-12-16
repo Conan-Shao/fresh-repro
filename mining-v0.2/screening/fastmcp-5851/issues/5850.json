@@ -1,0 +1,42 @@
+{
+ "number": 5850,
+ "title": "[Bug] OpenAPI form-urlencoded bodies send object properties as Python repr",
+ "body": "## Summary\n\nAn OpenAPI operation with an `application/x-www-form-urlencoded` request body sends object-typed properties as a Python `repr` string. A property `filter: {type: object}` with `{\"name\": \"alice\", \"age\": 30}` is transmitted as:\n\n```\nfilter=%7B%27name%27%3A+%27alice%27%2C+%27age%27%3A+30%7D&tags=a&tags=b\n```\n\ni.e. `filter={'name': 'alice', 'age': 30}`. Nested `None` becomes the literal text `None`, not `null`. Per the OAS Encoding Object, object properties default to `contentType: application/json`, so the value should be `filter={\"name\": \"alice\", \"age\": 30}`; an explicit `style`/`explode` would flatten it to `name=alice&age=30`. String arrays already repeat correctly (`tags=a&tags=b`).\n\nMost form-decoding servers reject or mis-store these values, so any OpenAPI endpoint taking a structured form field is unusable through this provider.\n\n## Reproduction (current `main` adf90b66, offline)\n\n```python\nspec = {\"openapi\": \"3.0.0\", \"paths\": {\"/submit\": {\"post\": {\n    \"requestBody\": {\"content\": {\"application/x-www-form-urlencoded\": {\"schema\": {\n        \"type\": \"object\",\n        \"properties\": {\n            \"filter\": {\"type\": \"object\", \"properties\": {\"name\": {\"type\": \"string\"}, \"age\": {\"type\": \"integer\"}}},\n            \"tags\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}}}}}},\n    ...\n}}}}\n```\n\nwith a mock transport capturing `request.content`; call the tool with `{\"filter\": {\"name\": \"alice\", \"age\": 30}, \"tags\": [\"a\", \"b\"]}`.\n\n- actual: `filter=%7B%27name%27%3A+%27alice%27%2C+%27age%27%3A+30%7D&tags=a&tags=b`\n- expected: `filter=%7B%22name%22%3A+%22alice%22%2C+%22age%22%3A+30%7D&tags=a&tags=b`\n\n## Root cause\n\n`fastmcp_slim/fastmcp/utilities/openapi/director.py`, `RequestDirector.build`, `application/x-www-form-urlencoded` branch (base ~lines 181-185): the body dict is passed directly to `httpx2.Request(data=body)`. httpx stringifies dict/list-of-dict values with `str()` and ignores per-property `encoding` overrides for urlencoded bodies.\n\n## Suggested fix\n\nBuild the form data per property: JSON-encode object-typed values and arrays of objects (honoring an explicit `encoding.<prop>.contentType`, defaulting to `application/json` per OAS), leave primitives and arrays of primitives to httpx so they keep repeating the key, and keep multipart/JSON bodies untouched.\n\n## Tests\n\nA fix with six regression tests is ready (object inline and `$ref`, nested null, array of objects, explicit encoding contentType, JSON-body control), using a mock transport that records the raw body. I'll open the linked PR with red/green evidence.\n\n\n<!-- oss-candidate:a94cae906d89fdcc53af5fcb -->",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5850",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11739863688,
+   "node_id": "LA_kwDONWxnec8AAAACu8AaiA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/low-priority",
+   "name": "low-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T13:50:05Z"
+}

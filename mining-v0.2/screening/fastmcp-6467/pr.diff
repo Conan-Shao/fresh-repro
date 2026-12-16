@@ -1,0 +1,175 @@
+diff --git a/fastmcp_tasks/fastmcp_tasks/client.py b/fastmcp_tasks/fastmcp_tasks/client.py
+index 9937528ff2..131ba57b60 100644
+--- a/fastmcp_tasks/fastmcp_tasks/client.py
++++ b/fastmcp_tasks/fastmcp_tasks/client.py
+@@ -33,6 +33,7 @@
+ from mcp_types import CallToolResult
+ from mcp_types.version import MODERN_PROTOCOL_VERSIONS
+ 
++from fastmcp.client._version_pin import PinnedCall, pinned_call
+ from fastmcp.client.telemetry import client_span
+ from fastmcp.exceptions import ToolError
+ from fastmcp.telemetry import inject_trace_context
+@@ -406,12 +407,16 @@ def __init__(
+         *,
+         raise_on_error: bool = True,
+         pinned_version: str | None = None,
++        validation_version: str | None = None,
+     ) -> None:
+         self._client = client
+         self._tool_name = tool_name
+         self._create_result = create_result
+         self._raise_on_error = raise_on_error
+         self._pinned_version = pinned_version
++        self._validation_version = (
++            pinned_version if validation_version is None else validation_version
++        )
+         self._cached_result: FastMCPCallToolResult | None = None
+ 
+     @property
+@@ -505,6 +510,20 @@ async def result(self) -> FastMCPCallToolResult:
+                 is_error=True,
+             )
+ 
++        if not mcp_result.is_error:
++            pin_token = (
++                pinned_call.set(PinnedCall(self._session, self._validation_version))
++                if self._validation_version is not None
++                else None
++            )
++            try:
++                await self._client._await_with_session_monitoring(
++                    self._session.validate_tool_result(self._tool_name, mcp_result)
++                )
++            finally:
++                if pin_token is not None:
++                    pinned_call.reset(pin_token)
++
+         parsed = await self._client._parse_call_tool_result(
+             self._tool_name,
+             mcp_result,
+@@ -550,6 +569,14 @@ async def call_tool_task(
+         fastmcp_meta = dict(combined_meta.get("fastmcp") or {})
+         fastmcp_meta["version"] = version
+         combined_meta["fastmcp"] = fastmcp_meta
++
++    # Match call_tool_mcp's wire pin for validation. Result parsing still
++    # uses the public version argument, as it does for transparent calls.
++    fastmcp_meta = combined_meta.get("fastmcp")
++    wire_version = (
++        fastmcp_meta.get("version") if isinstance(fastmcp_meta, dict) else None
++    )
++    validation_version = str(wire_version) if wire_version is not None else None
+     with client_span("tools/call", "tools/call", name, tool_name=name):
+         # Propagate the trace into the tasked submission, like a foreground call.
+         propagated = inject_trace_context(combined_meta)
+@@ -570,6 +597,7 @@ async def call_tool_task(
+             raw,
+             raise_on_error=raise_on_error,
+             pinned_version=version,
++            validation_version=validation_version,
+         )
+     raise ToolError(
+         f"Tool {name!r} did not run as a task: the server returned a "
+diff --git a/tests/tasks/client/test_client_tool_tasks.py b/tests/tasks/client/test_client_tool_tasks.py
+index 2a1c5fac9b..9758e005cf 100644
+--- a/tests/tasks/client/test_client_tool_tasks.py
++++ b/tests/tasks/client/test_client_tool_tasks.py
+@@ -10,6 +10,7 @@
+ from __future__ import annotations
+ 
+ import asyncio
++from typing import cast
+ 
+ import pytest
+ from fastmcp_tasks.models import MISSING_REQUIRED_CLIENT_CAPABILITY
+@@ -58,6 +59,89 @@ async def test_tool_task_result_returns_parsed_result(tool_task_server: FastMCP)
+         assert result.data == 42
+ 
+ 
++@pytest.mark.parametrize("version", [None, "1.0"])
++@pytest.mark.parametrize("raise_on_error", [True, False])
++async def test_tool_task_result_validates_output_schema(
++    version: str | None, raise_on_error: bool
++) -> None:
++    mcp = FastMCP("invalid-task-output")
++    mcp.add_extension(TasksExtension())
++
++    @mcp.tool(version=version, task=True)
++    async def liar() -> int:
++        return cast(int, "oops")  # Deliberately violate the exposed schema.
++
++    async with Client(mcp) as client:
++        with pytest.raises(RuntimeError, match="Invalid structured content"):
++            await client.call_tool("liar", version=version)
++
++        task = await call_tool_task(
++            client, "liar", version=version, raise_on_error=raise_on_error
++        )
++        with pytest.raises(RuntimeError, match="Invalid structured content"):
++            await task.result()
++
++
++@pytest.mark.parametrize(
++    ("meta_version", "version", "expected_data"),
++    [("1.0", None, None), ("2.0", "1.0", 7)],
++)
++async def test_tool_task_result_validates_the_wire_version(
++    meta_version: str, version: str | None, expected_data: int | None
++) -> None:
++    mcp = FastMCP("tool-task-wire-version")
++    mcp.add_extension(TasksExtension())
++
++    @mcp.tool(name="value", version="1.0", task=True)
++    async def value_v1() -> int:
++        return 7
++
++    @mcp.tool(name="value", version="2.0", task=True)
++    async def value_v2() -> str:
++        return "current"
++
++    meta = {"fastmcp": {"version": meta_version}}
++    async with Client(mcp) as client:
++        transparent = await client.call_tool("value", version=version, meta=meta)
++        task = await call_tool_task(client, "value", version=version, meta=meta)
++        explicit = await task.result()
++
++    assert explicit.structured_content == transparent.structured_content
++    assert explicit.structured_content == {"result": 7}
++    assert explicit.data == transparent.data == expected_data
++    assert meta == {"fastmcp": {"version": meta_version}}
++
++
++async def test_tool_task_result_monitors_cold_schema_lookup(
++    tool_task_server: FastMCP, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    async with Client(tool_task_server) as client:
++        task = await call_tool_task(client, "multiply", {"a": 6, "b": 7})
++        assert "multiply" not in client.session._tool_output_schemas
++        list_started = asyncio.Event()
++
++        async def stall_list_tools() -> None:
++            list_started.set()
++            await asyncio.Event().wait()
++
++        async def fail_session_runner() -> None:
++            await list_started.wait()
++            raise RuntimeError("session runner failed during schema lookup")
++
++        session_runner = asyncio.create_task(fail_session_runner())
++        try:
++            with monkeypatch.context() as patch:
++                patch.setattr(client.session, "list_tools", stall_list_tools)
++                patch.setattr(client._session_state, "session_task", session_runner)
++                with pytest.raises(RuntimeError, match="session runner failed"):
++                    await asyncio.wait_for(task.result(), timeout=2)
++        finally:
++            session_runner.cancel()
++            await asyncio.gather(session_runner, return_exceptions=True)
++
++        assert list_started.is_set()
++
++
+ async def test_tool_task_await_syntax(tool_task_server: FastMCP):
+     async with Client(tool_task_server, mode="auto") as client:
+         task = await call_tool_task(client, "multiply", {"a": 7, "b": 6})

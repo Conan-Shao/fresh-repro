@@ -1,0 +1,132 @@
+diff --git a/fastmcp_slim/fastmcp/server/providers/openapi/components.py b/fastmcp_slim/fastmcp/server/providers/openapi/components.py
+index 24c6b3b696..5b6c9e5e86 100644
+--- a/fastmcp_slim/fastmcp/server/providers/openapi/components.py
++++ b/fastmcp_slim/fastmcp/server/providers/openapi/components.py
+@@ -25,7 +25,11 @@
+ from fastmcp.utilities.exceptions import is_request_error, is_timeout_error
+ from fastmcp.utilities.logging import get_logger
+ from fastmcp.utilities.openapi import HTTPRoute
+-from fastmcp.utilities.openapi.director import RequestDirector, _prepare_parameter_map
++from fastmcp.utilities.openapi.director import (
++    RequestDirector,
++    _missing_path_arguments,
++    _prepare_parameter_map,
++)
+ from fastmcp.utilities.tasks import TaskConfig
+ 
+ if TYPE_CHECKING:
+@@ -233,10 +237,10 @@ def __repr__(self) -> str:
+ 
+     async def run(self, arguments: dict[str, Any]) -> ToolResult:
+         """Execute the HTTP request using RequestDirector."""
++        _, parameter_map = _prepare_parameter_map(self._route)
+         # The director drops arguments outside its parameter map; strict
+         # servers reject them instead, using the same key set.
+         if _strict_input_validation():
+-            _, parameter_map = _prepare_parameter_map(self._route)
+             accepted = {*self.parameters.get("properties", {}), *parameter_map}
+             if unknown := sorted(arguments.keys() - accepted):
+                 raise ValidationError(
+@@ -244,6 +248,14 @@ async def run(self, arguments: dict[str, Any]) -> ToolResult:
+                     f"Accepted: {', '.join(sorted(accepted)) or 'none'}",
+                     log_level=logging.WARNING,
+                 )
++        # Without a path value there is no URL to send. That is the caller's
++        # mistake, so report it the way a function tool reports a missing
++        # required argument.
++        if missing := _missing_path_arguments(self._route, parameter_map, arguments):
++            raise ValidationError(
++                f"Missing required arguments: {', '.join(missing)}",
++                log_level=logging.WARNING,
++            )
+         # Build the request — errors here are programming/schema issues,
+         # not HTTP failures, so we catch them separately.
+         try:
+diff --git a/fastmcp_slim/fastmcp/utilities/openapi/director.py b/fastmcp_slim/fastmcp/utilities/openapi/director.py
+index c3e9470df2..e6aacba907 100644
+--- a/fastmcp_slim/fastmcp/utilities/openapi/director.py
++++ b/fastmcp_slim/fastmcp/utilities/openapi/director.py
+@@ -276,6 +276,34 @@ def _prepare_parameter_map(
+     return prepared, parameter_map
+ 
+ 
++def _missing_path_arguments(
++    route: HTTPRoute,
++    parameter_map: dict[str, dict[str, str]],
++    arguments: dict[str, Any],
++) -> list[str]:
++    """Name the arguments for declared path parameters that have no value.
++
++    A path parameter is satisfied when any argument mapped to it is present and
++    not None; `build` drops None path values, so null counts as missing. Only
++    parameters that appear in the path template and that the caller can supply
++    through the parameter map are checked. A template placeholder with no
++    declared parameter is a spec fault, which `build` still reports.
++    """
++    template_names = set(_PATH_TEMPLATE_PARAM.findall(route.path))
++    aliases: dict[str, list[str]] = {}
++    for arg_name, mapping in parameter_map.items():
++        if mapping["location"] == "path":
++            aliases.setdefault(mapping["openapi_name"], []).append(arg_name)
++    missing = []
++    for param in route.parameters:
++        if param.location != "path" or param.name not in template_names:
++            continue
++        names = aliases.get(param.name)
++        if names and all(arguments.get(name) is None for name in names):
++            missing.append(names[0])
++    return missing
++
++
+ class RequestDirector:
+     """Builds httpx2.Request objects from HTTPRoute and arguments using openapi-core."""
+ 
+diff --git a/tests/utilities/openapi/test_path_values.py b/tests/utilities/openapi/test_path_values.py
+index 3cdd9ae034..faf11fefc8 100644
+--- a/tests/utilities/openapi/test_path_values.py
++++ b/tests/utilities/openapi/test_path_values.py
+@@ -10,7 +10,7 @@
+ from jsonschema_path import SchemaPath
+ 
+ from fastmcp import Client, FastMCP
+-from fastmcp.exceptions import ToolError
++from fastmcp.exceptions import ToolError, ValidationError
+ from fastmcp.utilities.openapi.director import RequestDirector
+ 
+ 
+@@ -186,11 +186,15 @@ def test_path_template_accepts_falsy_values(value: str | int, segment: str):
+ 
+ 
+ @pytest.mark.parametrize(
+-    "arguments",
+-    [{}, {"user_id": None}, {"user_id__path": None, "user_id__query": "x"}],
++    "arguments,argument_name",
++    [
++        ({}, "user_id"),
++        ({"user_id": None}, "user_id"),
++        ({"user_id__path": None, "user_id__query": "x"}, "user_id__path"),
++    ],
+ )
+-async def test_missing_path_parameter_is_not_sent_as_placeholder(
+-    arguments: dict[str, str | None],
++async def test_missing_path_parameter_is_a_validation_error(
++    arguments: dict[str, str | None], argument_name: str
+ ):
+     spec = {
+         "openapi": "3.1.0",
+@@ -233,10 +237,14 @@ def capture(request: httpx2.Request) -> httpx2.Response:
+         base_url="https://api.example.com", transport=httpx2.MockTransport(capture)
+     ) as http:
+         server = FastMCP.from_openapi(openapi_spec=spec, client=http)
++        with pytest.raises(ValidationError) as exc_info:
++            await server.call_tool("delete_user", arguments)
+         async with Client(server) as client:
+             with pytest.raises(
+-                ToolError, match=r"Missing required path parameters: \{'user_id'\}"
++                ToolError, match=f"Missing required arguments: {argument_name}$"
+             ):
+                 await client.call_tool("delete_user", arguments)
+ 
++    assert str(exc_info.value) == f"Missing required arguments: {argument_name}"
++    assert exc_info.value.__cause__ is None
+     assert requests == []

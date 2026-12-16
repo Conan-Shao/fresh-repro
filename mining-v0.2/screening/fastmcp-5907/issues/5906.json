@@ -1,0 +1,31 @@
+{
+ "number": 5906,
+ "title": "ctx.elicit() rejects a response model with an optional field (`X | None = None`)",
+ "body": "Eliciting a model that has a field written the usual Pydantic way for \"optional\", such as `phone: str | None = None`, fails before any request is sent. The tool call returns an error saying the field has union type `null`, which is not a primitive type. The same model with `phone: str = \"\"` works, and the validator's docstring says primitive types and their nullable variants are allowed, so a server author has no obvious way to make a field optional while keeping it `None` when the user leaves it blank.\n\nReproduction:\n\n```python\nimport asyncio\n\nfrom pydantic import BaseModel\n\nfrom fastmcp import Client, Context, FastMCP\n\n\nclass Contact(BaseModel):\n    name: str\n    phone: str | None = None\n\n\nmcp = FastMCP(\"elicit\")\n\n\n@mcp.tool\nasync def add_contact(ctx: Context) -> str:\n    result = await ctx.elicit(\"Enter the contact\", response_type=Contact)\n    return repr(result.data)\n\n\nasync def handler(message, response_type, params, context):\n    return {\"name\": \"Ada\"}\n\n\nasync def main():\n    async with Client(mcp, mode=\"legacy\", elicitation_handler=handler) as client:\n        result = await client.call_tool(\"add_contact\", {}, raise_on_error=False)\n        print(result.is_error, result.content[0].text)\n\n\nasyncio.run(main())\n```\n\nRun it with `uv run python repro.py`.\n\nActual output:\n\n```\nTrue Error calling tool 'add_contact': Elicitation schema field 'phone' has union type 'null' which is not a primitive type. Only {'integer', 'boolean', 'string', 'number'} are allowed in elicitation schemas.\n```\n\nExpected: the form is offered with `phone` as a plain `{\"type\": \"string\"}` property that is not in `required`, and an accepted answer that omits it gives `Contact(name='Ada', phone=None)`.\n\nPydantic v2 renders `str | None` as `anyOf: [{type: string}, {type: null}]`, and the MCP elicitation primitive schemas have no null type, so optionality has to be expressed by leaving the field out of `required`.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5906",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T22:18:29Z"
+}

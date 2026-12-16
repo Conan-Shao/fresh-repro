@@ -1,0 +1,53 @@
+{
+ "number": 5999,
+ "title": "redirect_uri query component not matched against allowed patterns (RFC 6749 deviation)",
+ "body": "## Description\n\n`matches_allowed_pattern` in `server/auth/redirect_validation.py` compares scheme, host, port, and path — but **never compares the query component**. RFC 6749 §3.1.2 requires exact redirect URI matching (including query) for non-loopback clients.\n\n**Effect**: `https://app.example.com/cb?attacker_param=value` matches the pattern `https://app.example.com/cb`.\n\n## Reproduction (fastmcp 4.1.0)\n\n```python\nfrom fastmcp.server.auth.redirect_validation import matches_allowed_pattern\n\n# Query is silently ignored:\nresult = matches_allowed_pattern(\n    \"https://app.example.com/cb?code_to=attacker\",\n    \"https://app.example.com/cb\")\nassert result == True  # ← should be False (query not in pattern)\n```\n\n## Affected paths\n\nThis flows into `validate_redirect_uri()` and the OAuth proxy's `allowed_redirect_uri_patterns` validation. A registered pattern without query parameters will accept any redirect with arbitrary query additions.\n\n## Boundaries\n\n- Loopback patterns (`http://localhost:*`) correctly allow any port per RFC 8252 §7.3 — that's fine\n- The scheme, host, port, and path matching is otherwise solid (we tested 19 bypass vectors; all correctly rejected except this one)\n\n## Suggested fix\n\nFor non-loopback patterns, require that the redirect URI's query component matches the pattern's query component (or is empty if the pattern has no query). This aligns with RFC 6749 exact-match semantics.",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5999",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10434063695,
+   "node_id": "LA_kwDONWxnec8AAAACbestTw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/security",
+   "name": "security",
+   "color": "d73a4a",
+   "default": false,
+   "description": "Security fixes: input validation, SSRF/LFI prevention, auth hardening, injection defenses.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11760309236,
+   "node_id": "LA_kwDONWxnec8AAAACvPgT9A",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/high-priority",
+   "name": "high-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-24T01:05:48Z"
+}

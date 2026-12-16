@@ -1,0 +1,110 @@
+diff --git a/sqlglot/expressions/aggregate.py b/sqlglot/expressions/aggregate.py
+index 97ababed7e..0e3dac18c2 100644
+--- a/sqlglot/expressions/aggregate.py
++++ b/sqlglot/expressions/aggregate.py
+@@ -75,7 +75,7 @@ class ArgMin(Expression, AggFunc):
+ 
+ 
+ class ArrayAgg(Expression, AggFunc):
+-    arg_types = {"this": True, "nulls_excluded": False}
++    arg_types = {"this": True, "nulls_excluded": False, "null_on_empty": False}
+ 
+ 
+ class ArrayConcatAgg(Expression, AggFunc):
+diff --git a/sqlglot/generators/doris.py b/sqlglot/generators/doris.py
+index d92ba24499..ecd66f422b 100644
+--- a/sqlglot/generators/doris.py
++++ b/sqlglot/generators/doris.py
+@@ -57,12 +57,11 @@ def match_sql(self, expression: exp.Match) -> str:
+     TIMESTAMP_FUNC_TYPES: t.ClassVar[set[exp.DType]] = set()
+ 
+     TRANSFORMS = {
+-        **MySQLGenerator.TRANSFORMS,
++        **{k: v for k, v in MySQLGenerator.TRANSFORMS.items() if k != exp.ArrayAgg},
+         exp.AddMonths: rename_func("MONTHS_ADD"),
+         exp.ApproxDistinct: approx_count_distinct_sql,
+         exp.ArgMax: rename_func("MAX_BY"),
+         exp.ArgMin: rename_func("MIN_BY"),
+-        exp.ArrayAgg: rename_func("COLLECT_LIST"),
+         exp.ArrayFilter: lambda self, e: self.func("ARRAY_FILTER", e.expression, e.this),
+         exp.ArrayToString: rename_func("ARRAY_JOIN"),
+         exp.ArrayUniqueAgg: rename_func("COLLECT_SET"),
+@@ -595,6 +594,27 @@ def array_sql(self, expression: exp.Array) -> str:
+             self.unsupported("Doris does not support ARRAY constructors from a query")
+         return self.func("ARRAY", *args)
+ 
++    def arrayagg_sql(self, expression: exp.ArrayAgg) -> str:
++        name = "COLLECT_LIST" if expression.args.get("nulls_excluded") else "ARRAY_AGG"
++        sql = self.func(name, expression.this)
++        if isinstance(expression.this, exp.Order) or isinstance(
++            expression.parent, (exp.Filter, exp.WithinGroup)
++        ):
++            self.unsupported(f"Doris does not support aggregate ORDER BY or FILTER on {name}")
++            return sql
++        if expression.args.get("null_on_empty") and not (
++            isinstance(expression.parent, exp.Window) and expression.arg_key == "this"
++        ):
++            return self.func("NULLIF", sql, exp.array())
++        return sql
++
++    def window_sql(self, expression: exp.Window) -> str:
++        sql = super().window_sql(expression)
++        agg = expression.this
++        if isinstance(agg, exp.ArrayAgg) and agg.args.get("null_on_empty"):
++            return self.func("NULLIF", sql, exp.array())
++        return sql
++
+     def uniquekeyproperty_sql(
+         self, expression: exp.UniqueKeyProperty, prefix: str = "UNIQUE KEY"
+     ) -> str:
+diff --git a/sqlglot/parsers/postgres.py b/sqlglot/parsers/postgres.py
+index 90874ca177..8103a5fdf5 100644
+--- a/sqlglot/parsers/postgres.py
++++ b/sqlglot/parsers/postgres.py
+@@ -137,6 +137,7 @@ class PostgresParser(parser.Parser):
+ 
+     FUNCTIONS = {
+         **parser.Parser.FUNCTIONS,
++        "ARRAY_AGG": lambda args: exp.ArrayAgg(this=seq_get(args, 0), null_on_empty=True),
+         "ARRAY_PREPEND": lambda args: exp.ArrayPrepend(
+             this=seq_get(args, 1), expression=seq_get(args, 0)
+         ),
+diff --git a/tests/dialects/test_doris.py b/tests/dialects/test_doris.py
+index 61f549186d..4f828e3861 100644
+--- a/tests/dialects/test_doris.py
++++ b/tests/dialects/test_doris.py
+@@ -5,6 +5,34 @@
+ class TestDoris(Validator):
+     dialect = "doris"
+ 
++    def test_array_agg(self):
++        self.validate_all(
++            "SELECT NULLIF(ARRAY_AGG(x), ARRAY()), NULLIF(ARRAY_AGG(DISTINCT x), ARRAY()) "
++            "FROM (SELECT CAST(NULL AS INT) AS x UNION ALL SELECT CAST(NULL AS INT)) AS t",
++            read={
++                "postgres": "SELECT ARRAY_AGG(x), ARRAY_AGG(DISTINCT x) "
++                "FROM (VALUES (NULL::INT), (NULL::INT)) AS t(x)"
++            },
++        )
++        self.validate_all(
++            "SELECT NULLIF(ARRAY_AGG(1), ARRAY()) WHERE FALSE",
++            read={"postgres": "SELECT ARRAY_AGG(1) WHERE FALSE"},
++        )
++        self.validate_all(
++            "SELECT NULLIF(ARRAY_AGG(x) OVER (ORDER BY x NULLS LAST ROWS BETWEEN 1 PRECEDING "
++            "AND 1 PRECEDING), ARRAY()) FROM t",
++            read={
++                "postgres": "SELECT ARRAY_AGG(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING "
++                "AND 1 PRECEDING) FROM t"
++            },
++        )
++        self.validate_identity("SELECT ARRAY_AGG(1), COLLECT_LIST(1)")
++        self.validate_all("SELECT COLLECT_LIST(1)", read={"spark": "SELECT COLLECT_LIST(1)"})
++
++        for sql in ("SELECT ARRAY_AGG(1 ORDER BY 1)", "SELECT ARRAY_AGG(1) FILTER (WHERE TRUE)"):
++            with self.subTest(sql=sql), self.assertRaises(UnsupportedError):
++                parse_one(sql, read="postgres").sql("doris", unsupported_level=ErrorLevel.RAISE)
++
+     def test_array_constructor(self):
+         for dialect, sql, expected in (
+             ("postgres", "SELECT ARRAY[1, NULL, 2] AS xs", "SELECT ARRAY(1, NULL, 2) AS xs"),

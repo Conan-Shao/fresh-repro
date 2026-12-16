@@ -1,0 +1,73 @@
+diff --git a/sqlglot/generators/postgres.py b/sqlglot/generators/postgres.py
+index b0500b4336..6d1da95cfe 100644
+--- a/sqlglot/generators/postgres.py
++++ b/sqlglot/generators/postgres.py
+@@ -353,6 +353,9 @@ def star_sql(self, expression: exp.Star) -> str:
+         exp.BitwiseXor: lambda self, e: self.binary(e, "#"),
+         exp.BitwiseXorAgg: rename_func("BIT_XOR"),
+         exp.ColumnDef: transforms.preprocess([_auto_increment_to_serial, _serial_to_generated]),
++        exp.ConvertToCharset: lambda self, e: self.func(
++            "CONVERT", e.this, e.args.get("source"), e.args["dest"]
++        ),
+         exp.CurrentDate: no_paren_current_date_sql,
+         exp.CurrentTimestamp: lambda *_: "CURRENT_TIMESTAMP",
+         exp.CurrentUser: lambda *_: "CURRENT_USER",
+diff --git a/sqlglot/parsers/postgres.py b/sqlglot/parsers/postgres.py
+index 393140239d..ad812c92f9 100644
+--- a/sqlglot/parsers/postgres.py
++++ b/sqlglot/parsers/postgres.py
+@@ -368,6 +368,15 @@ def _parse_date_part(self) -> exp.Expr:
+ 
+         return self.expression(exp.Extract(this=part, expression=value))
+ 
++    def _parse_convert(self, strict: bool, safe: bool | None = None) -> exp.Expr | None:
++        args = self._parse_csv(self._parse_assignment)
++        return self.validate_expression(
++            exp.ConvertToCharset(
++                this=seq_get(args, 0), source=seq_get(args, 1), dest=seq_get(args, 2)
++            ),
++            args,
++        )
++
+     def _parse_unique(self) -> exp.UniqueColumnConstraint:
+         return self.expression(
+             exp.UniqueColumnConstraint(
+diff --git a/sqlglot/typing/postgres.py b/sqlglot/typing/postgres.py
+index c6f1fea5b5..f33208c694 100644
+--- a/sqlglot/typing/postgres.py
++++ b/sqlglot/typing/postgres.py
+@@ -44,6 +44,7 @@ def _annotate_math_function(self: TypeAnnotator, expression: exp.Expr) -> exp.Ex
+     **{
+         expr_type: {"returns": exp.DType.VARBINARY}
+         for expr_type in {
++            exp.ConvertToCharset,
+             exp.Decode,
+         }
+     },
+diff --git a/tests/dialects/test_postgres.py b/tests/dialects/test_postgres.py
+index 3c7adfb63f..8355848fbc 100644
+--- a/tests/dialects/test_postgres.py
++++ b/tests/dialects/test_postgres.py
+@@ -9,6 +9,22 @@ class TestPostgres(Validator):
+     maxDiff = None
+     dialect = "postgres"
+ 
++    def test_convert(self):
++        self.validate_identity(
++            "SELECT ENCODE(CONVERT(DECODE('6162', 'hex'), 'UTF8', 'UTF8'), 'hex')"
++        )
++        self.validate_identity(
++            "SELECT CONVERT(bytes, src_encoding, dest_encoding) FROM (VALUES (DECODE('e9', 'hex'), 'LATIN1', 'UTF8')) AS t(bytes, src_encoding, dest_encoding)"
++        )
++        expression = self.validate_identity(
++            "CONVERT(DECODE('e9', 'hex'), 'LATIN1', 'UTF8')"
++        ).assert_is(exp.ConvertToCharset)
++        self.assertEqual(expression.args["source"], exp.Literal.string("LATIN1"))
++        self.assertEqual(expression.args["dest"], exp.Literal.string("UTF8"))
++        self.assertEqual(
++            annotate_types(expression, dialect="postgres").type, exp.DataType.build("VARBINARY")
++        )
++
+     def test_regexp_replace_omitted_replacement(self):
+         for sql, expected in (
+             ("REGEXP_REPLACE('abcb', 'b')", "REGEXP_REPLACE('abcb', 'b', '', 'g')"),

@@ -1,0 +1,31 @@
+{
+ "number": 5193,
+ "title": "TokenCache keeps tokens whose expires_at is zero",
+ "body": "`TokenCache.set()` accepts an access token with `expires_at=0` and gives it the cache's full configured TTL. A later `get()` returns that token as a cache hit, even though its expiry timestamp is already in the past.\n\nI expected an already expired token to miss the cache.\n\n```python\nfrom fastmcp.server.auth.auth import AccessToken\nfrom fastmcp.utilities.token_cache import TokenCache\n\ncache = TokenCache(ttl_seconds=300)\ncache.set(\n    \"expired\",\n    AccessToken(\n        token=\"expired\",\n        client_id=\"demo\",\n        scopes=[],\n        expires_at=0,\n    ),\n)\nprint(cache.get(\"expired\"))\n```\n\nActual:\n\n```text\n(True, AccessToken(token='expired', client_id='demo', scopes=[], expires_at=0, resource=None, subject=None, claims={}))\n```\n\nExpected: `(False, None)`.\n\nVersion: FastMCP `0.0.1.dev1+3e20bba`, Python 3.12.13, Linux.",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5193",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-09-21T18:37:05Z"
+}

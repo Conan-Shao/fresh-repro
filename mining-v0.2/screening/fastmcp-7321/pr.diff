@@ -1,0 +1,183 @@
+diff --git a/docs/integrations/openapi.mdx b/docs/integrations/openapi.mdx
+index da3b22ff98..f485923a28 100644
+--- a/docs/integrations/openapi.mdx
++++ b/docs/integrations/openapi.mdx
+@@ -507,6 +507,14 @@ FastMCP handles array parameters according to OpenAPI specifications:
+ # /items/red,blue,green
+ ```
+ 
++OpenAPI's query styles define encodings for one level of values only. When a query array item or a query object property is itself an object or array, FastMCP sends that nested value as JSON, the same way it encodes nested values in form-urlencoded bodies. Scalar items and properties keep their usual encoding.
++
++```python
++# Object query parameter with style=deepObject, explode=true
++# {"filter": {"status": "open", "tags": ["a", "b"]}}
++# ?filter[status]=open&filter[tags]=["a", "b"]  (before URL encoding)
++```
++
+ ### Headers
+ 
+ Header parameters are automatically converted to strings and included in the HTTP request.
+diff --git a/fastmcp_slim/fastmcp/utilities/openapi/director.py b/fastmcp_slim/fastmcp/utilities/openapi/director.py
+index c92b6e60cb..155221b08c 100644
+--- a/fastmcp_slim/fastmcp/utilities/openapi/director.py
++++ b/fastmcp_slim/fastmcp/utilities/openapi/director.py
+@@ -45,6 +45,17 @@ def _query_scalar_to_str(value: Any) -> str:
+     return str(value)
+ 
+ 
++def _query_value_to_str(value: Any) -> str:
++    """Convert a value nested in a query parameter to its query-string form.
++
++    Objects and arrays have no query-string encoding of their own at this
++    depth, so they are sent as JSON, like nested form-urlencoded body values.
++    """
++    if isinstance(value, dict | list):
++        return _json.dumps(value, allow_nan=False)
++    return _query_scalar_to_str(value)
++
++
+ def _uses_default_multipart_encoding(encoding: dict[str, Any]) -> bool:
+     """Explicit defaults serialize like omitted encoding; overrides stay unchanged."""
+     defaults = {
+@@ -857,7 +868,7 @@ def add(name: str, value: Any) -> None:
+                             property_name = _query_scalar_to_str(k)
+                             if param_info.style == "deepObject":
+                                 property_name = f"{key}[{property_name}]"
+-                            add(property_name, _query_scalar_to_str(v))
++                            add(property_name, _query_value_to_str(v))
+                     else:
+                         delimiter = self._STYLE_DELIMITERS.get(style, ",")
+                         # form,explode=false on objects: key,value pairs
+@@ -865,7 +876,7 @@ def add(name: str, value: Any) -> None:
+                         parts: list[str] = []
+                         for k, v in value.items():
+                             parts.append(_query_scalar_to_str(k))
+-                            parts.append(_query_scalar_to_str(v))
++                            parts.append(_query_value_to_str(v))
+                         add(key, delimiter.join(parts))
+                     continue
+                 if not explode:
+@@ -873,8 +884,15 @@ def add(name: str, value: Any) -> None:
+                     if isinstance(value, list):
+                         if not value:
+                             continue
+-                        add(key, delimiter.join(_query_scalar_to_str(v) for v in value))
++                        add(key, delimiter.join(_query_value_to_str(v) for v in value))
+                         continue
++                if isinstance(value, list):
++                    # httpx repeats the key for each item and leaves scalars
++                    # to its own encoding; only nested values need JSON.
++                    value = [
++                        _query_value_to_str(v) if isinstance(v, dict | list) else v
++                        for v in value
++                    ]
+             add(key, value)
+         return serialized
+ 
+diff --git a/tests/utilities/openapi/test_nested_query_values.py b/tests/utilities/openapi/test_nested_query_values.py
+new file mode 100644
+index 0000000000..eb5b46012d
+--- /dev/null
++++ b/tests/utilities/openapi/test_nested_query_values.py
+@@ -0,0 +1,101 @@
++"""Objects and arrays nested inside OpenAPI query parameters are sent as JSON."""
++
++from typing import Any
++
++import pytest
++from jsonschema_path import SchemaPath
++
++from fastmcp.utilities.openapi.director import RequestDirector
++from fastmcp.utilities.openapi.models import HTTPRoute, ParameterInfo
++
++
++def route_with(param: ParameterInfo) -> HTTPRoute:
++    return HTTPRoute(
++        path="/items",
++        method="GET",
++        operation_id="list_items",
++        parameters=[param],
++        parameter_map={param.name: {"location": "query", "openapi_name": param.name}},
++    )
++
++
++def query_items(param: ParameterInfo, value: Any) -> list[tuple[str, str]]:
++    director = RequestDirector(SchemaPath.from_dict({"openapi": "3.0.3"}))
++    request = director.build(
++        route_with(param), {param.name: value}, "https://example.com"
++    )
++    return request.url.params.multi_items()
++
++
++OBJECT_SCHEMA = {"type": "object", "additionalProperties": True}
++ARRAY_SCHEMA = {"type": "array", "items": {}}
++
++
++@pytest.mark.parametrize(
++    ("param", "value", "expected"),
++    [
++        pytest.param(
++            ParameterInfo(
++                name="filter",
++                location="query",
++                schema=OBJECT_SCHEMA,
++                style="deepObject",
++                explode=True,
++            ),
++            {"a": {"b": "x"}, "tags": ["x", "y"], "n": 1},
++            [
++                ("filter[a]", '{"b": "x"}'),
++                ("filter[tags]", '["x", "y"]'),
++                ("filter[n]", "1"),
++            ],
++            id="deep-object",
++        ),
++        pytest.param(
++            ParameterInfo(name="o", location="query", schema=OBJECT_SCHEMA),
++            {"k": ["x", "y"], "flag": True},
++            [("k", '["x", "y"]'), ("flag", "true")],
++            id="form-exploded-object",
++        ),
++        pytest.param(
++            ParameterInfo(
++                name="o", location="query", schema=OBJECT_SCHEMA, explode=False
++            ),
++            {"k": ["x", "y"], "n": 1},
++            [("o", 'k,["x", "y"],n,1')],
++            id="form-object",
++        ),
++        pytest.param(
++            ParameterInfo(name="q", location="query", schema=ARRAY_SCHEMA),
++            [{"a": "x"}, "plain", True],
++            [("q", '{"a": "x"}'), ("q", "plain"), ("q", "true")],
++            id="form-exploded-array",
++        ),
++        pytest.param(
++            ParameterInfo(
++                name="q",
++                location="query",
++                schema=ARRAY_SCHEMA,
++                style="pipeDelimited",
++            ),
++            [["x", "y"], "plain"],
++            [("q", '["x", "y"]|plain')],
++            id="pipe-delimited-array",
++        ),
++    ],
++)
++def test_nested_query_values_are_json(
++    param: ParameterInfo, value: Any, expected: list[tuple[str, str]]
++):
++    assert query_items(param, value) == expected
++
++
++def test_non_finite_nested_query_values_are_rejected():
++    param = ParameterInfo(
++        name="filter",
++        location="query",
++        schema=OBJECT_SCHEMA,
++        style="deepObject",
++        explode=True,
++    )
++    with pytest.raises(ValueError):
++        query_items(param, {"range": [0, float("nan")]})

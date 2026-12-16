@@ -1,0 +1,8 @@
+{
+ "number": 9101,
+ "title": "ClickHouse: parse_one(\"SELECT xor()\") raises ValueError instead of ParseError",
+ "body": "**Fully reproducible code snippet**\n\n```python\nimport sqlglot\n\nsqlglot.parse_one(\"SELECT xor()\", read=\"clickhouse\")\n# ValueError: not enough values to unpack (expected at least 1, got 0)\n```\n\nAlso reproducible with `SELECT xor(;)`, `SELECT xor(,)` and `SELECT xor(0, xor())`.\n\n**Expected**\n\nA `sqlglot.errors.ParseError`, since the SQL is invalid, the same way other malformed function calls fail. Instead a bare `ValueError` escapes from `exp._combine` (`this, *rest = conditions` on an empty list, in expressions/core.py), reached via the ClickHouse parser's XOR builder. Any non-SqlglotError exception breaks callers that catch ParseError/SqlglotError around untrusted SQL. The same helper backs `exp.and_()` / `exp.or_()` / `exp.xor()` construction, so direct API calls with no arguments hit it too.\n\nChecked against main at commit b294f7f.\n\n**Official Documentation**\n\nClickHouse logical functions (xor): https://clickhouse.com/docs/en/sql-reference/functions/logical-functions\n\nFound by property-based testing (a no-crash property over mutated inputs drawn from sqlglot's own test corpus).",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9101",
+ "labels": [],
+ "created_at": "2026-11-14T21:52:28Z"
+}

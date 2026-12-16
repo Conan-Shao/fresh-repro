@@ -1,0 +1,8 @@
+{
+ "number": 9282,
+ "title": "SQLite: ON CONFLICT in a column constraint fails to parse",
+ "body": "The `ON CONFLICT` clause in a column constraint fails to parse. The table constraint form already works (`UNIQUE (b, c) ON CONFLICT ...` is in `test_ddl`), but the column constraint form is rejected.\n\n**Fully reproducible code snippet**\n\n```python\nimport sqlglot\n\nsqlglot.parse_one(\"CREATE TABLE a (x INTEGER PRIMARY KEY ON CONFLICT REPLACE)\", read=\"sqlite\")\n# sqlglot.errors.ParseError: Invalid key constraint. Line 1, Col: 57.\n\nsqlglot.parse_one(\"CREATE TABLE a (x INTEGER NOT NULL ON CONFLICT IGNORE)\", read=\"sqlite\")\n# sqlglot.errors.ParseError: Expecting ). Line 1, Col: 53.\n\nsqlglot.parse_one(\"CREATE TABLE a (x INTEGER UNIQUE ON CONFLICT FAIL)\", read=\"sqlite\")\n# sqlglot.errors.ParseError: Expecting ). Line 1, Col: 49.\n```\n\nSQLite 3.45.3 accepts all three. `PRIMARY KEY`, `NOT NULL` and `UNIQUE` column constraints can all take a conflict clause.\n\n**Official Documentation**\n\nhttps://www.sqlite.org/syntax/column-constraint.html\nhttps://www.sqlite.org/syntax/conflict-clause.html\n\nFound by running a set of statements through SQLite 3.45.3 and through sqlglot (30.33.1.dev54, main at b812ff95a) and comparing the results.\n",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9282",
+ "labels": [],
+ "created_at": "2026-11-20T12:50:50Z"
+}

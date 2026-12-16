@@ -1,0 +1,49 @@
+diff --git a/pydantic/_internal/_mock_val_ser.py b/pydantic/_internal/_mock_val_ser.py
+index b0344ac0609..74c0856e038 100644
+--- a/pydantic/_internal/_mock_val_ser.py
++++ b/pydantic/_internal/_mock_val_ser.py
+@@ -95,6 +95,10 @@ def __init__(
+ 
+     def __getattr__(self, item: str) -> None:
+         __tracebackhide__ = True
++        # A slot name only reaches `__getattr__()` if it was never set, i.e. the instance was created without `__init__()`
++        # (when copying/unpickling).
++        if item in MockValSer.__slots__:
++            raise AttributeError(item)
+         if self._attempt_rebuild:
+             val_ser = self._attempt_rebuild()
+             if val_ser is not None:
+diff --git a/tests/test_config.py b/tests/test_config.py
+index 6230076a9eb..e0c4971a05c 100644
+--- a/tests/test_config.py
++++ b/tests/test_config.py
+@@ -1,7 +1,8 @@
++import copy
+ import json
+ import re
+ import sys
+-from collections.abc import Iterable
++from collections.abc import Callable, Iterable
+ from contextlib import AbstractContextManager
+ from contextlib import nullcontext as does_not_raise
+ from decimal import Decimal
+@@ -883,6 +884,19 @@ class M(BaseModel, defer_build=True):
+     }
+ 
+ 
++@pytest.mark.parametrize('copy_func', [copy.copy, copy.deepcopy])
++def test_copy_defer_build_mocks(copy_func: Callable[[Any], Any]) -> None:
++    """https://github.com/pydantic/pydantic/issues/14089"""
++
++    class M(BaseModel, defer_build=True):
++        a: int
++
++    validator, serializer = M.__pydantic_validator__, M.__pydantic_serializer__
++
++    assert isinstance(copy_func(validator), MockValSer)
++    assert isinstance(copy_func(serializer), MockValSer)
++
++
+ def test_partial_creation_with_defer_build():
+     class M(BaseModel):
+         a: int

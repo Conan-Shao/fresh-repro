@@ -1,0 +1,20 @@
+{
+ "number": 6470,
+ "title": "Resource template parameters skip int/float/bool coercion under from __future__ import annotations",
+ "body": "### What happened?\n\n`FunctionResourceTemplate.read()` coerces string URI parameters by checking the raw signature annotation (`annotation is int` / `float` / `bool`). Under `from __future__ import annotations` that annotation is the string `\"bool\"`, so the hand-written coercion is skipped and the value goes straight to pydantic's `validate_call`, which accepts a different set of inputs. The same function therefore parses its parameters differently depending only on the future import.\n\nFor `bool`, #3434 made the accepted set deliberate (`true/1/yes`, `false/0/no`, anything else raises `Invalid boolean value ...`, covered by `TestBooleanQueryParameterValidation`). With postponed annotations, `on`, `off`, `t` and `y` are accepted instead. For `int`, `?n=1.0` is rejected normally but becomes `1` with the future import.\n\n`from_function` already resolves hints with `_resolve_param_hints` for list query params because \"under `from __future__ import annotations` every annotation is a string\"; `read()` doesn't use them. Same class of bug as #5801 for prompts.\n\n### Example Code\n\n```python\nfrom __future__ import annotations  # remove this line to compare\n\nimport asyncio\n\nfrom fastmcp import Client, FastMCP\n\nmcp = FastMCP(\"t\")\n\n\n@mcp.resource(\"data://items{?flag}\")\ndef items(flag: bool = False) -> str:\n    return f\"flag={flag!r}\"\n\n\nasync def main() -> None:\n    async with Client(mcp) as client:\n        for value in [\"true\", \"yes\", \"on\", \"t\", \"y\", \"off\"]:\n            try:\n                result = await client.read_resource(f\"data://items?flag={value}\")\n                print(value, \"->\", result[0].text)\n            except Exception as e:\n                print(value, \"-> error:\", e)\n\n\nasyncio.run(main())\n```\n\nWithout the future import, `on`, `t`, `y` and `off` raise `Invalid boolean value for flag`. With it:\n\n```\ntrue -> flag=True\nyes -> flag=True\non -> flag=True\nt -> flag=True\ny -> flag=True\noff -> flag=False\n```\n\nExpected: the same results as without the future import.\n\n### Version Information\n\n```Text\nmain at 55780f73, Python 3.12.14, Windows 11\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6470",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-13T03:02:27Z"
+}

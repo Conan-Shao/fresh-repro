@@ -1,0 +1,8 @@
+{
+ "number": 9352,
+ "title": "Doris: ARRAY_FILTER is written as FILTER, and the multi-array lambda form fails to parse",
+ "body": "Two problems with Doris `ARRAY_FILTER`.\n\n**1. It's written as `FILTER`, which Doris doesn't have:**\n\n```python\nimport sqlglot\n\nsqlglot.transpile(\"SELECT ARRAY_FILTER(x -> x > 1, arr)\", read=\"doris\", write=\"doris\")\n# ['SELECT FILTER(x -> x > 1, arr)']\n```\n\nDoris rejects the output: `SELECT FILTER(x -> x > 1, [1, 2, 3])` fails with `Can not found function 'FILTER'`, while `ARRAY_FILTER` works.\n\n**2. The lambda form over several arrays fails to parse:**\n\n```python\nsqlglot.parse_one(\"SELECT ARRAY_FILTER((a, b) -> a > b, arr1, arr2)\", read=\"doris\")\n# ParseError: The number of provided arguments (3) is greater than the maximum number of supported arguments (2). Line 1, Col: 48.\n```\n\nDoris accepts it: `SELECT ARRAY_FILTER((a, b) -> a > b, [1, 5, 3], [2, 2, 2])` returns `[5, 3]`.\n\n**Expected:** both round-trip unchanged with `read=\"doris\", write=\"doris\"`.\n\nDocs: https://doris.apache.org/docs/sql-manual/sql-functions/scalar-functions/array-functions/array-filter\n\nChecked on `main` (240a0f1). I used an LLM (Claude) to help narrow this down and write it up; I checked the reproductions against SQLGlot and Doris myself.\n",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9352",
+ "labels": [],
+ "created_at": "2026-11-25T08:40:59Z"
+}

@@ -1,0 +1,106 @@
+diff --git a/fastmcp_slim/fastmcp/cli/client.py b/fastmcp_slim/fastmcp/cli/client.py
+index 090b282ab0..2d1c3c9291 100644
+--- a/fastmcp_slim/fastmcp/cli/client.py
++++ b/fastmcp_slim/fastmcp/cli/client.py
+@@ -8,6 +8,7 @@
+ import warnings
+ from pathlib import Path
+ from typing import Annotated, Any, Literal
++from urllib.parse import urlsplit, urlunsplit
+ 
+ import cyclopts
+ import mcp_types
+@@ -64,9 +65,10 @@ def resolve_server_spec(
+     Exactly one of ``server_spec`` or ``command`` should be provided.
+ 
+     Resolution order for ``server_spec``:
+-    1. URLs (``http://``, ``https://``) — passed through as-is.
+-       If ``--transport`` is ``sse``, the URL is rewritten to end with ``/sse``
+-       so ``infer_transport`` picks the right transport.
++    1. URLs (``http://``, ``https://``) — passed through as-is unless an
++       explicit transport is selected. In that case, the selected transport
++       is constructed directly; SSE URLs are rewritten to end with ``/sse``
++       while preserving their query and fragment.
+     2. Existing file paths, or strings ending in ``.py``/``.js``/``.json``.
+     3. Anything else — name-based resolution via ``resolve_name``.
+ 
+@@ -94,8 +96,15 @@ def resolve_server_spec(
+ 
+     # 1. URL
+     if spec.startswith(("http://", "https://")):
+-        if transport == "sse" and not spec.rstrip("/").endswith("/sse"):
+-            spec = spec.rstrip("/") + "/sse"
++        if transport == "sse":
++            parsed = urlsplit(spec)
++            path = parsed.path
++            if not path.rstrip("/").endswith("/sse"):
++                path = f"{path.rstrip('/')}/sse"
++            spec = urlunsplit(parsed._replace(path=path))
++            return SSETransport(spec)
++        if transport == "http":
++            return StreamableHttpTransport(spec)
+         return spec
+ 
+     # 2. File path (must be a file, not a directory)
+diff --git a/tests/cli/test_client_commands.py b/tests/cli/test_client_commands.py
+index 5b04bb4d2c..d76bc8296c 100644
+--- a/tests/cli/test_client_commands.py
++++ b/tests/cli/test_client_commands.py
+@@ -29,6 +29,7 @@
+ )
+ from fastmcp.client.auth.oauth import OAuth
+ from fastmcp.client.client import CallToolResult
++from fastmcp.client.transports.http import StreamableHttpTransport
+ from fastmcp.client.transports.sse import SSETransport
+ from fastmcp.client.transports.stdio import StdioTransport
+ from fastmcp.mcp_config import RemoteMCPServer
+@@ -354,19 +355,45 @@ def test_neither_server_spec_nor_command_exits(self):
+ 
+     def test_transport_sse_rewrites_url(self):
+         result = resolve_server_spec("http://localhost:8000/mcp", transport="sse")
+-        assert result == "http://localhost:8000/mcp/sse"
++        assert isinstance(result, SSETransport)
++        assert result.url == "http://localhost:8000/mcp/sse"
+ 
+     def test_transport_sse_no_duplicate_suffix(self):
+         result = resolve_server_spec("http://localhost:8000/sse", transport="sse")
+-        assert result == "http://localhost:8000/sse"
++        assert isinstance(result, SSETransport)
++        assert result.url == "http://localhost:8000/sse"
+ 
+     def test_transport_sse_trailing_slash(self):
+         result = resolve_server_spec("http://localhost:8000/mcp/", transport="sse")
+-        assert result == "http://localhost:8000/mcp/sse"
++        assert isinstance(result, SSETransport)
++        assert result.url == "http://localhost:8000/mcp/sse"
+ 
+     def test_transport_http_leaves_url_unchanged(self):
+         result = resolve_server_spec("http://localhost:8000/mcp", transport="http")
+-        assert result == "http://localhost:8000/mcp"
++        assert isinstance(result, StreamableHttpTransport)
++        assert result.url == "http://localhost:8000/mcp"
++
++    @pytest.mark.parametrize("transport", ["http", "sse"])
++    def test_explicit_transport_preserves_query_and_fragment(self, transport):
++        result = resolve_server_spec(
++            "https://example.test/mcp?token=abc#section", transport=transport
++        )
++        if transport == "sse":
++            assert isinstance(result, SSETransport)
++            assert result.url == "https://example.test/mcp/sse?token=abc#section"
++        else:
++            assert isinstance(result, StreamableHttpTransport)
++            assert result.url == "https://example.test/mcp?token=abc#section"
++
++    def test_explicit_http_overrides_sse_path(self):
++        result = resolve_server_spec("https://example.test/sse", transport="http")
++        assert isinstance(result, StreamableHttpTransport)
++        assert result.url == "https://example.test/sse"
++
++    def test_no_explicit_transport_preserves_inference(self):
++        assert resolve_server_spec("https://example.test/sse?token=abc") == (
++            "https://example.test/sse?token=abc"
++        )
+ 
+ 
+ # ---------------------------------------------------------------------------

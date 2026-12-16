@@ -1,0 +1,42 @@
+{
+ "number": 7290,
+ "title": "generate-cli: the generated CLI prints nothing when a tool returns a ResourceLink or EmbeddedResource",
+ "body": "### What happened?\n\nA CLI generated with `fastmcp generate-cli` prints nothing when a tool returns a `ResourceLink` or an `EmbeddedResource`, and exits 0. `fastmcp call` prints the same results.\n\n<img width=\"1918\" height=\"605\" alt=\"issue-screenshot\" src=\"https://github.com/user-attachments/assets/6622b863-9538-4b78-90b1-20ec581b1f70\" />\n\n### Example Code\n\n```Python\n# server.py\nfrom mcp_types import EmbeddedResource, ResourceLink, TextResourceContents\n\nfrom fastmcp import FastMCP\n\nmcp = FastMCP(\"files\")\n\n\n@mcp.tool\ndef export_report() -> ResourceLink:\n    return ResourceLink(\n        type=\"resource_link\", uri=\"file:///reports/2026-12.pdf\", name=\"2026-12.pdf\"\n    )\n\n\n@mcp.tool\ndef report_summary() -> EmbeddedResource:\n    return EmbeddedResource(\n        type=\"resource\",\n        resource=TextResourceContents(\n            uri=\"file:///reports/2026-12.txt\", text=\"Q4 revenue up 12%\"\n        ),\n    )\n\n\n# $ fastmcp call server.py export_report\n# name='2026-12.pdf' title=None uri='file:///reports/2026-12.pdf' ... type='resource_link'\n#\n# $ fastmcp generate-cli server.py cli.py\n# $ python cli.py call-tool export_report     # prints nothing, exit code 0\n# $ python cli.py call-tool report_summary    # prints nothing, exit code 0\n```\n\n### Version Information\n\n```Text\nFastMCP version:   4.2.9\nMCP version:       2.3.0\nPython version:    3.14.6\nPlatform:          Linux-7.0.0-48-generic-x86_64-with-glibc2.43\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/7290",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-13T06:18:44Z"
+}

@@ -1,0 +1,47 @@
+diff --git a/fastmcp_events/fastmcp_events/registration.py b/fastmcp_events/fastmcp_events/registration.py
+index 589a57f832..b7da295136 100644
+--- a/fastmcp_events/fastmcp_events/registration.py
++++ b/fastmcp_events/fastmcp_events/registration.py
+@@ -125,7 +125,12 @@ async def emit(
+             data=self._serialize_payload(payload),
+             # Generated once here, so every poll and stream sees the same ID.
+             event_id=event_id or uuid.uuid4().hex,
+-            timestamp=timestamp or datetime.now(UTC),
++            # A naive timestamp is local time, as `datetime.now()` makes it.
++            # Fix its offset now, in the emitter's zone, so it is stored and
++            # sent with one and compares with the aware `maxAgeMs` floor.
++            timestamp=timestamp.astimezone(UTC)
++            if timestamp is not None and timestamp.tzinfo is None
++            else timestamp or datetime.now(UTC),
+             meta=meta,
+         )
+         await self.log.append(self.name, event)
+diff --git a/tests/events/test_emit.py b/tests/events/test_emit.py
+index cb1ac3e1fa..8a76c0dbb1 100644
+--- a/tests/events/test_emit.py
++++ b/tests/events/test_emit.py
+@@ -229,6 +229,24 @@ async def test_max_age_skips_older_events_as_a_gap():
+     assert [e.event_id for e in result.events] == ["new"]
+ 
+ 
++async def test_a_naive_timestamp_is_local_time_and_polls_with_max_age():
++    server, events = make_server()
++    emitted = datetime.now()
++    long_ago = emitted - timedelta(hours=1)
++    async with client(server) as c:
++        start = await poll_events_mcp(c, "alert.fired")
++        await events.emit(AlertFired(project="api"), event_id="old", timestamp=long_ago)
++        await events.emit(AlertFired(project="api"), event_id="new", timestamp=emitted)
++        result = await poll_events_mcp(
++            c, "alert.fired", cursor=start.cursor, max_age_ms=60_000
++        )
++    assert result.truncated
++    assert [e.event_id for e in result.events] == ["new"]
++    sent = datetime.fromisoformat(result.events[0].timestamp)
++    assert sent.utcoffset() == timedelta(0)
++    assert sent == emitted.astimezone(UTC)
++
++
+ async def test_arguments_that_do_not_fit_for_subscription_are_rejected():
+     server, _ = make_server()
+     async with client(server) as c:

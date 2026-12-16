@@ -1,0 +1,70 @@
+diff --git a/fastmcp_slim/fastmcp/utilities/docstring_parsing.py b/fastmcp_slim/fastmcp/utilities/docstring_parsing.py
+index 54fd854baa..e7117a624d 100644
+--- a/fastmcp_slim/fastmcp/utilities/docstring_parsing.py
++++ b/fastmcp_slim/fastmcp/utilities/docstring_parsing.py
+@@ -90,7 +90,10 @@ def parse_docstring(fn: Callable[..., Any]) -> ParsedDocstring:
+         for section in sections:
+             if section.kind == DocstringSectionKind.text and description is None:
+                 description = section.value
+-            elif section.kind == DocstringSectionKind.parameters:
++            elif section.kind in (
++                DocstringSectionKind.parameters,
++                DocstringSectionKind.other_parameters,
++            ):
+                 for param in section.value:
+                     parameters[param.name] = param.description
+                 found_structured_section = True
+diff --git a/tests/utilities/test_docstring_parsing.py b/tests/utilities/test_docstring_parsing.py
+index a17986bcfc..76f63bdc08 100644
+--- a/tests/utilities/test_docstring_parsing.py
++++ b/tests/utilities/test_docstring_parsing.py
+@@ -702,3 +702,49 @@ def __call__(self, x: int) -> int:
+         p = ParsedFunction.from_function(MyTool())
+         assert p.description == "Call-level description."
+         assert p.input_schema["properties"]["x"]["description"] == "From call."
++
++
++def test_google_keyword_args():
++    def fn(query: str, *, limit: int = 10) -> str:
++        """Search the catalog.
++
++        Args:
++            query: Text to search for.
++
++        Keyword Args:
++            limit: Maximum number of results.
++        """
++        return query
++
++    parsed = parse_docstring(fn)
++
++    assert parsed.description == "Search the catalog."
++    assert parsed.parameters == {
++        "query": "Text to search for.",
++        "limit": "Maximum number of results.",
++    }
++
++
++def test_numpy_other_parameters():
++    def fn(query: str, *, timeout: int = 30) -> str:
++        """Search the catalog.
++
++        Parameters
++        ----------
++        query : str
++            Text to search for.
++
++        Other Parameters
++        ----------------
++        timeout : int
++            Maximum time to wait.
++        """
++        return query
++
++    parsed = parse_docstring(fn)
++
++    assert parsed.description == "Search the catalog."
++    assert parsed.parameters == {
++        "query": "Text to search for.",
++        "timeout": "Maximum time to wait.",
++    }

@@ -1,0 +1,102 @@
+diff --git a/fastmcp_slim/pyproject.toml b/fastmcp_slim/pyproject.toml
+index 3045190e34..4008bf302c 100644
+--- a/fastmcp_slim/pyproject.toml
++++ b/fastmcp_slim/pyproject.toml
+@@ -89,6 +89,9 @@ mcp = [
+     # _meta.traceparent to the W3C propagator. Pin past CVE-2026-126360
+     # (ReDoS on crafted traceparent), which was patched in 1.45.2.
+     "opentelemetry-api>=1.45.2",
++    # Skill.from_files() parses SKILL.md frontmatter, which client.read_skill()
++    # needs as much as a server publishing skills does.
++    "pyyaml>=6.0,<7.0",
+     # starlette floor: transitive via mcp (which only requires >=0.27).
+     # Pin past CVE-2026-48710, which was patched in 1.0.1.
+     "starlette>=1.0.1",
+@@ -109,7 +112,6 @@ server = [
+     "py-key-value-aio[filetree,memory]>=0.4.6,<0.6.0",
+     "pyperclip>=1.9.0",
+     "python-multipart>=0.0.26",
+-    "pyyaml>=6.0,<7.0",
+     "uncalled-for>=0.6.1",
+     "uvicorn>=0.35",
+     "watchfiles>=1.0.0",
+diff --git a/tests/client/test_slim_package_boundaries.py b/tests/client/test_slim_package_boundaries.py
+index 8ea5d12455..4f47061c2f 100644
+--- a/tests/client/test_slim_package_boundaries.py
++++ b/tests/client/test_slim_package_boundaries.py
+@@ -122,3 +122,18 @@ def find_spec(self, name, path, target=None):
+     )
+     assert result.returncode == 0, result.stderr
+     assert result.stdout.strip().endswith("OK")
++
++
++def test_client_extra_installs_skill_frontmatter_parser() -> None:
++    """`Client.read_skill()` builds a `Skill`, which parses SKILL.md with PyYAML."""
++    from importlib.metadata import requires
++
++    from packaging.requirements import Requirement
++
++    parsed = [Requirement(spec) for spec in requires("fastmcp-slim") or []]
++    client_requirements = {
++        req.name.lower()
++        for req in parsed
++        if req.marker is not None and req.marker.evaluate({"extra": "client"})
++    }
++    assert "pyyaml" in client_requirements
+diff --git a/uv.lock b/uv.lock
+index 54248e35f9..fb7b5b796f 100644
+--- a/uv.lock
++++ b/uv.lock
+@@ -14,19 +14,19 @@ exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for
+ exclude-newer-span = "P1W"
+ 
+ [options.exclude-newer-package]
+-mcp-types = false
+-prefab-ui = false
+-pydocket = false
+-pydantic-monty-runtime = false
+-pydantic-monty-client = false
+-uncalled-for = false
+ authlib = false
+ certifi = false
+ fastmcp = false
+-mcp = false
+ fastmcp-remote = false
+-pydantic-monty = false
+ fastmcp-slim = false
++mcp = false
++mcp-types = false
++prefab-ui = false
++pydantic-monty = false
++pydantic-monty-client = false
++pydantic-monty-runtime = false
++pydocket = false
++uncalled-for = false
+ 
+ [manifest]
+ members = [
+@@ -967,6 +967,7 @@ client = [
+     { name = "mcp" },
+     { name = "opentelemetry-api" },
+     { name = "py-key-value-aio", extra = ["filetree", "memory"] },
++    { name = "pyyaml" },
+     { name = "starlette" },
+ ]
+ code-mode = [
+@@ -985,6 +986,7 @@ mcp = [
+     { name = "httpx2" },
+     { name = "mcp" },
+     { name = "opentelemetry-api" },
++    { name = "pyyaml" },
+     { name = "starlette" },
+ ]
+ openai = [
+@@ -1063,6 +1065,8 @@ requires-dist = [
+     { name = "pyperclip", marker = "extra == 'server'", specifier = ">=1.9.0" },
+     { name = "python-dotenv", specifier = ">=1.1.0" },
+     { name = "python-multipart", marker = "extra == 'server'", specifier = ">=0.0.26" },
++    { name = "pyyaml", marker = "extra == 'client'", specifier = ">=6.0,<7.0" },
++    { name = "pyyaml", marker = "extra == 'mcp'", specifier = ">=6.0,<7.0" },
+     { name = "pyyaml", marker = "extra == 'server'", specifier = ">=6.0,<7.0" },
+     { name = "rich", specifier = ">=13.9.4" },
+     { name = "starlette", marker = "extra == 'client'", specifier = ">=1.0.1" },

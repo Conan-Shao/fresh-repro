@@ -1,0 +1,42 @@
+{
+ "number": 6568,
+ "title": "Empty additionalProperties schema loses fields when object type is omitted",
+ "body": "### What happened?\n\nAn object schema with properties and additionalProperties: {} drops undeclared fields during hydration when type is omitted. Adding type: object to the same schema preserves them. Nested tool results are affected too: structured_content retains the data, but result.data loses it. I expected the empty additional-properties schema to preserve arbitrary extra values, just like true.\n\nThis is the empty-schema counterpart of #6124/#6127; their true case works. A focused fix and regression tests are prepared.\n\n### Example Code\n\n```Python\nfrom pydantic import TypeAdapter\nfrom fastmcp.utilities.json_schema_type import json_schema_to_type\n\nschema = {\n    \"properties\": {\"name\": {\"type\": \"string\"}},\n    \"additionalProperties\": {},\n}\nadapter = TypeAdapter(json_schema_to_type(schema))\nresult = adapter.validate_python({\"name\": \"cache\", \"hits\": 12})\nprint(adapter.dump_python(result))\n# Actual: {\"name\": \"cache\"}\n# Expected: {\"name\": \"cache\", \"hits\": 12}\n# Adding schema[\"type\"] = \"object\" before conversion preserves hits.\n```\n\n### Version Information\n\n```Text\nFastMCP main at 429b1f7b878cc36bc767fe8ccd1626851e85c529 (local editable build 0.0.1.dev1+429b1f7), MCP 2.3.0, Pydantic 2.14.1, Python 3.12.16, macOS arm64. Dependencies installed with uv sync --frozen. Rechecked upstream HEAD before submission.\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6568",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-19T02:20:26Z"
+}

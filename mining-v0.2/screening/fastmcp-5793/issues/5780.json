@@ -1,0 +1,31 @@
+{
+ "number": 5780,
+ "title": "[Bug] Tool transforms silently strip task_config/execution from task-enabled tools",
+ "body": "## Summary\n\nAny tool transform that goes through `Tool.from_tool()` — i.e. both `Tool.from_tool(...)` directly and `mcp.add_transform(ToolTransform({...}))` (whose `ToolTransformConfig.apply()` calls it) — silently strips background-task support from task-enabled tools. A tool registered with `task=True` that is renamed or rewrapped by a transform comes out with `TaskConfig(mode=\"forbidden\")` and `execution=None`, so:\n\n1. The wire tool no longer advertises task execution (`to_mcp_tool().execution is None`), so an opted-in client can never get a `CreateTaskResult` for it.\n2. The tasks extension interceptor (`fastmcp_tasks/extension.py`) checks `tool.task_config.supports_tasks()` before tasking a call, so the transformed tool always runs in the foreground.\n3. `get_tasks()` / Docket registration (`fastmcp_slim/fastmcp/server/providers/base.py`, `_apply_task_transforms`) filters on `c.task_config.supports_tasks()` **after** applying the provider's transforms, so the renamed task tool silently disappears from task registration even though it remains callable.\n\n## Repro\n\n```python\nimport asyncio\n\nfrom fastmcp import FastMCP\nfrom fastmcp.server.transforms import ToolTransform\nfrom fastmcp.tools import Tool\nfrom fastmcp.tools.tool_transform import ToolTransformConfig\n\n\nasync def slow(x: int) -> int:\n    return x\n\n\nasync def main() -> None:\n    # Minimal path: Tool.from_tool\n    tool = Tool.from_function(slow, task=True)\n    transformed = Tool.from_tool(tool, name=\"slow_v2\")\n\n    print(\"parent      mode:\", tool.task_config.mode)\n    print(\"transformed mode:\", transformed.task_config.mode)\n    print(\"parent      execution:\", tool.to_mcp_tool().execution)\n    print(\"transformed execution:\", transformed.to_mcp_tool().execution)\n\n    # Server-level path: ToolTransform + get_tasks\n    mcp = FastMCP(\"repro\")\n    mcp.add_transform(ToolTransform({\"slow\": ToolTransformConfig(name=\"slow_v2\")}))\n    mcp.add_tool(Tool.from_function(slow, task=True))\n    print(\"get_tasks():\", [c.name for c in await mcp.get_tasks()])\n\n\nasyncio.run(main())\n```\n\nOutput on current main (commit `fb52bd3`):\n\n```\nparent      mode: optional\ntransformed mode: forbidden\nparent      execution: task_support='optional'\ntransformed execution: None\nget_tasks(): []\n```\n\nExpected: a pure rename preserves the parent's task capability — `mode='optional'`, `execution=task_support='optional'`, and `get_tasks() == ['slow_v2']`.\n\n## Root cause\n\n`TransformedTool.from_tool` (`fastmcp_slim/fastmcp/tools/tool_transform.py`, the `cls(...)` call around line 611) threads `name`, `version`, `title`, `description`, `parameters`, `output_schema`, `tags`, `annotations`, `meta` and `auth` from the parent — but not `task_config` or `execution`. The `FastMCPComponent` default `TaskConfig(mode=\"forbidden\")` then applies.\n\nThe mounting path already does the right thing: `FastMCPProviderTool.wrap` (`fastmcp_slim/fastmcp/server/providers/fastmcp_provider.py:72-73`) passes `task_config=tool.task_config, execution=tool.execution`, so a task-enabled tool mounted from a child server keeps task support. Transforms are the only path that loses it.\n\n## Evidence / fix\n\n- Reproduced on main at commit `fb52bd3` (v4.1.1.dev5); the snippet above is exactly what it prints there.\n- Threading the two missing fields in `from_tool`'s `cls(...)` call — adding `task_config=tool.task_config, execution=tool.execution`, mirroring `FastMCPProviderTool.wrap` — makes the repro print `optional` / `task_support='optional'` / `['slow_v2']`. Two focused unit tests (transformed tool `supports_tasks()` and `to_mcp_tool().execution is not None`) go red on main and green with that change.\n- With the fix, the surrounding suites all pass: `tests/tools/`, `tests/tasks/`, `tests/server/transforms/`, and `tests/server/`.\n- I have this minimal fix plus the regression tests ready and am happy to open a PR.\n\n## Related\n\n#5687 (transformed tools lose their icons) is the same family — fields not threaded through `TransformedTool.from_tool` — but distinct fields; this issue covers the `task_config`/`execution` loss.\n\n\n<!-- oss-candidate:b5ecfcc14c4337a08d22f951 -->",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5780",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-17T08:30:33Z"
+}

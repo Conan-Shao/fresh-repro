@@ -1,0 +1,31 @@
+{
+ "number": 6209,
+ "title": "FileSystemProvider: component construction failures hide healthy tools",
+ "body": "A discovered file can import successfully but fail when its standalone decorators are converted into components. That exception escapes the per-file failure handling in `discover_and_import()`.\n\nIf the file exists at startup, constructing `FileSystemProvider` raises. If it is introduced with `reload=True`, a real client sees previously healthy tools disappear, and `provider.failed_files` does not record the invalid file.\n\nReproduction on main `53630d673815aa4048577a8abf3aafcd27d50ee0`, Python 3.12.13 on Windows:\n\n```python\nimport asyncio\nfrom pathlib import Path\nfrom tempfile import TemporaryDirectory\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.server.providers import FileSystemProvider\n\nasync def main():\n    with TemporaryDirectory() as directory:\n        root = Path(directory)\n        (root / \"healthy.py\").write_text(\n            \"from fastmcp.tools import tool\\n\"\n            \"@tool\\ndef healthy() -> str:\\n    return 'ok'\\n\"\n        )\n        provider = FileSystemProvider(root, reload=True)\n        async with Client(FastMCP(providers=[provider])) as client:\n            print(\"before:\", [t.name for t in await client.list_tools()])\n            (root / \"broken.py\").write_text(\n                \"from fastmcp.tools import tool\\n\"\n                \"@tool\\ndef broken(*args: str) -> str:\\n    return 'broken'\\n\"\n            )\n            print(\"after:\", [t.name for t in await client.list_tools()])\n            print(\"failed files:\", [p.name for p in provider.failed_files])\n\nasyncio.run(main())\n```\n\nActual output:\n\n```text\nbefore: ['healthy']\nafter: []\nfailed files: []\n```\n\nExpected: the invalid file is skipped and recorded in `failed_files`, while `healthy` remains available and callable. The unsupported `*args` signature should still be rejected; it should not take unrelated files out of service. This is consistent with the provider's existing per-file import failure handling.\n\nThe same escape occurs for an unsupported standalone prompt signature or a resource-template/function parameter mismatch. The failure happens during component construction, after import succeeds.\n\nAI-assisted investigation and reproduction with OpenAI Codex.",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6209",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 9858876044,
+   "node_id": "LA_kwDONWxnec8AAAACS6KCjA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/provider",
+   "name": "provider",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP Provider class",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-01T05:04:25Z"
+}

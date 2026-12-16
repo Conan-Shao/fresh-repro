@@ -1,0 +1,20 @@
+{
+ "number": 6844,
+ "title": "An invalid pyproject.toml ends in a TOMLDecodeError traceback",
+ "body": "A `pyproject.toml` that is not valid TOML ends the command with a `tomllib.TOMLDecodeError` traceback instead of a configuration error.\n\n## Reproduction\n\n`pyproject.toml` (the closing quote of `input` is missing):\n\n```toml\n[tool.datamodel-codegen]\ninput = \"schema.json\noutput = \"model.py\"\n```\n\n`schema.json`:\n\n```json\n{\"type\": \"object\", \"properties\": {\"name\": {\"type\": \"string\"}}}\n```\n\n```console\n$ datamodel-codegen --input schema.json\nTraceback (most recent call last):\n  ...\n  File \"datamodel_code_generator/_project_config.py\", line 95, in _find_datamodel_codegen_project_config_with_path\n  File \"datamodel_code_generator/util.py\", line 45, in load_toml\n  ...\ntomllib.TOMLDecodeError: Illegal character '\\n' (at line 2, column 21)\n```\n\nThe syntax error does not have to be in the `[tool.datamodel-codegen]` table: any invalid line of the file gives the traceback, because the file is read to look for that table.\n\n## Expected\n\nAn error that names the file and the TOML error, with the usual exit code for an invalid configuration, as a missing `--profile` or an invalid value in the table gives.\n\nAlso in 0.86.0.\n\n## Cause\n\n`_project_config.py:_find_datamodel_codegen_project_config_with_path` calls `util.load_toml` without handling `tomllib.TOMLDecodeError`.\n",
+ "html_url": "https://github.com/datamodel-code-generator/datamodel-code-generator/issues/6844",
+ "labels": [
+  {
+   "id": 1381673233,
+   "node_id": "MDU6TGFiZWwxMzgxNjczMjMz",
+   "url": "https://api.github.com/repos/datamodel-code-generator/datamodel-code-generator/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-15T07:52:14Z"
+}

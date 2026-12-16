@@ -1,0 +1,31 @@
+{
+ "number": 5826,
+ "title": "[Bug] download_skill interpolates raw manifest paths into skill:// URIs, fetching the wrong file",
+ "body": "## Summary\n\n`download_skill()` builds each resource URI directly from the server's raw manifest paths (`f\"skill://{skill_name}/{file_info.path}\"`) without percent-encoding. The server (`SkillProvider._get_resource` / the skill file template) unquotes path parameters once, so:\n\n- a manifest entry containing a percent triplet (e.g. `100%20score.md`) is requested as the decoded name (`100 score.md`) and the wrong file's bytes are written; and\n- a manifest entry containing `#` is truncated at the URI fragment — the download fails with `File not found`, or, when both `notes` and `notes#1.md` exist, `notes#1.md` is silently written with `notes` content.\n\n`%` and `#` are legal filename characters on Linux/macOS (and `%`/`#` on Windows). `SkillProvider._list_resources` already publishes percent-encoded URIs (`quote(path, safe='/')`), so the download utility must request the same form.\n\n## Reproduction (current `main` adf90b66, offline, in-memory client)\n\nSkill directory containing `SKILL.md`, `100 score.md` (\"SPACE FILE\") and `100%20score.md` (\"LITERAL PERCENT FILE\"). The manifest lists `['100 score.md', '100%20score.md', 'SKILL.md']`.\n\n```\nread quoted URI -> 'LITERAL PERCENT FILE'      # client.read_resource(\"skill://dl-skill/100%2520score.md\")\ndownloaded 100%20score.md -> 'SPACE FILE'      # should be 'LITERAL PERCENT FILE'\ndownloaded 100 score.md   -> 'SPACE FILE'\n```\n\nSeparate run with only `notes#1.md`: `MCPError: Error reading resource 'skill://s/notes#1.md': File not found: notes`; with both `notes` and `notes#1.md`, the `notes#1.md` path was silently written with `notes` content.\n\nExpected: `download_skill()` requests the same percent-encoded URI the server lists, so each file downloads its own bytes; normal nested paths and multi-segment skill names keep working.\n\n## Suggested fix\n\nImport `quote` in `fastmcp/utilities/skills.py` and build the URI as `f\"skill://{skill_name}/{quote(file_info.path, safe='/')}\"`; `safe='/'` preserves nested paths. The skill-name segment must stay raw: the server emits and matches it without quoting, so encoding it would break names containing legal sub-delimiters or a literal percent.\n\n## Tests\n\nA fix with four regression tests is ready (percent-triplet vs decoded sibling, `#` vs sibling, normal nested path, exact requested URIs including a `team/pdf` skill). I'll open the linked PR with the red/green evidence.\n\n\n<!-- oss-candidate:c76d5b64cdc117510fc85faa -->",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5826",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T03:09:41Z"
+}

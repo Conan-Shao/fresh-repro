@@ -1,0 +1,82 @@
+diff --git a/sqlglot/parser.py b/sqlglot/parser.py
+index 8da9e9725c..75c07612dc 100644
+--- a/sqlglot/parser.py
++++ b/sqlglot/parser.py
+@@ -2203,7 +2203,7 @@ def _is_connected(self) -> bool:
+     def _find_sql(self, start: Token, end: Token) -> str:
+         return self.sql[start.start : end.end + 1]
+ 
+-    def raise_error(self, message: str, token: Token = SENTINEL_NONE) -> None:
++    def _make_error(self, message: str, token: Token = SENTINEL_NONE) -> ParseError:
+         token = token or self._curr or self._prev or Token.string("")
+         formatted_sql, start_context, highlight, end_context = highlight_sql(
+             sql=self.sql,
+@@ -2212,7 +2212,7 @@ def raise_error(self, message: str, token: Token = SENTINEL_NONE) -> None:
+         )
+         formatted_message = f"{message}. Line {token.line}, Col: {token.col}.\n  {formatted_sql}"
+ 
+-        error = ParseError.new(
++        return ParseError.new(
+             formatted_message,
+             description=message,
+             line=token.line,
+@@ -2222,6 +2222,8 @@ def raise_error(self, message: str, token: Token = SENTINEL_NONE) -> None:
+             end_context=end_context,
+         )
+ 
++    def raise_error(self, message: str, token: Token = SENTINEL_NONE) -> None:
++        error = self._make_error(message, token)
+         if self.error_level == ErrorLevel.IMMEDIATE:
+             raise error
+ 
+@@ -2408,7 +2410,10 @@ def _parse(
+ 
+         self._chunks = chunks
+ 
+-        return self._parse_batch_statements(parse_method=parse_method, sep_first_statement=False)
++        try:
++            return self._parse_batch_statements(parse_method, sep_first_statement=False)
++        except RecursionError as e:
++            raise self._make_error("Maximum recursion depth exceeded while parsing") from e
+ 
+     def _warn_unsupported(self) -> None:
+         if self._tokens_size <= 1:
+diff --git a/tests/test_parser.py b/tests/test_parser.py
+index 28748697bb..63e7be11d7 100644
+--- a/tests/test_parser.py
++++ b/tests/test_parser.py
+@@ -1,9 +1,9 @@
+ import time
+ import unittest
+ from decimal import MAX_EMAX
+-from unittest.mock import patch
++from unittest.mock import Mock, patch
+ 
+-from sqlglot import Parser, exp, parse, parse_one
++from sqlglot import Parser, exp, parse, parse_one, transpile
+ from sqlglot.errors import ErrorLevel, ParseError
+ from sqlglot.parser import logger as parser_logger
+ from tests.helpers import assert_logger_contains
+@@ -660,6 +660,22 @@ def test_parse_errors(self):
+ 
+         self.assertEqual(parse_one("as as", error_level=ErrorLevel.IGNORE).sql(), "AS as")
+ 
++    def test_parser_recursion_error(self):
++        sql = "SELECT\n  ABS(1)"
++        message = "Maximum recursion depth exceeded while parsing"
++        with patch.dict(Parser.FUNCTIONS, {"ABS": Mock(side_effect=RecursionError)}):
++            for parse_sql in (parse_one, transpile):
++                with self.subTest(parse_sql=parse_sql):
++                    with self.assertRaisesRegex(ParseError, message) as ctx:
++                        parse_sql(sql)
++                    self.assertEqual(ctx.exception.errors[0]["line"], 2)
++
++            with self.assertRaises(ParseError) as ctx:
++                parse_one(sql, into=exp.Select, error_level=ErrorLevel.IGNORE)
++            error = ctx.exception.errors[0]
++            self.assertEqual(error["description"], message)
++            self.assertEqual(error["into_expression"], exp.Select)
++
+     def test_space(self):
+         self.assertEqual(
+             parse_one("SELECT ROW() OVER(PARTITION  BY x) FROM x GROUP  BY y").sql(),

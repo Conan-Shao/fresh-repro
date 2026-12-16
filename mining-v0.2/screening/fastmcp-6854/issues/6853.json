@@ -1,0 +1,42 @@
+{
+ "number": 6853,
+ "title": "generate-cli exits 1 after writing files when stdout is redirected on Windows",
+ "body": "### What happened?\n\nOn Windows, redirecting `fastmcp generate-cli` output to a file or pipe makes the command exit 1 with a traceback, even though it writes both output files successfully. The traceback ends with:\n\n```\nUnicodeEncodeError: 'charmap' codec can't encode character '\\u2713' in position 0: character maps to <undefined>\n```\n\nRunning the same command without redirection works. `fastmcp version --copy` shows the same failure when redirected.\n\n### Example Code\n\n`server.py`:\n\n```python\nfrom fastmcp import FastMCP\n\nmcp = FastMCP(\"demo\")\n\n\n@mcp.tool\ndef ping() -> str:\n    return \"pong\"\n```\n\nThen, from `cmd.exe` or PowerShell:\n\n```powershell\nfastmcp generate-cli server.py --output cli.py --force > out.txt 2>&1\necho $LASTEXITCODE\n```\n\nObserved: exit code 1 and a `UnicodeEncodeError` traceback in `out.txt`; `cli.py` and `SKILL.md` are written. Expected: exit code 0.\n\n### Version Information\n\n```\nFastMCP version: 4.2.7a1\nMCP version: 2.3.0\nPython version: 3.12.15\nPlatform: Windows-11-10.0.26200-SP0\n```\n\nReproduced on `main` at `fbdb50f8`.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6853",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-26T20:34:32Z"
+}

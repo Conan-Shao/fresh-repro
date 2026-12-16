@@ -1,0 +1,20 @@
+{
+ "number": 5587,
+ "title": "Tool renaming drops definitions referenced by escaped JSON Pointers",
+ "body": "Renaming a tool with `Tool.from_tool` can remove definitions that its input schema still references. A valid `#/$defs/Display~1name` reference becomes dangling, so clients cannot validate the advertised input schema. References containing `~0` or percent escapes, and references into a definition such as `#/$defs/Envelope/properties/name`, are affected too.\n\n```python\nfrom fastmcp.tools import Tool\nfrom fastmcp.tools.function_tool import FunctionTool\nfrom jsonschema import Draft202012Validator\n\n\ndef echo(value: str) -> str:\n    return value\n\n\nschema = {\n    \"type\": \"object\",\n    \"properties\": {\"value\": {\"$ref\": \"#/$defs/Display~1name\"}},\n    \"required\": [\"value\"],\n    \"$defs\": {\"Display/name\": {\"type\": \"string\"}},\n}\nDraft202012Validator(schema).validate({\"value\": \"hello\"})  # Passes\n\nparent = FunctionTool(name=\"echo\", parameters=schema, fn=echo)\nrenamed = Tool.from_tool(parent, name=\"renamed_echo\")\nadvertised = renamed.to_mcp_tool().input_schema\nDraft202012Validator(advertised).validate({\"value\": \"hello\"})\n# PointerToNowhere: '/$defs/Display~1name' does not exist ...\n```\n\nRenaming should preserve the referenced definition. The same dangling schema is returned through `Client(server).list_tools()` with the default server configuration. A plain `#/$defs/Name` reference works.\n\nEnvironment: `main` at `5baeacfe20eca735cb949564b4915f93a622b916`; FastMCP/slim `0.0.1.dev1+5baeacf`, mcp-types `2.0.0`, Python `3.12.14`, Windows.\n\nAI assistance was used for investigation and local validation. Generated with Codex.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5587",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-08T05:20:24Z"
+}

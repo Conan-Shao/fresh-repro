@@ -1,0 +1,121 @@
+diff --git a/fastmcp_slim/fastmcp/cli/generate.py b/fastmcp_slim/fastmcp/cli/generate.py
+index a61925ec9a..1cf3986665 100644
+--- a/fastmcp_slim/fastmcp/cli/generate.py
++++ b/fastmcp_slim/fastmcp/cli/generate.py
+@@ -294,20 +294,11 @@ def _tool_function_source(tool: mcp_types.Tool) -> str:
+         lines.append("    # Parse JSON parameters")
+         for _prop_name, safe_name in json_params:
+             lines.append(
+-                f"    {safe_name}_parsed = json.loads({safe_name}) if isinstance({safe_name}, str) else {safe_name}"
++                f"    {safe_name} = json.loads({safe_name}) if isinstance({safe_name}, str) else {safe_name}"
+             )
+         lines.append("")
+ 
+-    # Build call arguments, using parsed versions for JSON params
+-    call_arg_parts = []
+-    for prop_name in properties:
+-        safe_name = _to_python_identifier(prop_name)
+-        if any(pn == prop_name for pn, _ in json_params):
+-            call_arg_parts.append(f"{prop_name!r}: {safe_name}_parsed")
+-        else:
+-            call_arg_parts.append(f"{prop_name!r}: {safe_name}")
+-
+-    dict_items = ", ".join(call_arg_parts)
++    dict_items = ", ".join(call_args)
+     lines.append(f"    await _call_tool({tool.name!r}, {{{dict_items}}})")
+     lines.append("")
+ 
+diff --git a/tests/cli/test_generate_cli.py b/tests/cli/test_generate_cli.py
+index 400b2b2510..eb4975efec 100644
+--- a/tests/cli/test_generate_cli.py
++++ b/tests/cli/test_generate_cli.py
+@@ -311,11 +311,11 @@ def test_complex_object_parameter(self):
+         assert '\\"type\\": \\"object\\"' in source
+         # Should have JSON parsing with isinstance check
+         assert (
+-            "metadata_parsed = json.loads(metadata) if isinstance(metadata, str) else metadata"
++            "metadata = json.loads(metadata) if isinstance(metadata, str) else metadata"
+             in source
+         )
+-        # Should use parsed version in call
+-        assert "'metadata': metadata_parsed" in source
++        # Should use the decoded value in the call
++        assert "'metadata': metadata" in source
+         compile(source, "<test>", "exec")
+ 
+     def test_nested_array_parameter(self):
+@@ -340,7 +340,7 @@ def test_nested_array_parameter(self):
+         assert "batches: Annotated[str" in source
+         assert "JSON Schema:" in source
+         assert (
+-            "batches_parsed = json.loads(batches) if isinstance(batches, str) else batches"
++            "batches = json.loads(batches) if isinstance(batches, str) else batches"
+             in source
+         )
+         compile(source, "<test>", "exec")
+diff --git a/tests/cli/test_generate_cli_arguments.py b/tests/cli/test_generate_cli_arguments.py
+new file mode 100644
+index 0000000000..0c835e2acd
+--- /dev/null
++++ b/tests/cli/test_generate_cli_arguments.py
+@@ -0,0 +1,60 @@
++"""Behavioral tests for arguments passed by generated CLI commands."""
++
++from typing import Any
++from unittest.mock import AsyncMock
++
++import mcp_types
++import pytest
++
++from fastmcp.cli.generate import generate_cli_script
++
++
++@pytest.mark.parametrize("parsed_type", ["string", "object"])
++@pytest.mark.parametrize("use_default", [False, True])
++async def test_complex_parameter_preserves_parsed_suffix_parameter(
++    parsed_type: str, use_default: bool
++) -> None:
++    metadata_schema: dict[str, Any] = {"type": "object"}
++    required = ["metadata_parsed"]
++    if use_default:
++        metadata_schema["default"] = {"role": "admin"}
++    else:
++        required.append("metadata")
++    tool = mcp_types.Tool(
++        name="create_user",
++        input_schema={
++            "type": "object",
++            "properties": {
++                "metadata": metadata_schema,
++                "metadata_parsed": {"type": parsed_type},
++            },
++            "required": required,
++        },
++    )
++    script = generate_cli_script(
++        server_name="test",
++        server_spec="test",
++        transport_code="'http://localhost:8000/mcp'",
++        extra_imports=set(),
++        tools=[tool],
++    )
++    namespace: dict[str, Any] = {"__name__": "generated_cli"}
++    exec(compile(script, "<generated>", "exec"), namespace)
++    call_tool = AsyncMock()
++    namespace["_call_tool"] = call_tool
++
++    parsed_value = "keep" if parsed_type == "string" else '{"dept": "engineering"}'
++    arguments = {"metadata_parsed": parsed_value}
++    if not use_default:
++        arguments["metadata"] = '{"role": "admin"}'
++    await namespace["create_user"](**arguments)
++
++    call_tool.assert_awaited_once_with(
++        "create_user",
++        {
++            "metadata": {"role": "admin"},
++            "metadata_parsed": (
++                "keep" if parsed_type == "string" else {"dept": "engineering"}
++            ),
++        },
++    )

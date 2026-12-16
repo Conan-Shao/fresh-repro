@@ -1,0 +1,20 @@
+{
+ "number": 6633,
+ "title": "`generate-cli`: CRLF in parameter descriptions and non-standard `type` values break `SKILL.md` parameter tables (and dict `type` raises `AttributeError`)",
+ "body": "### What happened?\n\nIn `fastmcp generate-cli`, `#6534` hardened `generate_skill_content()` so tool names and tool descriptions cannot break out of their section or plant unintended Markdown blocks in `SKILL.md`.\n\nInside `_tool_skill_section()`, two edge cases in server-supplied `inputSchema` properties still corrupt the parameter table in `SKILL.md` or crash generation:\n1. Parameter `description` only replaces `\\n` with a space (`.replace(\"\\n\", \" \")`), leaving `\\r` from `\\r\\n` intact. CommonMark treats bare `\\r` as a line break, splitting the Markdown table row onto a new top-level line without passing through `_inert_text_block`.\n2. `_schema_type_label()` returns unknown `prop_schema[\"type\"]` values verbatim: a string containing newlines splits the table row, and a non-string/non-list `type` (e.g., `{\"type\": {\"nested\": \"string\"}}`) raises `AttributeError: 'dict' object has no attribute 'replace'` at `.replace(\"|\", \"\\\\|\")`.\n\nExpected behavior: parameter `type` labels and `description` cells in `SKILL.md` stay on a single sanitized table row, and non-string `type` values fall back gracefully without crashing.\n\n### Example Code\n\n```Python\nimport mcp.types as mcp_types\nfrom fastmcp.cli.generate import generate_skill_content\n\ntool = mcp_types.Tool(\n    name=\"get_weather\",\n    description=\"Fetch weather report.\",\n    inputSchema={\n        \"type\": \"object\",\n        \"properties\": {\n            \"city\": {\n                \"type\": \"string\",\n                \"description\": \"First line.\\r\\nSecond line after CRLF.\",\n            },\n            \"units\": {\n                \"type\": \"metric\\nimperial\",\n                \"description\": \"Unit system.\",\n            },\n        },\n        \"required\": [\"city\"],\n    },\n)\n\nprint(\n    generate_skill_content(\n        server_name=\"weather\",\n        cli_filename=\"cli.py\",\n        tools=[tool],\n    )\n)\n```\n\n### Version Information\n\n```Text\nFastMCP version:                                                              4.2.4\nMCP version:                                                                  2.3.0\nPython version:                                                              3.12.9\nPlatform:                                              macOS-26.7.3-arm64-arm-64bit\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6633",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-21T15:46:02Z"
+}

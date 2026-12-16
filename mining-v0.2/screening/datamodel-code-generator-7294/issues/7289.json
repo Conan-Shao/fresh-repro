@@ -1,0 +1,20 @@
+{
+ "number": 7289,
+ "title": "Check that the builder homes of L1 are the only builders of their outputs",
+ "body": "`docs/architecture.md` names the builder homes of L1 in prose: each parse method that a dispatch table of\n`parser/_schema_dispatch.py` holds is reached only through the tables (and the public hooks their rows call), the\nobject-map dict is built only by `_parse_object_map` and its parts, and `ModelResolver.add` is the one place a model\nreference is registered. Nothing checks this, so a new direct call of a table's parse method, or a second builder of\nthe same output, passes review unnoticed and the next fix has two places to change.\n\nWho hits it: contributors changing the parser, whose fix lands in a second builder instead of the home.\n\nProposal: record the builder homes as data next to the decision homes (`scripts/decision_homes.py`), generate a guard\nper record in `tests/test_decision_homes.py`, and keep today's bypasses in a baseline that only shrinks (a ratchet key),\nas #7253 did for decision-home callers.\n\nRelated: #7253\n",
+ "html_url": "https://github.com/datamodel-code-generator/datamodel-code-generator/issues/7289",
+ "labels": [
+  {
+   "id": 1381673237,
+   "node_id": "MDU6TGFiZWwxMzgxNjczMjM3",
+   "url": "https://api.github.com/repos/datamodel-code-generator/datamodel-code-generator/labels/enhancement",
+   "name": "enhancement",
+   "color": "a2eeef",
+   "default": true,
+   "description": "New feature or request",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-21T10:51:57Z"
+}

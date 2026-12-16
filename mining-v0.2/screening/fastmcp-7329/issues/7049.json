@@ -1,0 +1,42 @@
+{
+ "number": 7049,
+ "title": "Apps dev log returns invalid JSON after a non-finite number reaches the proxy",
+ "body": "### What happened?\n\nThe Apps dev log stores proxied bodies after a `json.dumps`/`json.loads` round trip, and Python's encoder writes `NaN` and `Infinity` without complaint. `GET /api/logs` then serializes the stored entries with the same default, so one upstream message containing a non-finite number makes the endpoint return JSON that `JSON.parse` rejects. The panel's poll swallows that parse error and never advances `lastId`, so the log freezes until the entry is evicted or the log is cleared.\n\nThe proxy parses upstream SSE with `json.loads`, which accepts bare `NaN`, so a server that returns `float(\"nan\")` is enough to trigger it. Python's own `json.dumps` writes that value by default.\n\n### Example\n\n```python\nimport json\nfrom fastmcp.cli.apps_dev_log import _MessageLog\n\nlog = _MessageLog()\nlog.log_request({\"id\": 1, \"method\": \"tools/call\"})\nlog.log_response({\"id\": 1, \"result\": {\"score\": float(\"nan\")}})\n\nprint(json.dumps(log.get_since(0)))\n# [{\"id\": 1, ...}, {\"id\": 2, ..., \"body\": {\"jsonrpc\": \"2.0\", \"id\": 1, \"result\": {\"score\": NaN}}}]\n# the browser's JSON.parse on /api/logs throws, and the panel stops polling\n```\n\nThe same happens with `float(\"inf\")`.\n\n### Environment\n\n- FastMCP main (`1630ebd`), Windows, Python 3.14\n\nI reproduced this and have a fix with a regression test. Could this issue be assigned to me?\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/7049",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10091908550,
+   "node_id": "LA_kwDONWxnec8AAAACWYZNxg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/mcp%20apps",
+   "name": "mcp apps",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to MCP Apps - user-facing applications with frontend bundles served by MCP servers.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-03T16:23:02Z"
+}

@@ -1,0 +1,31 @@
+{
+ "number": 6357,
+ "title": "A tool re-versioned with ToolTransformConfig(version=...) can't be called by its new version",
+ "body": "### What happened?\n\n`ToolTransformConfig(version=\"2.0\")` changes the version a tool is listed under, but calling the tool with that version fails with `Unknown tool`. Calling it with the original version, which is no longer listed, still works.\n\nI expected `call_tool(..., version=\"2.0\")` to run the tool, since 2.0 is the only version the server advertises.\n\n### Example Code\n\n```Python\nimport asyncio\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.server.transforms import ToolTransform\nfrom fastmcp.tools.tool_transform import ToolTransformConfig\n\nmcp = FastMCP()\n\n\n@mcp.tool(version=\"1.0\")\ndef calc(x: int) -> int:\n    return x\n\n\nmcp.add_transform(ToolTransform({\"calc\": ToolTransformConfig(version=\"2.0\")}))\n\n\nasync def demo():\n    async with Client(mcp) as client:\n        tools = await client.list_tools()\n        print(tools[0].meta[\"fastmcp\"][\"version\"])  # 2.0\n\n        for version in (\"1.0\", \"2.0\"):\n            try:\n                result = await client.call_tool(\"calc\", {\"x\": 1}, version=version)\n                print(version, \"->\", result.data)\n            except Exception as e:\n                print(version, \"->\", e)\n\n\nif __name__ == \"__main__\":\n    asyncio.run(demo())\n\n# Output:\n# 2.0\n# 1.0 -> 1\n# 2.0 -> Unknown tool: 'calc'\n```\n\n### Version Information\n\n```Text\nFastMCP version:                                                                  4.1.6\nMCP version:                                                                      2.3.0\nPython version:                                                                  3.12.0\nPlatform:                                                    macOS-27.2-arm64-arm-64bit\n\nAlso reproduces on main (4.2.0a4.dev9+936a9659).\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6357",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-09T04:06:43Z"
+}

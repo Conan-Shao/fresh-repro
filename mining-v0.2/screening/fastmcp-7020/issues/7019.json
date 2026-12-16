@@ -1,0 +1,42 @@
+{
+ "number": 7019,
+ "title": "Gemini discovery infers the wrong protocol for explicit SSE and HTTP endpoint fields",
+ "body": "### What happened?\n\nGemini CLI uses `httpUrl` to select Streamable HTTP and `url` to select SSE. FastMCP discovery renames `httpUrl` to `url` without carrying that choice, then guesses transport from the URL path. A valid Gemini SSE entry pointing at `/events` is therefore connected with HTTP, while a valid `httpUrl` ending in `/sse` is connected with SSE.\n\nI reproduced both directions on current main `a2d00ec383679cb42ad6ad76d9632e3cfbfc7e01` using local FastMCP servers. The endpoint fields and selection rules are documented in the [official Gemini MCP configuration guide](https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md#configuration-structure).\n\n### Reproduction\n\nRun this local SSE server:\n\n```python\nfrom fastmcp import FastMCP\n\nmcp = FastMCP(\"transport-proof\")\n\n@mcp.tool\ndef hello() -> str:\n    return \"hello\"\n\nif __name__ == \"__main__\":\n    mcp.run(transport=\"sse\", path=\"/events\", port=8765)\n```\n\nAdd an entry to a temporary project's `.gemini/settings.json`:\n\n```json\n{\"mcpServers\": {\"transport-proof\": {\"url\": \"http://127.0.0.1:8765/events\"}}}\n```\n\nFrom that project, run:\n\n```bash\nfastmcp list gemini:transport-proof --auth none --timeout 2 --json\n```\n\nExpected: FastMCP uses SSE and lists `hello`. Actual: it sends HTTP POST requests to the SSE endpoint and exits 1 with an error response (405 locally).\n\nThe inverse also reproduces: serve Streamable HTTP at `/api/sse` and configure it with `httpUrl`. FastMCP chooses SSE from the suffix and receives 400, although the field explicitly selects HTTP.\n\nThis concerns endpoint-field semantics, separate from user/workspace name precedence in #6230. The reproductions use unique names and temporary files; no external service or credential is needed.\n\nPrepared with OpenAI Codex. Both local CLI failures were executed, not inferred.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/7019",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-02T20:27:17Z"
+}

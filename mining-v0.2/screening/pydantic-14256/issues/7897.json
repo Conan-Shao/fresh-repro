@@ -1,0 +1,20 @@
+{
+ "number": 7897,
+ "title": "Performance issues with parsed datetime comparisons `pydantic_core.TzInfo`",
+ "body": "### Initial Checks\n\n- [X] I confirm that I'm using Pydantic V2\n\n### Description\n\nCompared to Pydantic v1, v2 performs much more slowly when doing comparisons between parsed `datetime` objects with time zone information. This is likely caused by the time zone information being parsed into a `pydantic_core.TzInfo` object rather than the vanilla `datetime.timezone` object.\r\n\r\nExample of the parsed `datetime` difference between the two versions:\r\n\r\nv1: `datetime.datetime(2023, 5, 24, 4, 0, tzinfo=datetime.timezone.utc)`\r\nv2: `datetime.datetime(2023, 5, 24, 4, 0, tzinfo=TzInfo(UTC))`\r\n\r\nThis performance degradation can be seen clearly when sorting a large number of parsed `datetime` objects. I suspect this is due to adjustments that need to be made for daylight savings time and UTC offsets, but when working in UTC those shouldn't come into play. In my example you can see that using my local time zone (EDT) has similar performance issues using `datetime.timezone`, although `pydantic_core.TzInfo` still has worse performance in UTC.\r\n\r\nFor now a simple fix is to set the time zone to a `pytz` time zone as there is no performance degradation there (like in the example code), but I would expect that Pydantic would use a performant `tzinfo` when parsing datetime objects.\r\n\r\nFor reference, here is the output of the example code when running on my machine:\r\n```\r\n10.41208 - pydantic_core.TzInfo\r\n6.05901 - datetime.astimezone()\r\n0.45409 - datetime.astimezone(timezone.utc)\r\n0.47059 - datetime.astimezone(pytz.utc)\r\n0.47961 - datetime.astimezone(pytz.timezone('US/Eastern'))\r\n```\n\n### Example Code\n\n```Python\nimport random\r\nimport time\r\nfrom datetime import datetime, timedelta, timezone\r\n\r\nimport pydantic_core\r\nimport pytz\r\n\r\nn = 1000000\r\nnow = datetime.today()\r\n\r\noffsets = [timedelta(hours=random.random() * 72) for _ in range(n)]\r\n\r\ndates_pydantic = [(now - offset).replace(tzinfo=pydantic_core.TzInfo(0)) for offset in offsets]\r\ndates_dt = [d.astimezone() for d in dates_pydantic]\r\ndates_dt_utc = [d.astimezone(timezone.utc) for d in dates_pydantic]\r\ndates_pytz = [d.astimezone(pytz.utc) for d in dates_pydantic]\r\ndates_pytz_est = [d.astimezone(pytz.timezone('US/Eastern')) for d in dates_pydantic]\r\n\r\nstart = time.time()\r\nsorted(dates_pydantic)\r\nprint(f\"{time.time() - start:0.5f} - pydantic_core.TzInfo\")\r\n\r\nstart = time.time()\r\nsorted(dates_dt)\r\nprint(f\"{time.time() - start:0.5f} - datetime.astimezone()\")\r\n\r\nstart = time.time()\r\nsorted(dates_dt_utc)\r\nprint(f\"{time.time() - start:0.5f} - datetime.astimezone(timezone.utc)\")\r\n\r\nstart = time.time()\r\nsorted(dates_pytz)\r\nprint(f\"{time.time() - start:0.5f} - datetime.astimezone(pytz.utc)\")\r\n\r\nstart = time.time()\r\nsorted(dates_pytz_est)\r\nprint(f\"{time.time() - start:0.5f} - datetime.astimezone(pytz.timezone('US/Eastern'))\")\n```\n\n\n### Python, Pydantic & OS Version\n\n```Text\npydantic version: 2.4.2\r\npydantic-core version: 2.10.1\r\n  pydantic-core build: profile=release pgo=false\r\n         install path: C:\\Users\\{user}\\venvs\\{project}\\Lib\\site-packages\\pydantic\r\n       python version: 3.10.4 (tags/v3.10.4:9d38120, Mar 23 2022, 23:13:41) [MSC v.1929 64 bit (AMD64)]\r\n             platform: Windows-10-10.0.22621-SP0\r\n     related packages: typing_extensions-4.8.0\n```\n",
+ "html_url": "https://github.com/pydantic/pydantic/issues/7897",
+ "labels": [
+  {
+   "id": 1459150269,
+   "node_id": "MDU6TGFiZWwxNDU5MTUwMjY5",
+   "url": "https://api.github.com/repos/pydantic/pydantic/labels/topic-performance",
+   "name": "topic-performance",
+   "color": "24e5b8",
+   "default": false,
+   "description": "",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2023-10-23T03:55:01Z"
+}

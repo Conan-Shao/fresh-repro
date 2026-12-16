@@ -1,0 +1,205 @@
+diff --git a/fastmcp_slim/fastmcp/server/providers/aggregate.py b/fastmcp_slim/fastmcp/server/providers/aggregate.py
+index baa167eeb4..7821f0d468 100644
+--- a/fastmcp_slim/fastmcp/server/providers/aggregate.py
++++ b/fastmcp_slim/fastmcp/server/providers/aggregate.py
+@@ -148,10 +148,14 @@ def add_provider(self, provider: Provider, *, namespace: str = "") -> None:
+                 - Tools become "namespace_toolname"
+                 - Resources become "protocol://namespace/path"
+                 - Prompts become "namespace_promptname"
++
++        Raises:
++            ValueError: If adding the provider would create a composition cycle.
+         """
+         # Import here to avoid circular imports
+         from fastmcp.server.server import FastMCP
+ 
++        self._check_provider_cycle(provider)
+         self._validate_provider_extensions(provider)
+ 
+         # Auto-wrap FastMCP servers to ensure middleware is invoked
+@@ -178,6 +182,29 @@ def add_provider(self, provider: Provider, *, namespace: str = "") -> None:
+                 scope.stack.enter_context(stack.pop_all())
+             self.providers.append(provider)
+ 
++    def _check_provider_cycle(self, provider: Provider) -> None:
++        """Reject a new edge back to this aggregate before changing any state."""
++        from fastmcp.server.providers.fastmcp_provider import FastMCPProvider
++        from fastmcp.server.providers.wrapped_provider import _WrappedProvider
++
++        pending = [provider]
++        visited: set[int] = set()
++        while pending:
++            current = pending.pop()
++            if current is self:
++                raise ValueError(
++                    "Cannot add provider: cycle detected in the provider graph"
++                )
++            if id(current) in visited:
++                continue
++            visited.add(id(current))
++            if isinstance(current, AggregateProvider):
++                pending.extend(current.providers)
++            elif isinstance(current, FastMCPProvider):
++                pending.append(current.server)
++            elif isinstance(current, _WrappedProvider):
++                pending.append(current._inner)
++
+     def _validate_provider_extensions(self, provider: Provider) -> None:
+         """Require a provider's bundles in every active runtime using this aggregate."""
+         if not self._extension_scopes:
+diff --git a/fastmcp_slim/fastmcp/server/server.py b/fastmcp_slim/fastmcp/server/server.py
+index 6d7d3d14c6..5a007da98f 100644
+--- a/fastmcp_slim/fastmcp/server/server.py
++++ b/fastmcp_slim/fastmcp/server/server.py
+@@ -859,7 +859,11 @@ def add_provider(self, provider: Provider, *, namespace: str = "") -> None:
+                 - Tools become "namespace_toolname"
+                 - Resources become "protocol://namespace/path"
+                 - Prompts become "namespace_promptname"
++
++        Raises:
++            ValueError: If adding the provider would create a composition cycle.
+         """
++        self._check_provider_cycle(provider)
+         self._validate_provider_extensions(provider)
+         self._register_provider_extensions(provider)
+         super().add_provider(provider, namespace=namespace)
+@@ -2671,6 +2675,9 @@ def mount(
+             tool_names: Optional mapping of original tool names to custom names. Use this
+                 to override namespaced names. Keys are the original tool names from the
+                 mounted server.
++
++        Raises:
++            ValueError: If mounting the server would create a composition cycle.
+         """
+         from fastmcp.server.providers.fastmcp_provider import FastMCPProvider
+ 
+diff --git a/tests/pbt/test_components_machine.py b/tests/pbt/test_components_machine.py
+index f1bb82b580..b403fa6b51 100644
+--- a/tests/pbt/test_components_machine.py
++++ b/tests/pbt/test_components_machine.py
+@@ -23,6 +23,7 @@
+ from typing import Any
+ 
+ import mcp_types
++import pytest
+ from hypothesis import event, note
+ from hypothesis import strategies as st
+ from hypothesis.stateful import (
+@@ -33,6 +34,7 @@
+ )
+ 
+ from fastmcp import Client, FastMCP
++from fastmcp.server.providers import AggregateProvider
+ from fastmcp.server.providers.proxy import ProxyClient, ProxyProvider
+ from fastmcp.tools import Tool
+ from fastmcp.utilities.versions import dedupe_with_versions
+@@ -262,6 +264,14 @@ def mixed(self, kind: str, name: str) -> bool:
+ 
+     # ---- mutations ------------------------------------------------------
+ 
++    @rule(namespace=st.sampled_from(["", "cycle"]), aggregate=st.booleans())
++    def reject_mount_cycle(self, namespace: str, aggregate: bool) -> None:
++        provider = AggregateProvider([self.parent]) if aggregate else self.parent
++        before = list(self.child.providers)
++        with pytest.raises(ValueError, match="cycle"):
++            self.child.add_provider(provider, namespace=namespace)
++        assert self.child.providers == before
++
+     def _register(self, kind, owner, ident, version, tags):
+         server = self.servers[owner]
+         label = f"{owner}:{ident}@{version}"
+diff --git a/tests/server/test_server_safety.py b/tests/server/test_server_safety.py
+index 2d85b098a7..fd948ab923 100644
+--- a/tests/server/test_server_safety.py
++++ b/tests/server/test_server_safety.py
+@@ -1,6 +1,8 @@
+ import pytest
+ 
+-from fastmcp import FastMCP
++from fastmcp import Client, FastMCP
++from fastmcp.server.providers import AggregateProvider, FastMCPProvider
++from fastmcp.server.transforms import Namespace
+ 
+ 
+ class TestMountSafety:
+@@ -8,3 +10,80 @@ def test_self_mount_raises(self):
+         mcp = FastMCP("test")
+         with pytest.raises(ValueError, match="Cannot mount a server onto itself"):
+             mcp.mount(mcp)
++
++    @pytest.mark.parametrize("length", [2, 3])
++    @pytest.mark.parametrize("namespace", [None, "nested"])
++    @pytest.mark.parametrize("rename", [False, True])
++    async def test_mount_cycle_leaves_servers_usable(self, length, namespace, rename):
++        servers = [FastMCP(str(index)) for index in range(length)]
++        for parent, child in zip(servers, servers[1:]):
++            parent.mount(
++                child,
++                namespace,
++                tool_names={"hello": "greeting"} if rename else None,
++            )
++
++        leaf = servers[-1]
++        providers = list(leaf.providers)
++        extensions = dict(leaf._extensions)
++        with pytest.raises(ValueError, match="cycle"):
++            leaf.mount(servers[0], namespace)
++
++        assert leaf.providers == providers
++        assert leaf._extensions == extensions
++        assert servers[0]._live_parents() == []
++        async with Client(servers[0]) as client:
++            assert await client.list_tools() == []
++
++    @pytest.mark.parametrize("kind", ["raw", "mounted", "wrapped", "aggregate"])
++    def test_add_provider_rejects_cycle(self, kind):
++        parent, child = FastMCP("parent"), FastMCP("child")
++        parent.mount(child)
++        provider = parent
++        if kind == "mounted":
++            provider = FastMCPProvider(parent)
++        elif kind == "wrapped":
++            provider = FastMCPProvider(parent).wrap_transform(Namespace("inner"))
++        elif kind == "aggregate":
++            provider = AggregateProvider([parent]).wrap_transform(Namespace("inner"))
++
++        with pytest.raises(ValueError, match="cycle"):
++            child.add_provider(provider, namespace="outer")
++
++    @pytest.mark.parametrize("raw", [False, True])
++    def test_mount_checks_nested_aggregate(self, raw):
++        parent = FastMCP("parent")
++        provider = parent if raw else FastMCPProvider(parent)
++        nested = AggregateProvider([provider]).wrap_transform(Namespace("inner"))
++        child = FastMCP("child", providers=[AggregateProvider([nested])])
++        with pytest.raises(ValueError, match="cycle"):
++            parent.mount(child)
++
++    @pytest.mark.parametrize("self_reference", [False, True])
++    def test_aggregate_rejects_cycle_after_attachment(self, self_reference):
++        aggregate = AggregateProvider()
++        parent = FastMCP("parent", providers=[aggregate])
++        with pytest.raises(ValueError, match="cycle"):
++            aggregate.add_provider(aggregate if self_reference else parent)
++        assert aggregate.providers == []
++
++    async def test_shared_child_and_diamond_remain_callable(self):
++        root, left, right, child = [FastMCP("same name") for _ in range(4)]
++
++        @child.tool
++        def hello() -> str:
++            return "hello"
++
++        left.mount(child, "leaf")
++        right.mount(child, "leaf")
++        root.mount(left, "left")
++        root.mount(right, "right")
++        root.mount(child, "direct")
++        async with Client(root) as client:
++            assert {tool.name for tool in await client.list_tools()} == {
++                "left_leaf_hello",
++                "right_leaf_hello",
++                "direct_hello",
++            }
++            for name in ("left_leaf_hello", "right_leaf_hello", "direct_hello"):
++                assert (await client.call_tool(name)).data == "hello"

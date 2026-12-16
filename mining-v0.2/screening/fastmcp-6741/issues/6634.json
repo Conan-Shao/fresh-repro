@@ -1,0 +1,20 @@
+{
+ "number": 6634,
+ "title": "`is_object_schema` follows local `$ref` alias chains without a hop bound (unlike `_MAX_ROOT_REF_HOPS` in `resolve_root_ref`)",
+ "body": "### What happened?\n\nIn `fastmcp.utilities.json_schema`, `resolve_root_ref()` and `_resolve_local_ref()` cap local `$ref` alias chains at `_MAX_ROOT_REF_HOPS` (32) and return cleanly so deeply chained schemas from proxied or remote MCP servers cannot exhaust Python's call stack.\n\n`is_object_schema()` checks for cycles via `_seen_refs`, but applies no hop bound when recursing across distinct `#/$defs/...` entries. Because `DereferenceRefsMiddleware` leaves chains longer than `_MAX_ROOT_REF_HOPS` unchanged, an `outputSchema` with a long non-cyclic `$defs` `$ref` chain passes straight into `is_object_schema()` during `Tool._mark_non_object_result()` and legacy-protocol `_on_list_tools()`, recursing one Python frame per hop until hitting `RecursionError` instead of returning `False`.\n\nExpected behavior: `is_object_schema()` bounds `$ref` traversal (consistent with `_MAX_ROOT_REF_HOPS`) and returns `False` when the hop limit is exceeded.\n\n### Example Code\n\n```Python\nfrom fastmcp.utilities.json_schema import is_object_schema, resolve_root_ref\n\n\ndef make_ref_chain(hops: int) -> dict:\n    defs = {f\"D{i}\": {\"$ref\": f\"#/$defs/D{i + 1}\"} for i in range(hops - 1)}\n    defs[f\"D{hops - 1}\"] = {\n        \"type\": \"object\",\n        \"properties\": {\"ok\": {\"type\": \"boolean\"}},\n    }\n    return {\"$ref\": \"#/$defs/D0\", \"$defs\": defs}\n\n\n# At 40 hops (> _MAX_ROOT_REF_HOPS = 32), resolve_root_ref stops boundedly and\n# leaves the root $ref unresolved, whereas is_object_schema continues recursing\n# one stack frame per hop with no hop limit:\nschema_40 = make_ref_chain(40)\nprint(\"resolve_root_ref stopped at hop bound:\", \"$ref\" in resolve_root_ref(schema_40))\nprint(\"is_object_schema still recursed 40 frames:\", is_object_schema(schema_40))\n```\n\n### Version Information\n\n```Text\nFastMCP version:                                                              4.2.4\nMCP version:                                                                  2.3.0\nPython version:                                                              3.12.9\nPlatform:                                              macOS-26.7.3-arm64-arm-64bit\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6634",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-21T15:47:16Z"
+}

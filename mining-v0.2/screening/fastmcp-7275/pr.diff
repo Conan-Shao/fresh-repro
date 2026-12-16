@@ -1,0 +1,45 @@
+diff --git a/fastmcp_slim/fastmcp/cli/client.py b/fastmcp_slim/fastmcp/cli/client.py
+index 57eea3c489..608e580d17 100644
+--- a/fastmcp_slim/fastmcp/cli/client.py
++++ b/fastmcp_slim/fastmcp/cli/client.py
+@@ -667,9 +667,10 @@ def format_tool_signature(tool: mcp_types.Tool) -> str:
+     schema = tool.input_schema
+     properties = schema.get("properties", {})
+     required = set(schema.get("required", []))
++    defs = schema.get("$defs")
+ 
+     for prop_name, prop_schema in properties.items():
+-        type_str = _json_schema_type_to_str(prop_schema)
++        type_str = _json_schema_type_to_str(prop_schema, defs)
+         if prop_name in required:
+             params.append(f"{prop_name}: {type_str}")
+         else:
+diff --git a/tests/cli/test_client_commands.py b/tests/cli/test_client_commands.py
+index dfd2625239..3b63709e2f 100644
+--- a/tests/cli/test_client_commands.py
++++ b/tests/cli/test_client_commands.py
+@@ -1023,6 +1023,24 @@ def tree() -> Node | None:
+ 
+         assert "tree() -> dict | None" in capsys.readouterr().out
+ 
++    @pytest.mark.parametrize("dereference_schemas", [True, False])
++    async def test_list_recursive_model_params(
++        self, dereference_schemas: bool, capsys: pytest.CaptureFixture[str]
++    ):
++        server = FastMCP("TreeServer", dereference_schemas=dereference_schemas)
++
++        @server.tool
++        def walk(root: Node, parent: Node | None) -> int:
++            return len(root.children)
++
++        with (
++            patch.object(client_module, "resolve_server_spec", return_value="fake"),
++            patch.object(client_module, "_build_client", return_value=Client(server)),
++        ):
++            await list_command("fake://server")
++
++        assert "walk(root: dict, parent: dict | None) -> int" in capsys.readouterr().out
++
+     @pytest.mark.usefixtures("_patch_client")
+     async def test_list_json(self, capsys: pytest.CaptureFixture[str]):
+         await list_command("fake://server", json_output=True)

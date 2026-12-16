@@ -1,0 +1,8 @@
+{
+ "number": 1922,
+ "title": "section headers and footers do not abide by comment_prefix setting",
+ "body": "Section headers and footers do not currently abide by the comment_prefix setting, and as such, can break region folding if used for the section headers/footers as seen below.\r\n\r\nexample config:\r\n```\r\ncomment_prefix = \"\"\r\nimport_heading_stdlib = \"#region Standard Library\"\r\nimport_footer_stdlib = \"#endregion Standard Library\"\r\n```\r\n\r\nexpected output:\r\n```\r\n#region Standard Library\r\n\r\nimport sys\r\n\r\n#endregion Standard Library\r\n```\r\n\r\nactual output:\r\n```\r\n# #region Standard Library\r\n\r\nimport sys\r\n\r\n# #endregion Standard Library\r\n```",
+ "html_url": "https://github.com/PyCQA/isort/issues/1922",
+ "labels": [],
+ "created_at": "2022-04-25T22:39:12Z"
+}

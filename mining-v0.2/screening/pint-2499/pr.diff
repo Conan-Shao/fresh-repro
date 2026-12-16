@@ -1,0 +1,66 @@
+diff --git a/CHANGES b/CHANGES
+index 6e3ed5afa..4a2c98dc7 100644
+--- a/CHANGES
++++ b/CHANGES
+@@ -4,7 +4,7 @@ Pint Changelog
+ 0.26.3 (unreleased)
+ -------------------
+ 
+-- No changes yet.
++- Raise `UndefinedUnitError` instead of `AttributeError` for `dimensionality`, `dimensionless` and `unitless` when a unit references an undefined unit (#1154)
+ 
+ 
+ 0.26.2 (2026-10-19)
+diff --git a/pint/facets/numpy/quantity.py b/pint/facets/numpy/quantity.py
+index c8081e8c6..89a4f9587 100644
+--- a/pint/facets/numpy/quantity.py
++++ b/pint/facets/numpy/quantity.py
+@@ -22,7 +22,12 @@
+     np,
+     np_timedelta64,
+ )
+-from ...errors import DimensionalityError, PintTypeError, UnitStrippedWarning
++from ...errors import (
++    DimensionalityError,
++    PintTypeError,
++    UndefinedUnitError,
++    UnitStrippedWarning,
++)
+ from ...util import UnitsContainer
+ from ..plain import PlainQuantity
+ from ..plain.qto import _get_compact_base, _get_si_prefixes, _pick_compact_unit
+@@ -256,6 +261,16 @@ def __getattr__(self, item) -> Any:
+         try:
+             return getattr(self._magnitude, item)
+         except AttributeError:
++            prop = getattr(type(self), item, None)
++            if isinstance(prop, property):
++                # The property raised AttributeError to get here; surface an
++                # UndefinedUnitError (an AttributeError subclass) from it.
++                try:
++                    prop.fget(self)
++                except UndefinedUnitError as exc:
++                    raise exc from None
++                except AttributeError:
++                    pass
+             raise AttributeError(
+                 "Neither Quantity object nor its magnitude ({}) "
+                 "has attribute '{}'".format(self._magnitude, item)
+diff --git a/pint/testsuite/test_issues.py b/pint/testsuite/test_issues.py
+index 83f4eac9f..57e28b467 100644
+--- a/pint/testsuite/test_issues.py
++++ b/pint/testsuite/test_issues.py
+@@ -1827,3 +1827,13 @@ def test_issue1814_unknown_operator_raises(expr):
+     ureg = UnitRegistry()
+     with pytest.raises(DefinitionSyntaxError):
+         ureg.Quantity(expr)
++
++
++@pytest.mark.parametrize("attr", ["dimensionality", "dimensionless", "unitless"])
++def test_issue1154_undefined_reference_raises_undefined_unit_error(attr):
++    ureg = UnitRegistry(["foo = 1 bar"])
++    q = ureg.Quantity(1, "foo")
++    with pytest.raises(UndefinedUnitError, match="'bar' is not defined"):
++        getattr(q, attr)
++    with pytest.raises(AttributeError, match="Neither Quantity object"):
++        q.nonexistent

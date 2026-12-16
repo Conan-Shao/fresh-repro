@@ -1,0 +1,102 @@
+diff --git a/fastmcp_slim/fastmcp/server/providers/openapi/provider.py b/fastmcp_slim/fastmcp/server/providers/openapi/provider.py
+index ec376d7dec..208323ea21 100644
+--- a/fastmcp_slim/fastmcp/server/providers/openapi/provider.py
++++ b/fastmcp_slim/fastmcp/server/providers/openapi/provider.py
+@@ -210,13 +210,33 @@ def _create_default_client(cls, openapi_spec: dict[str, Any]) -> httpx2.AsyncCli
+ 
+     @asynccontextmanager
+     async def lifespan(self) -> AsyncGenerator[None, None]:
+-        """Manage the lifecycle of the auto-created httpx client."""
+-        if self._owns_client:
+-            async with self._client:
+-                yield
+-        else:
++        """Manage the lifecycle of the auto-created httpx client.
++
++        A closed httpx client cannot be reopened, so each lifespan after the
++        first gets a fresh default client.
++        """
++        if not self._owns_client:
++            yield
++            return
++        if self._client.is_closed:
++            self._replace_client(
++                httpx2.AsyncClient(
++                    base_url=self._client.base_url, timeout=self._client.timeout
++                )
++            )
++        async with self._client:
+             yield
+ 
++    def _replace_client(self, client: httpx2.AsyncClient) -> None:
++        """Point the provider and its components at a new client."""
++        self._client = client
++        for component in (
++            *self._tools.values(),
++            *self._resources.values(),
++            *self._templates.values(),
++        ):
++            component._client = client
++
+     def _generate_default_name(
+         self, route: HTTPRoute, mcp_names_map: dict[str, str] | None = None
+     ) -> str:
+diff --git a/tests/server/providers/openapi/test_server.py b/tests/server/providers/openapi/test_server.py
+index 9da641fc6e..804eac56b8 100644
+--- a/tests/server/providers/openapi/test_server.py
++++ b/tests/server/providers/openapi/test_server.py
+@@ -444,3 +444,54 @@ async def test_resource_suffix_does_not_reuse_an_existing_name(self):
+             resources = await client.list_resources()
+ 
+         assert len({str(resource.uri) for resource in resources}) == 3
++
++
++class TestOpenAPIProviderDefaultClientLifespan:
++    async def test_server_can_be_connected_more_than_once(self):
++        spec = {
++            "openapi": "3.0.0",
++            "info": {"title": "Test API", "version": "1.0.0"},
++            "servers": [{"url": "https://api.example.com"}],
++            "paths": {
++                "/users": {
++                    "get": {
++                        "operationId": "list_users",
++                        "responses": {"200": {"description": "ok"}},
++                    }
++                },
++                "/users/{id}": {
++                    "get": {
++                        "operationId": "get_user",
++                        "parameters": [
++                            {
++                                "name": "id",
++                                "in": "path",
++                                "required": True,
++                                "schema": {"type": "string"},
++                            }
++                        ],
++                        "responses": {"200": {"description": "ok"}},
++                    }
++                },
++            },
++        }
++        provider = OpenAPIProvider(
++            openapi_spec=spec,
++            route_maps=[
++                RouteMap(
++                    pattern=r"^/users/\{id\}$",
++                    mcp_type=MCPType.RESOURCE_TEMPLATE,
++                )
++            ],
++        )
++        mcp = FastMCP("Test")
++        mcp.add_provider(provider)
++
++        for _ in range(2):
++            async with Client(mcp) as client:
++                tools = await client.list_tools()
++                assert [t.name for t in tools] == ["list_users"]
++                assert not provider._client.is_closed
++                assert provider._tools["list_users"]._client is provider._client
++                template = next(iter(provider._templates.values()))
++                assert template._client is provider._client

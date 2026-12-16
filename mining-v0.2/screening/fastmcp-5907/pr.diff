@@ -1,0 +1,205 @@
+diff --git a/fastmcp_slim/fastmcp/client/elicitation.py b/fastmcp_slim/fastmcp/client/elicitation.py
+index ea518a2601..7be4c80f4f 100644
+--- a/fastmcp_slim/fastmcp/client/elicitation.py
++++ b/fastmcp_slim/fastmcp/client/elicitation.py
+@@ -95,6 +95,17 @@ async def _elicitation_handler(
+                         "Elicitation responses must be serializable as a JSON object (dict). Received: "
+                         f"{result.content!r}"
+                     )
++            if isinstance(content, dict) and isinstance(
++                params, ElicitRequestFormParams
++            ):
++                # Elicitation properties have no null type: an optional field
++                # without a value is omitted rather than sent as null.
++                required = set(params.requested_schema.get("required", []))
++                content = {
++                    key: value
++                    for key, value in content.items()
++                    if value is not None or key in required
++                }
+             if (
+                 result.action == "accept"
+                 and content is not None
+diff --git a/fastmcp_slim/fastmcp/server/elicitation.py b/fastmcp_slim/fastmcp/server/elicitation.py
+index a536b99fe5..a21ab03a34 100644
+--- a/fastmcp_slim/fastmcp/server/elicitation.py
++++ b/fastmcp_slim/fastmcp/server/elicitation.py
+@@ -115,6 +115,23 @@ def list_schema(self, schema: core_schema.ListSchema) -> JsonSchemaValue:
+         # Default behavior for non-enum arrays
+         return super().list_schema(schema)
+ 
++    def default_schema(self, schema: core_schema.WithDefaultSchema) -> JsonSchemaValue:
++        """Offer an optional `T | None` field as a plain `T` property.
++
++        MCP elicitation properties have no null type. A field with a default is
++        left out of `required`, so the client can express "no value" by omitting
++        it. A required `T | None` field keeps its null type and is rejected by
++        schema validation, since narrowing it to `T` would change its contract.
++        """
++        inner = schema["schema"]
++        if inner["type"] == "nullable":
++            schema = {**schema, "schema": inner["schema"]}
++        json_schema = super().default_schema(schema)
++        # A `None` default has no meaning once the null type is gone
++        if json_schema.get("default") is None:
++            json_schema.pop("default", None)
++        return json_schema
++
+     def enum_schema(self, schema: core_schema.EnumSchema) -> JsonSchemaValue:
+         """Generate inline enum schema.
+ 
+diff --git a/tests/client/test_elicitation.py b/tests/client/test_elicitation.py
+index 93ed0b6321..7bd12b243a 100644
+--- a/tests/client/test_elicitation.py
++++ b/tests/client/test_elicitation.py
+@@ -4,7 +4,7 @@
+ 
+ import mcp_types
+ import pytest
+-from pydantic import BaseModel
++from pydantic import BaseModel, Field
+ from typing_extensions import TypedDict
+ 
+ from fastmcp import Context, FastMCP
+@@ -15,6 +15,7 @@
+     AcceptedElicitation,
+     CancelledElicitation,
+     DeclinedElicitation,
++    get_elicitation_schema,
+     validate_elicitation_json_schema,
+ )
+ from fastmcp.utilities.types import TypeAdapter
+@@ -663,6 +664,133 @@ async def elicitation_handler(message, response_type, params, ctx):
+         }
+ 
+ 
++class Shade(Enum):
++    LIGHT = "light"
++    DARK = "dark"
++
++
++class Contact(BaseModel):
++    name: str
++    phone: str | None = None
++    age: int | None = Field(default=None, description="Optional age")
++    score: float | None = None
++    subscribed: bool | None = None
++    shade: Shade | None = None
++    size: Literal["s", "m"] | None = None
++    country: str | None = "US"
++
++
++class TestOptionalFields:
++    """An `X | None = None` field is offered as a plain property that is not required."""
++
++    def test_optional_fields_are_plain_properties_outside_required(self):
++        assert get_elicitation_schema(Contact) == {
++            "type": "object",
++            "title": "Contact",
++            "properties": {
++                "name": {"title": "Name", "type": "string"},
++                "phone": {"title": "Phone", "type": "string"},
++                "age": {
++                    "description": "Optional age",
++                    "title": "Age",
++                    "type": "integer",
++                },
++                "score": {"title": "Score", "type": "number"},
++                "subscribed": {"title": "Subscribed", "type": "boolean"},
++                "shade": {
++                    "enum": ["light", "dark"],
++                    "title": "Shade",
++                    "type": "string",
++                },
++                "size": {"enum": ["s", "m"], "title": "Size", "type": "string"},
++                "country": {"default": "US", "title": "Country", "type": "string"},
++            },
++            "required": ["name"],
++        }
++
++    @pytest.mark.parametrize(
++        ("content", "expected"),
++        [
++            (
++                {"name": "Ada"},
++                {
++                    "name": "Ada",
++                    "phone": None,
++                    "age": None,
++                    "score": None,
++                    "subscribed": None,
++                    "shade": None,
++                    "size": None,
++                    "country": "US",
++                },
++            ),
++            (
++                {
++                    "name": "Ada",
++                    "phone": "555-0100",
++                    "age": 36,
++                    "score": 0.5,
++                    "subscribed": False,
++                    "shade": "dark",
++                    "size": "m",
++                    "country": "UK",
++                },
++                {
++                    "name": "Ada",
++                    "phone": "555-0100",
++                    "age": 36,
++                    "score": 0.5,
++                    "subscribed": False,
++                    "shade": "dark",
++                    "size": "m",
++                    "country": "UK",
++                },
++            ),
++        ],
++    )
++    async def test_accepted_response_is_validated_into_the_model(
++        self, content: dict[str, Any], expected: dict[str, Any]
++    ):
++        mcp = FastMCP("TestServer")
++
++        @mcp.tool
++        async def add_contact(context: Context) -> dict[str, Any]:
++            result = await context.elicit("Enter the contact", response_type=Contact)
++            assert isinstance(result, AcceptedElicitation)
++            assert isinstance(result.data, Contact)
++            return result.data.model_dump(mode="json")
++
++        async def elicitation_handler(message, response_type, params, ctx):
++            return ElicitResult(action="accept", content=content)
++
++        async with Client(
++            mcp, mode="legacy", elicitation_handler=elicitation_handler
++        ) as client:
++            result = await client.call_tool("add_contact", {})
++            assert result.data == expected
++
++    def test_required_nullable_field_is_rejected(self):
++        class Answer(BaseModel):
++            value: str | None
++
++        with pytest.raises(TypeError, match="union type 'null'"):
++            get_elicitation_schema(Answer)
++
++    async def test_unset_optional_fields_are_omitted_from_the_response(self):
++        async def elicitation_handler(message, response_type, params, ctx):
++            return response_type(name="Ada")
++
++        callback = create_elicitation_callback(elicitation_handler)
++        params = mcp_types.ElicitRequestFormParams(
++            message="Enter the contact",
++            requested_schema=get_elicitation_schema(Contact),
++        )
++        result = await callback(cast(Any, None), params)
++
++        assert isinstance(result, mcp_types.ElicitResult)
++        assert result.content == {"name": "Ada", "country": "US"}
++
++
+ class TestResponseTypeRequired:
+     """`response_type` is required — the empty-schema form was removed in 4.0."""
+ 

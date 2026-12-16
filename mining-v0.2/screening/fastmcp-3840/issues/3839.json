@@ -1,0 +1,31 @@
+{
+ "number": 3839,
+ "title": "json_schema_to_type silently returns Any for allOf and oneOf schemas",
+ "body": "## Description\n\n`json_schema_to_type()` handles `anyOf` schemas but has no handling for `allOf` or `oneOf`. Both silently resolve to `typing.Any`, effectively disabling all validation.\n\n`allOf` is the standard way to compose schemas in OpenAPI 3.x and JSON Schema 2020-12 (schema intersection/inheritance). `oneOf` is used for discriminated unions. Both are extremely common in real-world specs.\n\n## Reproduction\n\n```python\nfrom fastmcp.utilities.json_schema_type import json_schema_to_type\n\n# allOf — standard OpenAPI schema composition\nschema = {\n    \"allOf\": [\n        {\"type\": \"object\", \"properties\": {\"name\": {\"type\": \"string\"}}, \"required\": [\"name\"]},\n        {\"type\": \"object\", \"properties\": {\"age\": {\"type\": \"integer\"}}},\n    ]\n}\nT = json_schema_to_type(schema)\nprint(T)  # typing.Any — no validation at all!\n\n# oneOf — discriminated union\nschema2 = {\n    \"oneOf\": [\n        {\"type\": \"string\"},\n        {\"type\": \"integer\"},\n    ]\n}\nT2 = json_schema_to_type(schema2)\nprint(T2)  # typing.Any\n```\n\n## Expected behavior\n\n- `allOf` should merge sub-schemas and produce a type with all properties\n- `oneOf` should produce a `Union` type\n\n## Impact\n\nThe client's `result.data` for any tool whose output schema uses `allOf` or `oneOf` gets no type validation — any shape of data is silently accepted.",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/3839",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-04-11T18:26:29Z"
+}

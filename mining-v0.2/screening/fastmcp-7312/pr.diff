@@ -1,0 +1,54 @@
+diff --git a/fastmcp_slim/fastmcp/skills/_snapshot.py b/fastmcp_slim/fastmcp/skills/_snapshot.py
+index 888f810138..224aa076c9 100644
+--- a/fastmcp_slim/fastmcp/skills/_snapshot.py
++++ b/fastmcp_slim/fastmcp/skills/_snapshot.py
+@@ -57,7 +57,7 @@ def _validate_json(value: Any, ancestors: set[int]) -> None:
+ 
+ def parse_frontmatter(content: bytes) -> SkillFrontmatter:
+     text = content.decode("utf-8-sig")
+-    match = re.match(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", text, re.DOTALL)
++    match = re.match(r"\A---\r?\n(.*?\r?\n)---(?:\r?\n|\Z)", text, re.DOTALL)
+     if match is None:
+         raise ValueError("SKILL.md must begin with YAML frontmatter")
+     try:
+diff --git a/tests/skills/test_frontmatter.py b/tests/skills/test_frontmatter.py
+index dfe3fdd7d5..0dedef8dea 100644
+--- a/tests/skills/test_frontmatter.py
++++ b/tests/skills/test_frontmatter.py
+@@ -25,3 +25,36 @@ def test_rejects_lossy_or_invalid_frontmatter(extra: str):
+     data = f"---\nname: review\ndescription: Review code\n{extra}\n---\n".encode()
+     with pytest.raises(ValueError):
+         parse_frontmatter(data)
++
++
++@pytest.mark.parametrize(
++    ("header", "expected"),
++    [
++        (">", "Does a thing. Use when asked.\n"),
++        ("|", "Does a thing.\nUse when asked.\n"),
++        (">-", "Does a thing. Use when asked."),
++        ("|-", "Does a thing.\nUse when asked."),
++    ],
++)
++@pytest.mark.parametrize("newline", ["\n", "\r\n"])
++@pytest.mark.parametrize("bom", ["", "﻿"])
++def test_block_scalar_descriptions_keep_yaml_line_breaks(
++    header: str, expected: str, newline: str, bom: str
++):
++    lines = [
++        "---",
++        "name: review",
++        f"description: {header}",
++        "  Does a thing.",
++        "  Use when asked.",
++        "---",
++        "",
++        "# Review",
++    ]
++    data = (bom + newline.join(lines)).encode()
++    assert parse_frontmatter(data).description == expected
++
++
++def test_frontmatter_may_end_the_file():
++    data = b"---\nname: review\ndescription: Review code\n---"
++    assert parse_frontmatter(data).description == "Review code"

@@ -1,0 +1,8 @@
+{
+ "number": 9159,
+ "title": "SQLite ROUND with negative precision changes numeric results when translated to DuckDB",
+ "body": "`ROUND(123.45, -1)` gets rounded to 123 by SQLite, but SQLGlot's translated DuckDB query rounds it to 120.\n\n```python\nimport sqlite3\nimport duckdb\nimport sqlglot\n\nsql = 'SELECT ROUND(123.45, -1)'\nout = sqlglot.transpile(sql, read='sqlite', write='duckdb')[0]\nprint(sqlite3.connect(':memory:').execute(sql).fetchone())  # (123.0,)\nprint(duckdb.sql(out).fetchone())  # (120.0,)\n```\n\nExpected: the translated query preserves SQLite's result. SQLite treats a negative second argument as zero; [its ROUND documentation](https://www.sqlite.org/lang_corefunc.html#round) describes that rule. Negative precisions passed through columns also produce different results; `-2` gives 123 in SQLite and 100 in the current DuckDB translation. This silently changes numeric calculations; medium impact is our assessment rather than a maintainer label.\n\nReproduced on main 3194cf8 with SQLite 3.50.4 and DuckDB 2.0.0. A proposed fix clamps SQLite precision before generation, retaining NULL behavior and stable repeated SQLite generation.\n\nAI assistance: OpenAI Codex (GPT-6) assisted investigation, implementation and testing. The opening problem description was supplied by the contributor.\r\n",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9159",
+ "labels": [],
+ "created_at": "2026-11-16T20:14:00Z"
+}

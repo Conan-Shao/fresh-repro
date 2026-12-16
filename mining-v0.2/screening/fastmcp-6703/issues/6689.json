@@ -1,0 +1,31 @@
+{
+ "number": 6689,
+ "title": "An exact redirect URI pattern at the root path matches every path on its host",
+ "body": "A redirect URI pattern with no wildcard whose path is `/` or empty matches any path on the same origin. CIMD documents' `redirect_uris` are matched as patterns, so a client that registers `https://client.example/` accepts an authorization request naming any path there; an operator's `allowed_client_redirect_uris` entry behaves the same way.\n\n```python\nfrom fastmcp.server.auth.redirect_validation import matches_allowed_pattern\n\nmatches_allowed_pattern(\"https://a.example/x\", \"https://a.example/\")  # True\nmatches_allowed_pattern(\"https://a.example/x\", \"https://a.example\")   # True\nmatches_allowed_pattern(\"https://a.example/x\", \"https://a.example/y\") # False\n```\n\nRFC 6749 §3.1.2.3 and OAuth 2.1 compare registered redirect URIs as exact strings. The python SDK (`redirect_uri not in self.redirect_uris`) and typescript-sdk 1.32.2 (`redirectUriMatches`, exact apart from loopback ports) both reject `https://a.example/x` against `https://a.example/`.\n\nFound by property-based testing (`tests/pbt/test_auth_url_guards.py::test_an_exact_pattern_matches_only_itself`).",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6689",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-23T00:22:57Z"
+}

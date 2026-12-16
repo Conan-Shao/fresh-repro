@@ -1,0 +1,42 @@
+{
+ "number": 6994,
+ "title": "Single-tool bulk calls reject valid nested JSON arguments",
+ "body": "### What happened?\n\n`BulkToolCaller.call_tool_bulk` rejects nested JSON arguments before invoking the target tool. The same arguments work directly and through the sibling `call_tools_bulk` helper. I expected the single-tool bulk helper to accept the target's normal JSON argument dictionaries, including arrays and objects.\n\n### Example Code\n\n```python\nimport asyncio\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.contrib.bulk_tool_caller import BulkToolCaller\n\nserver = FastMCP(\"bulk\")\n\n@server.tool\ndef total(values: list[int]) -> int:\n    return sum(values)\n\nBulkToolCaller().register_tools(server)\n\nasync def main():\n    async with Client(server) as client:\n        print((await client.call_tool(\"total\", {\"values\": [1, 2]})).data)\n        await client.call_tool(\"call_tool_bulk\", {\n            \"tool\": \"total\", \"tool_arguments\": [{\"values\": [1, 2]}]\n        })\n\nasyncio.run(main())\n```\n\nThe direct call returns 3. The bulk call fails with scalar-union validation errors on `values` instead of executing the same tool.\n\n### Version Information\n\nUpstream main a2d00ec383679cb42ad6ad76d9632e3cfbfc7e01; MCP 2.3.0; Python 3.12.14; macOS arm64; real in-memory client.\n\n🤖 Prepared with OpenAI Codex. A focused fix and regression tests are ready.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6994",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8504551703,
+   "node_id": "LA_kwDONWxnec8AAAAB-ukpFw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/contrib",
+   "name": "contrib",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to community contributions in src/contrib/ directory.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-02T18:32:44Z"
+}

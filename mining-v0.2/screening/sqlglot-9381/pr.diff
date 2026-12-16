@@ -1,0 +1,64 @@
+diff --git a/sqlglot/parsers/materialize.py b/sqlglot/parsers/materialize.py
+index 0a2f10f577..fd603a02ec 100644
+--- a/sqlglot/parsers/materialize.py
++++ b/sqlglot/parsers/materialize.py
+@@ -10,7 +10,9 @@
+ class MaterializeParser(PostgresParser):
+     TYPED_LAMBDA_ARGS = True
+ 
+-    FUNCTIONS = {k: v for k, v in PostgresParser.FUNCTIONS.items() if k != "CARDINALITY"}
++    FUNCTIONS = {
++        k: v for k, v in PostgresParser.FUNCTIONS.items() if k not in ("CARDINALITY", "EVERY")
++    }
+ 
+     NO_PAREN_FUNCTION_PARSERS = {
+         **PostgresParser.NO_PAREN_FUNCTION_PARSERS,
+diff --git a/sqlglot/parsers/postgres.py b/sqlglot/parsers/postgres.py
+index c31bcd47c7..8a1447e591 100644
+--- a/sqlglot/parsers/postgres.py
++++ b/sqlglot/parsers/postgres.py
+@@ -148,6 +148,7 @@ class PostgresParser(parser.Parser):
+         "VERSION": exp.CurrentVersion.from_arg_list,
+         "DATE_TRUNC": build_timestamp_trunc,
+         "DIV": lambda args: exp.cast(binary_from_function(exp.IntDiv)(args), exp.DType.DECIMAL),
++        "EVERY": exp.LogicalAnd.from_arg_list,
+         "GENERATE_SERIES": _build_generate_series,
+         "GET_BIT": lambda args: exp.Getbit(
+             this=seq_get(args, 0), expression=seq_get(args, 1), zero_is_msb=True
+diff --git a/sqlglot/parsers/risingwave.py b/sqlglot/parsers/risingwave.py
+index 45fb834875..7e32a5e1ec 100644
+--- a/sqlglot/parsers/risingwave.py
++++ b/sqlglot/parsers/risingwave.py
+@@ -9,6 +9,8 @@
+ class RisingWaveParser(PostgresParser):
+     WRAPPED_TRANSFORM_COLUMN_CONSTRAINT = False
+ 
++    FUNCTIONS = {k: v for k, v in PostgresParser.FUNCTIONS.items() if k != "EVERY"}
++
+     PROPERTY_PARSERS = {
+         **PostgresParser.PROPERTY_PARSERS,
+         "ENCODE": lambda self: self._parse_encode_property(),
+diff --git a/tests/dialects/test_postgres.py b/tests/dialects/test_postgres.py
+index d3dd881a80..bf2afc75a0 100644
+--- a/tests/dialects/test_postgres.py
++++ b/tests/dialects/test_postgres.py
+@@ -11,6 +11,19 @@ class TestPostgres(Validator):
+     maxDiff = None
+     dialect = "postgres"
+ 
++    def test_every(self):
++        self.validate_all(
++            "SELECT EVERY(TRUE)",
++            write={"postgres": "SELECT BOOL_AND(TRUE)", "doris": "SELECT MIN(TRUE)"},
++        )
++        for dialect, kind in (
++            ("materialize", exp.Anonymous),
++            ("redshift", exp.LogicalAnd),
++            ("risingwave", exp.Anonymous),
++        ):
++            with self.subTest(dialect=dialect):
++                self.assertIsInstance(parse_one("EVERY(TRUE)", read=dialect), kind)
++
+     def test_string_agg_spark_versions(self):
+         for ordering, null_key, sort_direction in (
+             ("ASC NULLS FIRST", "", ""),

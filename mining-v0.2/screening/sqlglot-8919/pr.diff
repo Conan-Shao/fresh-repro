@@ -1,0 +1,158 @@
+diff --git a/sqlglot/expressions/properties.py b/sqlglot/expressions/properties.py
+index 6e4f6b6b27..53c0235e96 100644
+--- a/sqlglot/expressions/properties.py
++++ b/sqlglot/expressions/properties.py
+@@ -338,6 +338,10 @@ class OnCommitProperty(Property):
+     arg_types = {"delete": False}
+ 
+ 
++class OptionsProperty(Property):
++    arg_types = {"expressions": True}
++
++
+ class PartitionedByProperty(Property):
+     arg_types = {"this": True}
+ 
+diff --git a/sqlglot/generator.py b/sqlglot/generator.py
+index 6c0d1dd3ff..e3cac9b933 100644
+--- a/sqlglot/generator.py
++++ b/sqlglot/generator.py
+@@ -784,6 +784,7 @@ class Generator:
+         exp.NoPrimaryIndexProperty: exp.Properties.Location.POST_EXPRESSION,
+         exp.OnProperty: exp.Properties.Location.POST_SCHEMA,
+         exp.OnCommitProperty: exp.Properties.Location.POST_EXPRESSION,
++        exp.OptionsProperty: exp.Properties.Location.UNSUPPORTED,
+         exp.Order: exp.Properties.Location.POST_SCHEMA,
+         exp.OutputModelProperty: exp.Properties.Location.POST_SCHEMA,
+         exp.PartitionedByProperty: exp.Properties.Location.POST_WITH,
+diff --git a/sqlglot/generators/spark2.py b/sqlglot/generators/spark2.py
+index ceec4216ef..34fa0e2c5e 100644
+--- a/sqlglot/generators/spark2.py
++++ b/sqlglot/generators/spark2.py
+@@ -142,6 +142,7 @@ class Spark2Generator(HiveGenerator):
+         exp.AutoIncrementProperty: exp.Properties.Location.UNSUPPORTED,
+         exp.CharacterSetProperty: exp.Properties.Location.UNSUPPORTED,
+         exp.CollateProperty: exp.Properties.Location.UNSUPPORTED,
++        exp.OptionsProperty: exp.Properties.Location.POST_SCHEMA,
+     }
+ 
+     TS_OR_DS_EXPRESSIONS: t.ClassVar = (
+@@ -272,6 +273,9 @@ def fileformatproperty_sql(self, expression: exp.FileFormatProperty) -> str:
+ 
+         return f"USING {expression.name.upper()}"
+ 
++    def optionsproperty_sql(self, expression: exp.OptionsProperty) -> str:
++        return f"OPTIONS ({self.expressions(expression, flat=True)})"
++
+     def altercolumn_sql(self, expression: exp.AlterColumn) -> str:
+         if expression.args.get("exists"):
+             self.unsupported("ALTER COLUMN IF EXISTS is not supported by this dialect")
+diff --git a/sqlglot/parser.py b/sqlglot/parser.py
+index c23a02ffc6..499fcbdd1f 100644
+--- a/sqlglot/parser.py
++++ b/sqlglot/parser.py
+@@ -3030,12 +3030,12 @@ def _parse_property(self) -> exp.Expr | list[exp.Expr] | None:
+         return self._parse_key_value_property()
+ 
+     def _parse_key_value_property(
+-        self, parse_value: t.Callable[[], exp.Expr | None] | None = None
++        self, parse_value: t.Callable[[], exp.Expr | None] | None = None, optional: bool = False
+     ) -> exp.Property | None:
+         index = self._index
+-        key = self._parse_column()
++        key = (self._parse_string() if optional else None) or self._parse_column()
+ 
+-        if not self._match(TokenType.EQ):
++        if not self._match(TokenType.EQ) and not optional:
+             self._retreat(index)
+             return None
+ 
+diff --git a/sqlglot/parsers/spark2.py b/sqlglot/parsers/spark2.py
+index 4f01a9d9c7..9f974a829f 100644
+--- a/sqlglot/parsers/spark2.py
++++ b/sqlglot/parsers/spark2.py
+@@ -120,6 +120,19 @@ class Spark2Parser(HiveParser):
+         "SHUFFLE_REPLICATE_NL": lambda self: self._parse_join_hint("SHUFFLE_REPLICATE_NL"),
+     }
+ 
++    def _parse_property(self) -> exp.Expr | list[exp.Expr] | None:
++        if self._match_text_seq("OPTIONS", "(", advance=False):
++            self._advance()
++            return self.expression(
++                exp.OptionsProperty(
++                    expressions=self._parse_wrapped_csv(
++                        lambda: self._parse_key_value_property(optional=True)
++                    )
++                )
++            )
++
++        return super()._parse_property()
++
+     def _parse_drop_column(self) -> exp.Drop | exp.Command | None:
+         if not self._match_text_seq("DROP", "COLUMNS"):
+             return super()._parse_drop_column()
+diff --git a/tests/dialects/test_spark.py b/tests/dialects/test_spark.py
+index 854b96f84c..4f9d8ba45a 100644
+--- a/tests/dialects/test_spark.py
++++ b/tests/dialects/test_spark.py
+@@ -9,6 +9,60 @@
+ class TestSpark(Validator):
+     dialect = "spark"
+ 
++    def test_create_table_options(self):
++        sql = "CREATE TABLE t (a INT) USING PARQUET OPTIONS ('path'='s3://b/t')"
++        dialects = ("spark2", "spark", "databricks")
++        for key in ("path", "'path'", "`path`"):
++            for separator in ("=", ""):
++                with self.subTest(key=key, separator=separator):
++                    self.validate_all(
++                        sql,
++                        read=dict.fromkeys(
++                            dialects,
++                            f"CREATE TABLE t (a INT) USING parquet OPTIONS ({key} {separator} 's3://b/t')",
++                        ),
++                        write={**dict.fromkeys(dialects, sql), "hive": UnsupportedError},
++                    )
++        expression = self.validate_identity(sql)
++        self.assertIsInstance(expression, exp.Create)
++        options = expression.find(exp.OptionsProperty)
++        self.assertIsNotNone(options)
++        self.assertEqual(
++            options.expressions,
++            [exp.Property(this=exp.Literal.string("path"), value=exp.Literal.string("s3://b/t"))],
++        )
++
++        self.validate_identity(
++            "CREATE TABLE t (a INT) USING CSV "
++            "OPTIONS (header = TRUE, maxColumns = 10, sep = '|') "
++            "TBLPROPERTIES ('purpose' = 'test')",
++            "CREATE TABLE t (a INT) USING CSV "
++            "OPTIONS ('header'=TRUE, 'maxColumns'=10, 'sep'='|') "
++            "TBLPROPERTIES ('purpose'='test')",
++        )
++        self.validate_identity(
++            "CREATE TABLE t USING PARQUET "
++            "OPTIONS ('parquet.bloom.filter.enabled'='true') AS SELECT 1 AS a"
++        )
++        self.validate_all(
++            "CREATE TABLE t (a INT) USING CSV "
++            "OPTIONS ('header'=TRUE, 'maxColumns'=10, 'sep'='|') "
++            "TBLPROPERTIES ('options'='v')",
++            read=dict.fromkeys(
++                dialects,
++                "CREATE TABLE t (a INT) USING CSV "
++                "OPTIONS ('header' TRUE, maxColumns 10, 'sep' '|') "
++                "TBLPROPERTIES (options='v')",
++            ),
++        )
++        self.validate_all(
++            "CREATE TABLE t (a INT) USING PARQUET TBLPROPERTIES ('options'='v')",
++            read=dict.fromkeys(
++                dialects,
++                "CREATE TABLE t (a INT) USING PARQUET TBLPROPERTIES (options='v')",
++            ),
++        )
++
+     def test_string_escapes(self):
+         self.validate_identity(r"'\U0001F600'", "'\U0001f600'")
+         self.validate_identity(r"r'\u0041\101\z'", r"'\\u0041\\101\\z'")

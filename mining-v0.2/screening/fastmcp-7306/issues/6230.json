@@ -1,0 +1,42 @@
+{
+ "number": 6230,
+ "title": "Gemini discovery selects user server over same-name workspace server",
+ "body": "On main `588297eb`, defining the same Gemini MCP name in user and workspace settings makes FastMCP select the user endpoint. [Gemini documents workspace precedence](https://geminicli.com/docs/cli/enterprise/).\n\n`~/.gemini/settings.json`:\n```json\n{\"mcpServers\":{\"weather\":{\"httpUrl\":\"https://user.example/mcp\"}}}\n```\n\n`<workspace>/.gemini/settings.json`:\n```json\n{\"mcpServers\":{\"weather\":{\"httpUrl\":\"https://project.example/mcp\"}}}\n```\n\nRun from the workspace:\n```python\nfrom pathlib import Path\nfrom fastmcp.cli.discovery import resolve_name\n\nprint(resolve_name(\"gemini:weather\", Path.cwd()).url)\n```\n\nActual: `https://user.example/mcp`. Expected: `https://project.example/mcp`. Bare `weather` also raises ambiguity when Gemini is the only configured source. No endpoint is contacted by this reproduction.\n\nPrepared with Codex.",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6230",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-02T14:15:15Z"
+}

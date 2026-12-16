@@ -1,0 +1,31 @@
+{
+ "number": 5802,
+ "title": "[Bug] render_prompt rejects non-string arguments on the default (middleware) path",
+ "body": "## Summary\n\n`FastMCP.render_prompt()` accepts `arguments: dict[str, Any]` (matching its signature, the core renderer, and the client's `get_prompt`), but on the default path (middleware enabled) it builds the wire-shaped `GetPromptRequestParams` straight from the caller's dict — and the SDK types that field as `dict[str, str] | None`. Any non-string argument value therefore raises a raw `pydantic` `ValidationError` from inside `server.py` before any middleware runs:\n\n- `on_get_prompt` / `on_message` middleware hooks never fire for that request,\n- `mask_error_details` is bypassed (the raw pydantic error text is what a client sees),\n- while `render_prompt(..., run_middleware=False)` — the exact same call with the same arguments — succeeds.\n\nThe client counterpart already serializes arguments for this exact reason (`fastmcp/client/mixins/prompts.py`): strings pass through, other values are JSON-encoded. `PromptsAsTools` (which calls `render_prompt` internally) and `Context.get_prompt` hit the same branch, so a tool that forwards structured arguments to a prompt fails the same way.\n\n## Repro\n\n```python\nimport asyncio\n\nfrom fastmcp import FastMCP\nfrom fastmcp.prompts import prompt\n\n\n@prompt\ndef greet(name: str, times: int) -> str:\n    return f\"hi {name} \" * times\n\n\nmcp = FastMCP(\"repro\")\nmcp.add_prompt(greet)\n\n\nasync def main() -> None:\n    # same call, both paths — default (middleware) first:\n    direct = await mcp.render_prompt(\"greet\", {\"name\": \"bob\", \"times\": 3})\n    print(\"default path:\", direct.messages[0].content.text)\n\n    core = await mcp.render_prompt(\n        \"greet\", {\"name\": \"bob\", \"times\": 3}, run_middleware=False\n    )\n    print(\"run_middleware=False:\", core.messages[0].content.text)\n\n\nasyncio.run(main())\n```\n\nOutput on current `main` (commit `7f3c53e`):\n\n```\nTraceback (most recent call last):\n  ...\npydantic_core._pydantic_core.ValidationError: 1 validation error for GetPromptRequestParams\narguments.times\n  Input should be a valid string [type=string_type, input_value=3, input_type=int]\n```\n\n(raised at `fastmcp_slim/fastmcp/server/server.py:1722` on the middleware branch; the `run_middleware=False` call renders fine — `hi bob hi bob hi bob `.)\n\nIn-process this is a crash: the raw `pydantic_core.ValidationError` escapes even with `mask_error_details=True`, naming the internal `GetPromptRequestParams` model. Over a live server, a direct `prompts/get` with non-string arguments is rejected even earlier, at protocol validation (a generic invalid-params error); the wire-reachable variant is a `get_prompt` tool call through `PromptsAsTools` with typed arguments, which returns an error result wrapping that same raw `ValidationError` text while the prompt-level middleware (`on_get_prompt`) is silently skipped for the call.\n\nSerializing the arguments in the middleware branch the way the client mixin does (strings pass through; other values JSON-encoded via `pydantic_core.to_json`, keeping the existing `{}`-vs-`None` distinction that the client collapses) makes the paths agree for every JSON-serializable value; the encoded strings round-trip back to the annotated types through `FunctionPrompt._convert_string_arguments`. Two corners follow the client/wire convention by design: a `str`-annotated argument given a non-string value renders its JSON text on the middleware path (while `run_middleware=False` still raises), and values `to_json` cannot serialize still fail before middleware. String-only inputs produce byte-identical messages.\n\n\n<!-- oss-candidate:88ae327063af983764d3b96f -->",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5802",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-17T23:22:38Z"
+}

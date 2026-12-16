@@ -1,0 +1,87 @@
+diff --git a/fastmcp_slim/fastmcp/client/sampling/handlers/anthropic.py b/fastmcp_slim/fastmcp/client/sampling/handlers/anthropic.py
+index 8ff6a7216c..e7c0741980 100644
+--- a/fastmcp_slim/fastmcp/client/sampling/handlers/anthropic.py
++++ b/fastmcp_slim/fastmcp/client/sampling/handlers/anthropic.py
+@@ -410,7 +410,8 @@ def _convert_tool_choice_to_anthropic(
+         Returns None for "none" mode, signaling that tools should be omitted
+         from the request entirely (Anthropic doesn't have an explicit "none" option).
+         """
+-        if tool_choice.mode == "auto":
++        # `mode` is optional in the MCP schema; an omitted mode means "auto".
++        if tool_choice.mode in ("auto", None):
+             return ToolChoiceAutoParam(type="auto")
+         elif tool_choice.mode == "required":
+             return ToolChoiceAnyParam(type="any")
+diff --git a/fastmcp_slim/fastmcp/client/sampling/handlers/openai.py b/fastmcp_slim/fastmcp/client/sampling/handlers/openai.py
+index ad891db89b..eb8332eea4 100644
+--- a/fastmcp_slim/fastmcp/client/sampling/handlers/openai.py
++++ b/fastmcp_slim/fastmcp/client/sampling/handlers/openai.py
+@@ -456,7 +456,8 @@ def _convert_tool_choice_to_openai(
+         tool_choice: ToolChoice,
+     ) -> ChatCompletionToolChoiceOptionParam:
+         """Convert MCP tool_choice to OpenAI format."""
+-        if tool_choice.mode == "auto":
++        # `mode` is optional in the MCP schema; an omitted mode means "auto".
++        if tool_choice.mode in ("auto", None):
+             return "auto"
+         elif tool_choice.mode == "required":
+             return "required"
+diff --git a/tests/client/sampling/handlers/test_anthropic_handler.py b/tests/client/sampling/handlers/test_anthropic_handler.py
+index da833dd0d2..b5f1042b32 100644
+--- a/tests/client/sampling/handlers/test_anthropic_handler.py
++++ b/tests/client/sampling/handlers/test_anthropic_handler.py
+@@ -19,6 +19,7 @@
+     SamplingMessage,
+     TextContent,
+     TextResourceContents,
++    ToolChoice,
+     ToolResultContent,
+     ToolUseContent,
+ )
+@@ -348,6 +349,12 @@ def test_convert_tool_choice_none():
+     assert result is None
+ 
+ 
++def test_convert_tool_choice_without_mode_defaults_to_auto():
++    """`mode` is optional in the MCP schema; leaving it out means auto."""
++    result = AnthropicSamplingHandler._convert_tool_choice_to_anthropic(ToolChoice())
++    assert result == {"type": "auto"}
++
++
+ def test_convert_tool_choice_unknown_raises():
+     with pytest.raises(ValueError, match="Unsupported tool_choice mode"):
+         AnthropicSamplingHandler._convert_tool_choice_to_anthropic(
+diff --git a/tests/client/sampling/handlers/test_openai_handler.py b/tests/client/sampling/handlers/test_openai_handler.py
+index 9d947bb39c..fed877061c 100644
+--- a/tests/client/sampling/handlers/test_openai_handler.py
++++ b/tests/client/sampling/handlers/test_openai_handler.py
+@@ -13,6 +13,7 @@
+     SamplingMessage,
+     TextContent,
+     TextResourceContents,
++    ToolChoice,
+     ToolResultContent,
+     ToolUseContent,
+ )
+@@ -444,6 +445,21 @@ def test_chat_completion_to_create_message_result_maps_stop_reason(
+     assert result.stop_reason == expected
+ 
+ 
++@pytest.mark.parametrize(
++    ("tool_choice", "expected"),
++    [
++        (ToolChoice(mode="auto"), "auto"),
++        (ToolChoice(mode="required"), "required"),
++        (ToolChoice(mode="none"), "none"),
++        # `mode` is optional in the MCP schema; leaving it out means auto.
++        (ToolChoice(), "auto"),
++    ],
++    ids=["auto", "required", "none", "omitted"],
++)
++def test_convert_tool_choice_to_openai(tool_choice: ToolChoice, expected: str):
++    assert OpenAISamplingHandler._convert_tool_choice_to_openai(tool_choice) == expected
++
++
+ def test_convert_messages_raises_on_unsupported_content_type():
+     """Unsupported content types should raise ValueError.
+ 

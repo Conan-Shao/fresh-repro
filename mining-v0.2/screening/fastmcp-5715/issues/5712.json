@@ -1,0 +1,20 @@
+{
+ "number": 5712,
+ "title": "Code Mode Search: default_limit=None documented as \"no limit\" but silently caps results at 50; per-call limit above 50 is also capped",
+ "body": "### What happened?\n\n`Search` in the Code Mode transform documents its `default_limit` parameter as: *\"Maximum number of results to return. The LLM can override this per call. `None` means no limit.\"* (`fastmcp_slim/fastmcp/experimental/transforms/code_mode.py`)\n\nWith the default `default_limit=None`, the default BM25-backed search caps results at 50 even when more tools match: searching a catalog of 60 matching tools returns `\"50 of 60 tools:\"`. A per-call `limit` above 50 is also capped at 50.\n\nPassing a custom `search_fn` with the same `default_limit=None` returns all matching tools, so the cap only affects the default search path.\n\nExpected: with `default_limit=None` all matching tools are returned (as documented, and as the custom `search_fn` path does), and a per-call `limit` above 50 is honored.\n\n### Example Code\n\n```python\nimport asyncio\n\nfrom fastmcp.experimental.transforms.code_mode import Search\nfrom fastmcp.tools import Tool\n\n\ndef make_tool(i: int) -> Tool:\n    async def add_one(x: int) -> int:\n        \"\"\"Add one to x.\"\"\"\n        return x + 1\n\n    return Tool.from_function(fn=add_one, name=f\"add_{i:02d}\")\n\n\nasync def main():\n    tools = [make_tool(i) for i in range(60)]\n\n    async def get_catalog(ctx=None):\n        return tools\n\n    # default_limit=None -> documented as \"no limit\"\n    result = await Search()(get_catalog).run({\"query\": \"add\"})\n    print(result.content[0].text.splitlines()[0])\n    # Actual:   \"50 of 60 tools:\"\n    # Expected: \"- add_00: Add one to x.\"  (all 60 matches, no cap)\n\n    # per-call limit above 50 is also capped\n    result = await Search()(get_catalog).run({\"query\": \"add\", \"limit\": 55})\n    print(result.content[0].text.splitlines()[0])\n    # Actual:   \"50 of 60 tools:\"\n    # Expected: \"55 of 60 tools:\"\n\n\nasyncio.run(main())\n```\n\n### Version Information\n\n```\nFastMCP version: 0.0.1.dev53+e2fcc412 (installed from main @ e2fcc412)\nMCP version: 2.0.0\nPython version: 3.12.14\nPlatform: macOS-26.6.2-arm64-arm-64bit\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5712",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-12T20:44:51Z"
+}

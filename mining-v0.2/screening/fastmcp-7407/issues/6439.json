@@ -1,0 +1,53 @@
+{
+ "number": 6439,
+ "title": "call_tool(version=...) with a PEP 440-equivalent spelling silently skips result validation and hydration",
+ "body": "### What happened?\\n\\nWhen `Client.call_tool(name, version=...)` pins a version by a PEP 440-equivalent spelling (`\"1\"` for a listed `\"1.0\"`, or `\"v1.0\"`), the server runs exactly the listed version — `VersionSpec` matching is PEP 440-normalized and v-prefix insensitive — but the client compares the pinned version against the listed version with plain string equality. The comparison fails, so two things silently change for that call:\\n\\n1. **Output-schema hydration is skipped**: `.data` comes back as the raw `structured_content` dictionary instead of being coerced through the advertised schema (`fastmcp_slim/fastmcp/client/mixins/tools.py`, `_parse_call_tool_result`).\\n2. **Result revalidation is skipped**: a result that does not conform to the advertised schema passes without the usual `Invalid structured content` error (`fastmcp_slim/fastmcp/client/transports/base.py`, `validate_tool_result`).\\n\\n### Reproduction\\n\\n```python\\nfrom fastmcp import Client, FastMCP\\n\\nmcp = FastMCP()\\n\\n@mcp.tool(version=\"1.0\", output_schema={\"type\": \"object\", \"properties\": {\"n\": {\"type\": \"integer\"}}, \"required\": [\"n\"]})\\ndef get_number() -> dict:\\n    return {\"n\": 7}\\n\\nasync def main():\\n    async with Client(mcp) as client:\\n        print(type((await client.call_tool(\"get_number\", {})).data))            # Root (typed)\\n        print(type((await client.call_tool(\"get_number\", {}, version=\"1.0\")).data))  # Root (typed)\\n        print(type((await client.call_tool(\"get_number\", {}, version=\"1\")).data))    # dict — hydration skipped\\n        print(type((await client.call_tool(\"get_number\", {}, version=\"v1.0\")).data)) # dict — hydration skipped\\n```\\n\\nObserved: `Root`, `Root`, `dict`, `dict`. Expected: the server resolves all four spellings to the listed `1.0` tool, so all four should hydrate and validate identically.\\n\\n### Expected\\n\\nThe pinned-version comparison should use the same PEP 440-normalized matching the server uses (`parse_version_key` / `VersionSpec(eq=...)`), so equivalent spellings of the listed version keep hydration and validation.\\n\\n### Context\\n\\nFound by code inspection of the versioned-call path (with AI assistance); the repro above was run against current main.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6439",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11739863688,
+   "node_id": "LA_kwDONWxnec8AAAACu8AaiA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/low-priority",
+   "name": "low-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-10T21:33:50Z"
+}

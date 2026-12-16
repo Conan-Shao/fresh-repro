@@ -1,0 +1,8 @@
+{
+ "number": 9458,
+ "title": "ClickHouse: dateDiff unit abbreviations ('m', 'q', 'yy', 'wk', 'n') are kept raw instead of read as their units",
+ "body": "The ClickHouse dialect keeps `dateDiff`'s abbreviated units as written instead of the units they stand for, so `'m'` (month in ClickHouse) ends up as a unit `M`:\n\n```python\nimport sqlglot\n\nfor unit in [\"m\", \"mm\", \"q\", \"yy\", \"wk\", \"n\", \"month\"]:\n    tree = sqlglot.parse_one(f\"SELECT dateDiff('{unit}', a, b)\", read=\"clickhouse\").expressions[0]\n    print(unit, tree.args[\"unit\"])\n# m M\n# mm MM\n# q Q\n# yy YY\n# wk WK\n# n N\n# month MONTH\n\nsqlglot.transpile(\"SELECT dateDiff('m', a, b)\", read=\"clickhouse\", write=\"clickhouse\")\n# ['SELECT DATE_DIFF(M, a, b)']\n```\n\n**Expected:** each abbreviation reads as the unit ClickHouse defines for it:\n\n| ClickHouse spellings | Unit |\n|---|---|\n| `minute`, `minutes`, `mi`, `n` | MINUTE |\n| `month`, `months`, `mm`, `m` | MONTH |\n| `quarter`, `quarters`, `qq`, `q` | QUARTER |\n| `week`, `weeks`, `wk`, `ww` | WEEK |\n| `year`, `years`, `yyyy`, `yy` | YEAR |\n\nThe full-name form (`'month'`) already reads as `MONTH`. With the abbreviations kept raw, ClickHouse's month comes out as `M`, which the base `DATE_PART_MAPPING` reads as `MINUTE`.\n\nDocs: https://clickhouse.com/docs/reference/functions/regular-functions/date-time-functions (`dateDiff`, the `unit` argument).\n\nChecked on `main` (ae43b84). I used an LLM (Claude) to help narrow this down and write it up.\n",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9458",
+ "labels": [],
+ "created_at": "2026-12-01T13:57:55Z"
+}

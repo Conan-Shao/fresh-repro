@@ -1,0 +1,31 @@
+{
+ "number": 6023,
+ "title": "Client(config, init_timeout=N) does not bound backend connects in a multi-server MCPConfig",
+ "body": "With a single-server MCPConfig, `init_timeout` bounds the handshake and a server that never answers fails with \"Failed to initialize server session\". With a multi-server config it has no effect on the backends: each one connects with the default unbounded timeout, and all of them connect before the outer client's own init timeout starts. A backend that starts but never completes the handshake therefore blocks the connect until its process exits, and the healthy backends in the same config are held up with it, instead of the stuck one being skipped after `init_timeout` as an unreachable backend is.\n\nThis affects anyone passing `init_timeout` to a `Client` built from a multi-server `mcp.json` or dict, for example when one of several stdio servers hangs on startup.\n\n```python\nimport asyncio\nimport sys\nimport time\n\nfrom fastmcp import Client\n\nGOOD = \"from fastmcp import FastMCP; FastMCP('good').run()\"\nSTUCK = \"import time; time.sleep(60)\"  # starts, but never answers the handshake\n\nconfig = {\n    \"mcpServers\": {\n        \"good\": {\"command\": sys.executable, \"args\": [\"-c\", GOOD]},\n        \"stuck\": {\"command\": sys.executable, \"args\": [\"-c\", STUCK]},\n    }\n}\n\n\nasync def main() -> None:\n    start = time.monotonic()\n    async with Client(config, init_timeout=30):\n        print(f\"connected after {time.monotonic() - start:.1f}s\")\n\n\nasyncio.run(main())\n```\n\nRun with `uv run python repro.py`.\n\nActual output:\n\n```\nconnected after 70.8s\n```\n\nExpected: the stuck backend is skipped with a logged warning after about 30 seconds and the client connects with the healthy backend's tools.\n\nThe cause is that `_create_proxy` builds each backend `StatefulProxyClient` without an `init_timeout`, so it falls back to the unbounded `settings.client_init_timeout`.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6023",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-25T15:33:27Z"
+}

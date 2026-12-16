@@ -1,0 +1,42 @@
+{
+ "number": 6861,
+ "title": "Sampling handlers drop AudioContent nested in tool results",
+ "body": "### What happened?\n\nA sampling tool result that contains AudioContent is accepted, but the audio is omitted.\n\nAnthropicSamplingHandler turns an audio-only ToolResultContent into a tool_result whose content is an empty string. Text plus audio keeps the text and drops the audio. OpenAISamplingHandler does the same: the tool message keeps the caption and the audio is gone. An image in that same OpenAI tool result raises ValueError instead.\n\nI expected the audio to be forwarded when the provider can take it, or a clear error when it cannot. GoogleGenaiSamplingHandler already raises Unsupported tool result content type for audio.\n\n### Example Code\n\n```Python\nfrom fastmcp.client.sampling.handlers.anthropic import AnthropicSamplingHandler\nfrom fastmcp.client.sampling.handlers.openai import OpenAISamplingHandler\nfrom mcp_types import (\n    AudioContent,\n    SamplingMessage,\n    TextContent,\n    ToolResultContent,\n    ToolUseContent,\n)\n\naudio = AudioContent(type=\"audio\", data=\"YWJj\", mime_type=\"audio/wav\")\ncaption = TextContent(type=\"text\", text=\"caption\")\ntool_use = ToolUseContent(type=\"tool_use\", id=\"c1\", name=\"speak\", input={})\n\ndef messages(result):\n    return [\n        SamplingMessage(role=\"assistant\", content=[tool_use]),\n        SamplingMessage(role=\"user\", content=result),\n    ]\n\naudio_only = ToolResultContent(\n    type=\"tool_result\", tool_use_id=\"c1\", content=[audio]\n)\nwith_caption = ToolResultContent(\n    type=\"tool_result\", tool_use_id=\"c1\", content=[caption, audio]\n)\n\nprint(\"anthropic audio-only:\")\nprint(AnthropicSamplingHandler._convert_to_anthropic_messages(messages(audio_only)))\nprint(\"anthropic text+audio:\")\nprint(AnthropicSamplingHandler._convert_to_anthropic_messages(messages(with_caption)))\nprint(\"openai text+audio:\")\nprint(OpenAISamplingHandler._convert_to_openai_messages(None, messages(with_caption)))\n```\n\n### Version Information\n\n```Text\nReproduced on main at a337640.\n\nFastMCP version:                                   0.0.1.dev1+a337640\nMCP version:                                                    2.3.0\nPython version:                                               3.12.15\nPlatform:                                   Windows-11-10.0.26200-SP0\nFastMCP root path: D:\\trae\\项目\\开源项目\\prefect-fastmcp\\fastmcp_slim\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6861",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-27T02:07:55Z"
+}

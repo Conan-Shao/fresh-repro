@@ -1,0 +1,156 @@
+diff --git a/fastmcp_slim/fastmcp/utilities/openapi/director.py b/fastmcp_slim/fastmcp/utilities/openapi/director.py
+index d0405b477c..ba45a44ebc 100644
+--- a/fastmcp_slim/fastmcp/utilities/openapi/director.py
++++ b/fastmcp_slim/fastmcp/utilities/openapi/director.py
+@@ -21,6 +21,9 @@
+ 
+ _MAX_PATH_DECODINGS = 32
+ _PATH_TEMPLATE_PARAM = re.compile(r"\{([^{}]+)\}")
++# RFC 6265 cookie-octets left as-is in a cookie value (`%` is not, so the
++# encoding stays unambiguous). Everything else is percent-encoded.
++_COOKIE_SAFE = "!#$&'()*+-./:<=>?@[]^_`{|}~"
+ 
+ 
+ def _query_scalar_to_str(value: Any) -> str:
+@@ -661,7 +664,10 @@ def _serialize_cookie_params(
+                     for key, item in value.items():
+                         pairs.append(
+                             (
+-                                _query_scalar_to_str(key),
++                                quote(
++                                    _query_scalar_to_str(key),
++                                    safe=_COOKIE_SAFE.replace("=", ""),
++                                ),
+                                 self._cookie_scalar_to_str(name, item),
+                             )
+                         )
+@@ -693,23 +699,27 @@ def _serialize_cookie_params(
+ 
+     @staticmethod
+     def _cookie_scalar_to_str(param_name: str, value: Any) -> str:
+-        """Serialize a cookie scalar, rejecting nested collection values."""
++        """Serialize a cookie scalar, percent-encoding it for the Cookie header.
++
++        RFC 6265 cookie values exclude `;`, `,`, `"`, `\\`, whitespace, controls
++        and non-ASCII, and OpenAPI's form style percent-encodes them. Without
++        this, a `;` in a tool argument would split the header and add cookies
++        the operation never declared.
++        """
+         if isinstance(value, dict | list | tuple):
+             raise ValueError(
+                 f"Cookie parameter '{param_name}' contains a nested "
+                 f"{type(value).__name__}; cookie form serialization supports "
+                 "only scalar values"
+             )
+-        return _query_scalar_to_str(value)
++        return quote(_query_scalar_to_str(value), safe=_COOKIE_SAFE)
+ 
+     @classmethod
+     def _cookie_joined_item(cls, param_name: str, value: Any) -> str:
+-        """Encode separators in a non-exploded cookie item so boundaries stay clear."""
+-        text = cls._cookie_scalar_to_str(param_name, value)
++        """Encode a non-exploded cookie item; `,` and `=` also separate items."""
+         return (
+-            text.replace("%", "%25")
++            cls._cookie_scalar_to_str(param_name, value)
+             .replace(",", "%2C")
+-            .replace(";", "%3B")
+             .replace("=", "%3D")
+         )
+ 
+diff --git a/tests/server/providers/openapi/test_openapi_features.py b/tests/server/providers/openapi/test_openapi_features.py
+index 9b63bbd1df..1b45a23f7d 100644
+--- a/tests/server/providers/openapi/test_openapi_features.py
++++ b/tests/server/providers/openapi/test_openapi_features.py
+@@ -1686,3 +1686,91 @@ def respond(request: httpx2.Request) -> httpx2.Response:
+                 for uri, path in expected_paths.items():
+                     result = (await mcp_client.read_resource(uri))[0]
+                     assert json.loads(result.text) == {"path": path}
++
++
++class TestCookieParameterEncoding:
++    """Cookie values are percent-encoded so a tool argument cannot add cookies."""
++
++    @staticmethod
++    async def _cookie_header(parameters, arguments):
++        import httpx2
++
++        from fastmcp import Client, FastMCP
++
++        spec = {
++            "openapi": "3.1.0",
++            "info": {"title": "t", "version": "1"},
++            "paths": {
++                "/items": {
++                    "get": {
++                        "operationId": "op",
++                        "parameters": parameters,
++                        "responses": {"200": {"description": "ok"}},
++                    }
++                }
++            },
++        }
++        seen = []
++
++        def handler(request):
++            seen.append(request.headers.get("cookie"))
++            return httpx2.Response(200, json={})
++
++        async with httpx2.AsyncClient(
++            transport=httpx2.MockTransport(handler), base_url="http://api"
++        ) as http:
++            async with Client(
++                FastMCP.from_openapi(openapi_spec=spec, client=http)
++            ) as c:
++                await c.call_tool("op", arguments)
++        return seen[-1]
++
++    async def test_semicolon_in_scalar_does_not_add_a_cookie(self):
++        header = await self._cookie_header(
++            [{"name": "session", "in": "cookie", "schema": {"type": "string"}}],
++            {"session": "abc; role=admin"},
++        )
++        assert header == "session=abc%3B%20role=admin"
++
++    async def test_non_ascii_scalar_is_encoded(self):
++        header = await self._cookie_header(
++            [{"name": "session", "in": "cookie", "schema": {"type": "string"}}],
++            {"session": "é"},
++        )
++        assert header == "session=%C3%A9"
++
++    async def test_base64_value_is_unchanged(self):
++        header = await self._cookie_header(
++            [{"name": "session", "in": "cookie", "schema": {"type": "string"}}],
++            {"session": "YWJj+/ZA=="},
++        )
++        assert header == "session=YWJj+/ZA=="
++
++    async def test_exploded_array_items_are_encoded(self):
++        header = await self._cookie_header(
++            [
++                {
++                    "name": "ids",
++                    "in": "cookie",
++                    "schema": {"type": "array", "items": {"type": "string"}},
++                }
++            ],
++            {"ids": ["a", "b; role=admin"]},
++        )
++        assert header == "ids=a; ids=b%3B%20role=admin"
++
++    async def test_exploded_object_keys_and_values_are_encoded(self):
++        header = await self._cookie_header(
++            [
++                {
++                    "name": "prefs",
++                    "in": "cookie",
++                    "schema": {
++                        "type": "object",
++                        "additionalProperties": {"type": "string"},
++                    },
++                }
++            ],
++            {"prefs": {"k; role=admin": "v;x"}},
++        )
++        assert header == "k%3B%20role%3Dadmin=v%3Bx"

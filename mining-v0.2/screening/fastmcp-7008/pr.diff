@@ -1,0 +1,153 @@
+diff --git a/docs/cli/client.mdx b/docs/cli/client.mdx
+index 0278fee67f..3cbee4cb20 100644
+--- a/docs/cli/client.mdx
++++ b/docs/cli/client.mdx
+@@ -158,7 +158,7 @@ When the watch ends, on Ctrl-C or after `--count` events, it prints the cursor i
+ `fastmcp discover` scans your machine for MCP servers configured in editors and tools. It checks these sources, listed with the source name you use in `--source` and `source:name`:
+ 
+ - **Claude Desktop** (`claude-desktop`) — `claude_desktop_config.json`
+-- **Claude Code** (`claude-code`) — `~/.claude.json`
++- **Claude Code** (`claude-code`) — `~/.claude.json` and `./.mcp.json`; local-scoped entries override shared project entries, which override user entries
+ - **Cursor** (`cursor`) — `.cursor/mcp.json` (walks up from current directory)
+ - **Gemini CLI** (`gemini`) — `~/.gemini/settings.json` and `.gemini/settings.json` in the current directory
+ - **Goose** (`goose`) — `~/.config/goose/config.yaml`
+diff --git a/fastmcp_slim/fastmcp/cli/discovery.py b/fastmcp_slim/fastmcp/cli/discovery.py
+index 4f62c55eeb..28934ace69 100644
+--- a/fastmcp_slim/fastmcp/cli/discovery.py
++++ b/fastmcp_slim/fastmcp/cli/discovery.py
+@@ -171,21 +171,22 @@ def _scan_claude_desktop() -> list[DiscoveredServer]:
+ 
+ 
+ def _scan_claude_code(start_dir: Path) -> list[DiscoveredServer]:
+-    """Scan ``~/.claude.json`` for global and project-scoped MCP servers."""
++    """Scan Claude Code's user, shared project, and local MCP server scopes."""
++    shared_results = _parse_mcp_config(start_dir.resolve() / ".mcp.json", "claude-code")
+     path = Path.home() / ".claude.json"
+     try:
+         text = path.read_text(encoding="utf-8")
+     except OSError:
+-        return []
++        return shared_results
+ 
+     try:
+         data: dict[str, Any] = json.loads(text)
+     except json.JSONDecodeError as exc:
+         logger.warning("Invalid JSON in %s: %s", path, exc)
+-        return []
++        return shared_results
+ 
+     if not isinstance(data, dict):
+-        return []
++        return shared_results
+ 
+     global_results: list[DiscoveredServer] = []
+     project_results: list[DiscoveredServer] = []
+@@ -230,13 +231,15 @@ def _scan_claude_code(start_dir: Path) -> list[DiscoveredServer]:
+                         )
+                     )
+ 
+-    # Claude Code's project-local entries override same-name user entries.
+-    # Returning both under the same qualified name makes the CLI ambiguous and
+-    # would otherwise select the lower-priority user definition.
++    # Local entries override shared project entries, which override user entries.
+     project_names = {server.name for server in project_results}
+-    return [
+-        server for server in global_results if server.name not in project_names
+-    ] + project_results
++    shared_names = {server.name for server in shared_results}
++    overridden_names = project_names | shared_names
++    return (
++        [server for server in global_results if server.name not in overridden_names]
++        + [server for server in shared_results if server.name not in project_names]
++        + project_results
++    )
+ 
+ 
+ def _is_same_project_dir(stored: str, resolved_start: Path) -> bool:
+diff --git a/tests/cli/test_claude_shared_discovery.py b/tests/cli/test_claude_shared_discovery.py
+new file mode 100644
+index 0000000000..c9dc087892
+--- /dev/null
++++ b/tests/cli/test_claude_shared_discovery.py
+@@ -0,0 +1,81 @@
++import json
++from pathlib import Path
++
++import pytest
++
++from fastmcp.cli.discovery import _scan_claude_code, resolve_name
++from fastmcp.client.transports import StreamableHttpTransport
++
++
++def write_config(path: Path, servers: dict[str, dict]) -> None:
++    path.parent.mkdir(parents=True, exist_ok=True)
++    path.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
++
++
++@pytest.mark.parametrize("user_config", [None, "{bad", "[]", "{}"])
++def test_shared_claude_config_without_user_entries(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, user_config: str | None
++) -> None:
++    home = tmp_path / "home"
++    home.mkdir()
++    project = tmp_path / "project"
++    shared_path = project / ".mcp.json"
++    write_config(shared_path, {"shared": {"type": "http", "url": "http://shared/mcp"}})
++    if user_config is not None:
++        (home / ".claude.json").write_text(user_config, encoding="utf-8")
++    monkeypatch.setattr("fastmcp.cli.discovery.Path.home", lambda: home)
++
++    (server,) = _scan_claude_code(project)
++    assert server.name == "shared"
++    assert server.source == "claude-code"
++    assert server.config_path == shared_path
++    transport = resolve_name("claude-code:shared", start_dir=project)
++    assert isinstance(transport, StreamableHttpTransport)
++    assert transport.url == "http://shared/mcp"
++
++
++@pytest.mark.parametrize("local_override", [False, True])
++def test_claude_scope_precedence(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, local_override: bool
++) -> None:
++    home = tmp_path / "home"
++    home.mkdir()
++    project = tmp_path / "project"
++    shared_path = project / ".mcp.json"
++    write_config(
++        shared_path,
++        {
++            "shared-only": {"type": "http", "url": "http://shared/mcp"},
++            "same": {"type": "http", "url": "http://shared/mcp"},
++        },
++    )
++    data = {
++        "mcpServers": {
++            "user-only": {"type": "http", "url": "http://user/mcp"},
++            "same": {"type": "http", "url": "http://user/mcp"},
++        },
++        "projects": {
++            str(project.resolve()): {
++                "mcpServers": (
++                    {"same": {"type": "http", "url": "http://local/mcp"}}
++                    if local_override
++                    else {}
++                )
++            }
++        },
++    }
++    user_path = home / ".claude.json"
++    user_path.write_text(json.dumps(data), encoding="utf-8")
++    monkeypatch.setattr("fastmcp.cli.discovery.Path.home", lambda: home)
++
++    servers = _scan_claude_code(project)
++    assert {server.name for server in servers} == {"user-only", "shared-only", "same"}
++    assert len(servers) == 3
++    assert all(server.source == "claude-code" for server in servers)
++    winner = next(server for server in servers if server.name == "same")
++    assert winner.config_path == (user_path if local_override else shared_path)
++    transport = resolve_name("claude-code:same", start_dir=project)
++    assert isinstance(transport, StreamableHttpTransport)
++    assert transport.url == (
++        "http://local/mcp" if local_override else "http://shared/mcp"
++    )

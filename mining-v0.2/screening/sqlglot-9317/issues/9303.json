@@ -1,0 +1,8 @@
+{
+ "number": 9303,
+ "title": "SQLite: day intervals on an expression of unknown type drop the time",
+ "body": "For an interval added to an expression of unknown type, the SQLite generator picks `DATE()` for day, week, month and year units, which drops the time of a value that holds a timestamp:\n\n```python\nimport sqlglot\nsqlglot.transpile(\"SELECT ts + INTERVAL 1 DAY FROM t\", read=\"duckdb\", write=\"sqlite\")\n# [\"SELECT DATE(ts, '1 DAY') FROM t\"]\n```\n\nWith `t.ts` holding `'2024-01-15 23:30:00'`, SQLite returns `'2024-01-16'`, while DuckDB (with `ts TIMESTAMP`) returns `2024-01-16 23:30:00`. Hour, minute and second units already use `DATETIME()`, which keeps the time.\n\nWithout type information the generator can't tell date text from timestamp text, so either choice is wrong for one of them. It may be safer to flag the unknown-type case as unsupported, unless the caller annotates types with a schema, in which case DATE and TIMESTAMP columns are already handled correctly.\n\nI found this while running BenchBox benchmarks on SQLite. The issue was drafted with Claude.\n",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9303",
+ "labels": [],
+ "created_at": "2026-11-21T15:41:43Z"
+}

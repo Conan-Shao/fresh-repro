@@ -1,0 +1,42 @@
+{
+ "number": 5098,
+ "title": "from_openapi: cookie parameters with array/object values send Python repr strings",
+ "body": "### What happened?\n\nWith FastMCP.from_openapi(), cookie parameters are stringified with str() before the request is built. Scalars are fine (verbose → verbose=true), but non-scalar values leak Python reprs into the Cookie header: an array-typed cookie sends session_tags=['a', 'b'] and an object-typed cookie sends prefs={'theme': 'dark'}.\n\nExpected per OpenAPI cookie rules (form style, the only style valid for cookies): arrays join with commas and objects alternate key/value pairs, e.g. session_tags=a,b; prefs=theme,dark. (The httpx cookies mapping cannot express repeated names, so explode=true necessarily collapses to the same single-string form.)\n\n#4897 fixed this class of bug for header/path parameters and treated cookies as safe because they \"are stringified\" — stringifying is only correct for scalars, so non-scalar cookies are still affected.\n\n### Example Code\n\n```Python\nimport asyncio\nimport json\n\nimport httpx2\nfrom fastmcp import FastMCP, Client\n\nSPEC = {\n    \"openapi\": \"3.1.0\",\n    \"info\": {\"title\": \"demo\", \"version\": \"1\"},\n    \"servers\": [{\"url\": \"http://test\"}],\n    \"paths\": {\n        \"/things\": {\n            \"get\": {\n                \"operationId\": \"list_things\",\n                \"parameters\": [\n                    {\n                        \"name\": \"session_tags\",\n                        \"in\": \"cookie\",\n                        \"schema\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}},\n                    },\n                    {\n                        \"name\": \"prefs\",\n                        \"in\": \"cookie\",\n                        \"schema\": {\n                            \"type\": \"object\",\n                            \"additionalProperties\": {\"type\": \"string\"},\n                        },\n                    },\n                ],\n                \"responses\": {\"200\": {\"description\": \"ok\"}},\n            }\n        }\n    },\n}\n\n\nasync def main() -> None:\n    seen: dict = {}\n\n    async def handler(request: httpx2.Request) -> httpx2.Response:\n        seen[\"cookie\"] = request.headers.get(\"cookie\")\n        return httpx2.Response(200, json={\"ok\": True})\n\n    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))\n    mcp = FastMCP.from_openapi(SPEC, client=client)\n\n    async with Client(mcp) as c:\n        await c.call_tool(\n            \"list_things\",\n            {\"session_tags\": [\"a\", \"b\"], \"prefs\": {\"theme\": \"dark\"}},\n        )\n\n    print(\"Cookie header sent:\", seen[\"cookie\"])\n    # Expected: session_tags=a,b; prefs=theme,dark\n    # Actual:   session_tags=['a', 'b']; prefs={'theme': 'dark'}\n\n\nif __name__ == \"__main__\":\n    asyncio.run(main())\n```\n\n### Version Information\n\n```Text\nFastMCP version: 4.0.3\nMCP version: 2.2.0\nPython version: 3.13.5\nPlatform: Windows-11-10.0.26200-SP0\n\nAlso verified against main (58d903c): the cookie serialization path is unchanged there, so the bug is present on the current main branch.\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5098",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11739863688,
+   "node_id": "LA_kwDONWxnec8AAAACu8AaiA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/low-priority",
+   "name": "low-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-09-13T12:52:13Z"
+}

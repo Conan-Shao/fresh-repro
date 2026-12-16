@@ -1,0 +1,8 @@
+{
+ "number": 2094,
+ "title": "Trailing comment removed from `as` imports with `combine_as_imports = true` and `force_single_line = true`",
+ "body": "#### Summary\r\n\r\nWith `combine_as_imports = true` and `force_single_line = true`, trailing comments are removed from lines with `as` imports.\r\n\r\n#### Versions\r\n\r\n```shell\r\nPython v3.11.0\r\nisort v5.12.0\r\n```\r\n\r\n#### Config\r\n\r\n```toml\r\n# pyproject.toml\r\ncombine_as_imports = true\r\nforce_single_line = true\r\n```\r\n\r\n#### Input\r\n\r\n```python\r\nfrom other_module import other_function  # type: ignore [import]  # pylint: disable=no-name-in-module\r\nfrom some_module import the_function as some_function  # type: ignore\r\nfrom some_other_module import another_function as yet_another_function  # type: ignore [import]  # pylint: disable=no-name-in-module\r\n```\r\n\r\n#### Expected output\r\n\r\nComments preserved\r\n\r\n#### Actual output\r\n\r\n```python\r\nfrom other_module import \\\r\n    other_function  # type: ignore [import]  # pylint: disable=no-name-in-module\r\nfrom some_module import the_function as some_function\r\nfrom some_other_module import another_function as yet_another_function\r\n```",
+ "html_url": "https://github.com/PyCQA/isort/issues/2094",
+ "labels": [],
+ "created_at": "2023-02-14T13:06:25Z"
+}

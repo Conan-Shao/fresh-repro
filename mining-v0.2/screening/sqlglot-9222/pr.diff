@@ -1,0 +1,115 @@
+diff --git a/sqlglot/generators/sqlite.py b/sqlglot/generators/sqlite.py
+index b46c7ae654..d8e8076a47 100644
+--- a/sqlglot/generators/sqlite.py
++++ b/sqlglot/generators/sqlite.py
+@@ -17,6 +17,7 @@
+     strposition_sql,
+ )
+ from sqlglot.generator import unsupported_args
++from sqlglot.parsers.sqlite import SQLITE_NOW
+ from sqlglot.tokens import TokenType
+ 
+ 
+@@ -266,6 +267,16 @@ def jsonextractscalar_sql(self, expression: exp.JSONExtractScalar) -> str:
+             return self.func("JSON_EXTRACT", expression.this, expression.expression)
+         return arrow_json_extract_sql(self, expression)
+ 
++    def attimezone_sql(self, expression: exp.AtTimeZone) -> str:
++        if expression == SQLITE_NOW:
++            # SQLite date functions accept 'now' directly and retain its milliseconds.
++            if expression.arg_key == "this" and isinstance(
++                expression.parent, (exp.Date, exp.TimeToStr)
++            ):
++                return "'now'"
++            return self.func("STRFTIME", "'%Y-%m-%d %H:%M:%f'", "'now'")
++        return super().attimezone_sql(expression)
++
+     def dateadd_sql(self, expression: exp.DateAdd) -> str:
+         modifier = expression.expression
+         unit = expression.args.get("unit")
+diff --git a/sqlglot/parsers/sqlite.py b/sqlglot/parsers/sqlite.py
+index 9eff4eb64a..212da48f85 100644
+--- a/sqlglot/parsers/sqlite.py
++++ b/sqlglot/parsers/sqlite.py
+@@ -8,18 +8,27 @@
+ from sqlglot.tokens import Token, TokenType
+ 
+ 
++SQLITE_NOW = exp.AtTimeZone(this=exp.CurrentTimestamp(), zone=exp.Literal.string("UTC"))
++
++
++def _build_time_value(value: exp.Expr | None, *, as_timestamp: bool = False) -> exp.Expr:
++    # https://www.sqlite.org/lang_datefunc.html#time_values
++    if value is None or (value.is_string and value.name.lower() == "now"):
++        return SQLITE_NOW.copy()
++    return exp.TsOrDsToTimestamp(this=value) if as_timestamp else value
++
++
+ def _build_date(args: list) -> exp.Date | exp.Anonymous:
+     if len(args) <= 1:
+-        return exp.Date.from_arg_list(args)
++        return exp.Date(this=_build_time_value(args[0]) if args else None)
+     return exp.Anonymous(this="DATE", expressions=args)
+ 
+ 
+ def _build_strftime(args: list, dialect: t.Any) -> exp.Anonymous | exp.TimeToStr:
+-    if len(args) == 1:
+-        args.append(exp.CurrentTimestamp())
+-    if len(args) == 2:
++    if 1 <= len(args) <= 2:
+         return exp.TimeToStr(
+-            this=exp.TsOrDsToTimestamp(this=args[1]), format=dialect.format_time(args[0])
++            this=_build_time_value(seq_get(args, 1), as_timestamp=True),
++            format=dialect.format_time(args[0]),
+         )
+     return exp.Anonymous(this="STRFTIME", expressions=args)
+ 
+diff --git a/tests/dialects/test_sqlite.py b/tests/dialects/test_sqlite.py
+index 087558ffe7..608a57c3ec 100644
+--- a/tests/dialects/test_sqlite.py
++++ b/tests/dialects/test_sqlite.py
+@@ -1231,12 +1231,26 @@ def test_json_arrow_precedence(self):
+             "SELECT (a COLLATE NOCASE -> b) + c FROM t",
+         )
+ 
++    def test_now(self):
++        self.validate_all(
++            "SELECT DATE('nOw'), STRFTIME('%Y-%m-%d %H:%M:%f', 'NOW')",
++            write={
++                "sqlite": "SELECT DATE('now'), STRFTIME('%Y-%m-%d %H:%M:%f', 'now')",
++                "duckdb": "SELECT CAST(CURRENT_TIMESTAMP AT TIME ZONE 'UTC' AS DATE), "
++                "STRFTIME(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', '%Y-%m-%d %H:%M:%S.%g')",
++            },
++        )
++        self.validate_all(
++            "SELECT STRFTIME('%Y-%m-%d %H:%M:%f', 'now')",
++            read={"duckdb": "SELECT CURRENT_TIMESTAMP AT TIME ZONE 'UTC'"},
++        )
++        self.validate_identity("SELECT DATE(now), STRFTIME('%f', now) FROM t")
++
+     def test_strftime(self):
+-        self.validate_identity("SELECT STRFTIME('%Y/%m/%d', 'now')")
+         self.validate_identity("SELECT STRFTIME('%Y-%m-%d', '2016-10-16', 'start of month')")
+         self.validate_identity(
+             "SELECT STRFTIME('%s')",
+-            "SELECT STRFTIME('%s', CURRENT_TIMESTAMP)",
++            "SELECT STRFTIME('%s', 'now')",
+         )
+ 
+         self.validate_all(
+@@ -1293,7 +1307,14 @@ def test_strftime_fractional_seconds(self):
+                 },
+             )
+ 
+-        self.validate_identity("SELECT STRFTIME('%f')", "SELECT STRFTIME('%f', CURRENT_TIMESTAMP)")
++        self.validate_all(
++            "SELECT STRFTIME('%f')",
++            write={
++                "sqlite": "SELECT STRFTIME('%f', 'now')",
++                "duckdb": "SELECT STRFTIME(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', '%S.%g')",
++            },
++        )
++        self.validate_identity("SELECT STRFTIME('%f', CURRENT_TIMESTAMP)")
+         self.validate_identity("SELECT STRFTIME('%f', '2024-02-29 12:34:56.123', '+1 second')")
+         self.validate_identity(
+             "SELECT STRFTIME(fmt, '2024-02-29 12:34:56.123') FROM (SELECT '%f' AS fmt) AS t"

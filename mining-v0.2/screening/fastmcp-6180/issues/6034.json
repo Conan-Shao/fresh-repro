@@ -1,0 +1,20 @@
+{
+ "number": 6034,
+ "title": "compress_schema prunes used $defs when $ref uses JSON Pointer escapes (~0, ~1), percent-encoding, or sub-paths",
+ "body": "### What happened?\n\nWhen calling `compress_schema()` on a JSON schema whose `$ref` values use percent-encoding (e.g. `#/$defs/Alias%20One`), RFC 6901 JSON Pointer escapes (`#/$defs/a~1b`, `#/$defs/c~0d`), or sub-path pointers into a definition (`#/$defs/Container/properties/value`), `compress_schema()` treats those referenced definitions as unused and removes them from `$defs`, leaving dangling `$ref` pointers in the returned schema.\n\nExpected behavior: `compress_schema()` should preserve `\"Alias One\"`, `\"a/b\"`, `\"c~d\"`, and `\"Container\"` in `$defs` and only prune genuinely unreferenced definitions.\n\n### Example Code\n\n```Python\nfrom fastmcp.utilities.json_schema import compress_schema\n\nschema = {\n    \"type\": \"object\",\n    \"properties\": {\n        \"spaced\": {\"$ref\": \"#/$defs/Alias%20One\"},\n        \"slashed\": {\"$ref\": \"#/$defs/a~1b\"},\n        \"tilded\": {\"$ref\": \"#/$defs/c~0d\"},\n        \"subpath\": {\"$ref\": \"#/$defs/Container/properties/value\"},\n    },\n    \"$defs\": {\n        \"Alias One\": {\"type\": \"string\"},\n        \"a/b\": {\"type\": \"integer\"},\n        \"c~d\": {\"type\": \"boolean\"},\n        \"Container\": {\n            \"type\": \"object\",\n            \"properties\": {\"value\": {\"type\": \"number\"}},\n        },\n    },\n}\n\nresult = compress_schema(schema)\nprint(result.get(\"$defs\"))  # Prints None (all 4 used definitions were pruned!)\nassert \"$defs\" in result\n```\n\n### Version Information\n\n```Text\nFastMCP version: 3.0.0.dev0 (main @ 6d665f0)\nPython version: 3.12.8\nOS: Windows 11\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6034",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-25T19:04:54Z"
+}

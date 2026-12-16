@@ -1,0 +1,42 @@
+{
+ "number": 5182,
+ "title": "OpenAISamplingHandler drops ToolResultContent when a user message's list content also carries text/image blocks",
+ "body": "### What happened?\n\nWhen an MCP server's tool-use sampling loop answers a `ToolUseContent` with a follow-up user `SamplingMessage` whose list content mixes the `ToolResultContent` with follow-up text — a shape `SamplingMessage.content` explicitly allows — `OpenAISamplingHandler` silently drops the tool result. No `role=\"tool\"` message is sent to the OpenAI API, so the model never sees the tool output; and when the preceding assistant `tool_calls` message is in the same request, the API rejects it outright (an assistant message with `tool_calls` must be followed by tool messages responding to each `tool_call_id`).\n\nOutput of the MRE below on commit `258d5ef`:\n\n```\n{\"role\": \"assistant\", \"content\": null, \"tool_calls\": [{\"id\": \"call_1\", \"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}}]}\n{\"role\": \"user\", \"content\": [{\"type\": \"text\", \"text\": \"Now write the forecast.\"}]}\nrole=tool messages: 0\n```\n\nExpected: the tool result is forwarded as a `role=\"tool\"` message before the user text — the way `AnthropicSamplingHandler` handles the identical input (it emits `tool_result` + `text`), and the way this handler already does when the tool result is the only block in the list. (One observation from debugging: the dropped branch is `elif content_parts:` at `fastmcp_slim/fastmcp/client/sampling/handlers/openai.py:273`, which appends the user message without emitting the `tool_messages` collected from that same list.)\n\n### Example Code\n\n```python\nimport json\n\nfrom fastmcp.client.sampling.handlers.openai import OpenAISamplingHandler\nfrom mcp_types import (\n    SamplingMessage,\n    TextContent,\n    ToolResultContent,\n    ToolUseContent,\n)\n\nmessages = [\n    SamplingMessage(\n        role=\"assistant\",\n        content=[\n            ToolUseContent(\n                type=\"tool_use\",\n                id=\"call_1\",\n                name=\"get_weather\",\n                input={\"city\": \"Paris\"},\n            )\n        ],\n    ),\n    SamplingMessage(\n        role=\"user\",\n        content=[\n            ToolResultContent(\n                type=\"tool_result\",\n                tool_use_id=\"call_1\",\n                content=[TextContent(type=\"text\", text=\"18C sunny\")],\n            ),\n            TextContent(type=\"text\", text=\"Now write the forecast.\"),\n        ],\n    ),\n]\n\nout = OpenAISamplingHandler._convert_to_openai_messages(\n    system_prompt=None, messages=messages\n)\nfor m in out:\n    print(json.dumps(m, default=str))\nprint(\"role=tool messages:\", sum(m.get(\"role\") == \"tool\" for m in out))\n```\n\n### Version Information\n\n```\nFastMCP version: 4.0.4.dev21+258d5ef3 (commit 258d5ef)\nMCP version: 2.0.0\nPython version: 3.12.14\nPlatform: macOS-26.6.2-arm64\n```\n\nThe handler code was introduced in #2551; I found no existing issue or open PR covering this. Happy to open a PR if welcome. (Prepared with AI assistance following the contributing guidelines; the MRE and the output above are from a real run.)\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5182",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-09-20T21:16:08Z"
+}

@@ -1,0 +1,31 @@
+{
+ "number": 6284,
+ "title": "BM25 search transform crashes with KeyError after a tool rename that preserves searchable text",
+ "body": "### What happened?\n\n`BM25SearchTransform` keeps a lazily-built index plus a cached tool-name list, and only rebuilds when `_catalog_hash(tools)` changes. The hash input is the **searchable text multiset only**, while `_indexed_names` caches the **tool names**. A rename that leaves the searchable text unchanged keeps the hash identical, so the stale name list survives and the next search resolves a name that no longer exists:\n\n```\ntools_by_name[self._indexed_names[i]]  # KeyError: 'foo'\n```\n\nConcrete example: tool `\"foo\"` with description `\"bar\"` and a tool named `\"foo bar\"` (no description) produce the same searchable text (`\"foo bar\"`). If the catalog changes from `[foo(desc=\"bar\"), baz]` to `[foo bar, baz]` between searches — e.g. a dynamic provider regenerating or renaming tools — the hash matches, the index is not rebuilt, and `search_tools` fails with an internal error.\n\n### Example Code\n\n```python\nimport asyncio\nfrom fastmcp.server.transforms.search.bm25 import BM25SearchTransform\nfrom fastmcp.tools import Tool\n\ndef action() -> str:\n    return \"ok\"\n\nasync def main():\n    t = BM25SearchTransform()\n    first = Tool.from_function(action, name=\"foo\", description=\"bar\")\n    other = Tool.from_function(action, name=\"baz\")\n    await t._search([first, other], \"bar\")          # builds index, caches [\"foo\", \"baz\"]\n\n    renamed = Tool.from_function(action, name=\"foo bar\")\n    await t._search([renamed, other], \"bar\")        # KeyError: 'foo'\n\nasyncio.run(main())\n```\n\n### Expected behavior\n\nAny change to the tool name set forces a rebuild, so cached names can never be resolved against a catalog that no longer contains them.\n\n### Version\n\nmain @ bab4c1c (reproduced with `BM25SearchTransform._search` directly, no server needed)\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6284",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-03T14:31:51Z"
+}

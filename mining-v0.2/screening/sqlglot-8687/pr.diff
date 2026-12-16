@@ -1,0 +1,72 @@
+diff --git a/sqlglot/parsers/mysql.py b/sqlglot/parsers/mysql.py
+index 041558f72a..96f6166fe3 100644
+--- a/sqlglot/parsers/mysql.py
++++ b/sqlglot/parsers/mysql.py
+@@ -79,6 +79,11 @@ class MySQLParser(parser.Parser):
+         TokenType.DPIPE: exp.Or,
+     }
+ 
++    UNARY_PARSERS = {
++        **parser.Parser.UNARY_PARSERS,
++        TokenType.NOT: lambda self: self._parse_not(),
++    }
++
+     TABLE_ALIAS_TOKENS = (
+         (parser.Parser.TABLE_ALIAS_TOKENS | {TokenType.ANTI, TokenType.SEMI})
+         - parser.Parser.TABLE_INDEX_HINT_TOKENS
+@@ -327,6 +332,14 @@ def _parse_conjunction(self) -> exp.Expr | None:
+             )
+         return this
+ 
++    def _parse_not(self) -> exp.Expr:
++        if self._prev.text == "!":
++            # ! binds more tightly than NOT, so preserve its grouping when generating NOT.
++            return self.expression(
++                exp.Paren(this=self.expression(exp.Not(this=self._parse_unary())))
++            )
++        return self.expression(exp.Not(this=self._parse_equality()))
++
+     def _parse_column_constraint(self) -> exp.Expr | None:
+         # SIGNED is the default for numeric types, so MySQL ignores it
+         self._match_text_seq("SIGNED")
+diff --git a/tests/dialects/test_mysql.py b/tests/dialects/test_mysql.py
+index 7e3f07c75d..ccf8422f80 100644
+--- a/tests/dialects/test_mysql.py
++++ b/tests/dialects/test_mysql.py
+@@ -35,6 +35,36 @@ def test_xor_precedence(self):
+             },
+         )
+ 
++    def test_not_precedence(self):
++        self.validate_all(
++            "SELECT !2 + 1",
++            write={
++                "mysql": "SELECT (NOT 2) + 1",
++                "sqlite": "SELECT (NOT 2) + 1",
++            },
++        )
++        for sql, expected in (
++            ("SELECT 1 + !2", "SELECT 1 + (NOT 2)"),
++            ("SELECT !0 * 2", "SELECT (NOT 0) * 2"),
++            ("SELECT !2 ^ 1", "SELECT (NOT 2) ^ 1"),
++            ("SELECT !2 = 1", "SELECT (NOT 2) = 1"),
++            ("SELECT !2 != 1", "SELECT (NOT 2) <> 1"),
++            ("SELECT !NULL IS NULL", "SELECT (NOT NULL) IS NULL"),
++            ("SELECT !2 IN (0, 1)", "SELECT (NOT 2) IN (0, 1)"),
++            ("SELECT !2 BETWEEN 0 AND 1", "SELECT (NOT 2) BETWEEN 0 AND 1"),
++            ("SELECT -!0", "SELECT -(NOT 0)"),
++            ("SELECT !-2 + 1", "SELECT (NOT -2) + 1"),
++            ("SELECT ~!0", "SELECT ~(NOT 0)"),
++            ("SELECT ! !2 + 1", "SELECT (NOT (NOT 2)) + 1"),
++            ("SELECT !(2 + 1)", "SELECT (NOT (2 + 1))"),
++            ("SELECT NOT !2 + 1", "SELECT NOT (NOT 2) + 1"),
++        ):
++            with self.subTest(sql=sql):
++                expression = self.validate_identity(sql, expected)
++                self.assertEqual(expression, self.parse_one(expected))
++
++        self.validate_identity("SELECT NOT 2 + 1")
++
+     def test_statistical_aggregates(self):
+         self.validate_all(
+             "SELECT STDDEV_POP(x), STDDEV_POP(x), VAR_POP(x) FROM t",

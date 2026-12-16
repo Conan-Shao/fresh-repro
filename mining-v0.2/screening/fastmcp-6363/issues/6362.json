@@ -1,0 +1,42 @@
+{
+ "number": 6362,
+ "title": "OpenAPI explicit whole-body JSON null is sent as an absent request body",
+ "body": "### What happened?\n\nAn OpenAPI tool whose entire JSON request body is nullable advertises a valid `{\"body\": null}` call, but sends zero bytes and no Content-Type to the upstream API. An API requiring a JSON document rejects that request; explicit JSON `null` should be four bytes (`b\"null\"`) with `application/json`. An omitted optional body should still send no body.\n\nReproduced through the real FastMCP Client in both `auto` and `legacy` modes on main `936a9659d871318fc314e7210a191884eeeb8d80` (also observed on 4.1.6). Only the external HTTP transport is mocked.\n\n### Minimal reproduction\n\n```python\nimport asyncio\nimport httpx2\nfrom fastmcp import Client, FastMCP\n\nspec = {\n    \"openapi\": \"3.1.0\",\n    \"info\": {\"title\": \"Nullable body\", \"version\": \"1.0\"},\n    \"paths\": {\n        \"/value\": {\n            \"post\": {\n                \"operationId\": \"set_value\",\n                \"requestBody\": {\n                    \"required\": True,\n                    \"content\": {\n                        \"application/json\": {\n                            \"schema\": {\"type\": [\"string\", \"null\"]}\n                        }\n                    },\n                },\n                \"responses\": {\"200\": {\"description\": \"OK\"}},\n            }\n        }\n    },\n}\n\ndef capture(request):\n    print(repr(request.content), request.headers.get(\"content-type\"))\n    return httpx2.Response(200, json={\"ok\": True})\n\nasync def main():\n    async with httpx2.AsyncClient(\n        base_url=\"https://example.test\",\n        transport=httpx2.MockTransport(capture),\n    ) as http:\n        server = FastMCP.from_openapi(openapi_spec=spec, client=http)\n        async with Client(server) as client:\n            await client.call_tool(\"set_value\", {\"body\": None})\n\nasyncio.run(main())\n```\n\nActual: `b'' None`. Expected: `b'null' application/json`.\n\nThe same omission occurs with OpenAPI 3.0 `nullable: true`, 3.1 `anyOf`/`oneOf`, and JSON `+json` media types. Ordinary non-null bodies work.\n\n### Scope\n\nThis is the whole-body case explicitly left outside #5633 (which fixed nullable object *properties*). It is also separate from #6322 / #6340 (required objects with every flattened property omitted). I found no existing whole-body-null fix in the related open or closed PRs.\n\nI can provide a focused fix and regression tests preserving optional-body omission, schema validation, and selected media types. Investigation and reproduction used OpenAI Codex assistance.",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6362",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-09T07:34:03Z"
+}

@@ -1,0 +1,31 @@
+{
+ "number": 6197,
+ "title": "`session: UserSession` on a resource or resource template fails at registration",
+ "body": "### What happened?\n\n`UserSession` injection works on tools, but adding a `session: UserSession` parameter to a resource or a resource template raises a `ValueError` when the resource is registered. The errors treat `session` as a URI parameter. `ctx: Context` works on the same functions, and so does an explicit `session = CurrentSession()` default.\n\n### Example Code\n\n```python\nfrom fastmcp import FastMCP\nfrom fastmcp.server.sessions import UserSession\n\nmcp = FastMCP()\n\n\n@mcp.tool\nasync def remember(note: str, session: UserSession) -> str:\n    await session.set(\"note\", note)\n    return \"ok\"\n\n\ntry:\n\n    @mcp.resource(\"notes://latest\")\n    async def latest_note(session: UserSession) -> str:\n        return await session.get(\"note\", default=\"\")\n\nexcept ValueError as e:\n    print(\"resource:\", e)\n\ntry:\n\n    @mcp.resource(\"notes://{key}\")\n    async def note(key: str, session: UserSession) -> str:\n        return await session.get(key, default=\"\")\n\nexcept ValueError as e:\n    print(\"template:\", e)\n```\n\nOutput:\n\n```text\nresource: URI template must contain at least one parameter\ntemplate: Required function arguments {'session', 'key'} must be a subset of the URI path parameters {'key'}\n```\n\nExpected both to register, with `session` injected like it is for the tool.\n\n### Version Information\n\n```text\nFastMCP version:                                                           4.1.4\nMCP version:                                                               2.3.0\nPython version:                                                           3.15.0\nPlatform:                                    macOS-27.0.1-arm64-arm-64bit-Mach-O\n```\n\nAlso reproduces on `main` (ffccd325). I have a small fix with a regression test and am happy to open a PR if you'd like one.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6197",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-31T23:14:36Z"
+}

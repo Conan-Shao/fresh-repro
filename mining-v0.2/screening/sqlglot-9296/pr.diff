@@ -1,0 +1,150 @@
+diff --git a/sqlglot/dialects/dialect.py b/sqlglot/dialects/dialect.py
+index 74408dc6b2..fe74c7ee00 100644
+--- a/sqlglot/dialects/dialect.py
++++ b/sqlglot/dialects/dialect.py
+@@ -666,6 +666,9 @@ class Dialect(metaclass=_Dialect):
+     Whether LIMIT ALL is supported (equivalent to no limit) as in Postgres.
+     """
+ 
++    SUPPORTS_UPDATE_OR = False
++    """Whether UPDATE accepts an OR conflict resolution algorithm before the table name."""
++
+     PROJECTION_ALIASES_SHADOW_SOURCE_NAMES = False
+     """
+     Whether projection alias names can shadow table/source names in GROUP BY and HAVING clauses.
+diff --git a/sqlglot/dialects/sqlite.py b/sqlglot/dialects/sqlite.py
+index 4ea8772f39..474f2a388b 100644
+--- a/sqlglot/dialects/sqlite.py
++++ b/sqlglot/dialects/sqlite.py
+@@ -24,6 +24,7 @@ class SQLite(Dialect):
+         exp.Qualify: AliasPrecedence.SOURCE,
+     }
+     SAFE_TO_ELIMINATE_DOUBLE_NEGATION = False
++    SUPPORTS_UPDATE_OR = True
+     USING_COLUMN_ORDER = UsingColumnOrder.IN_PLACE
+     CONCAT_COALESCE = True
+     CONCAT_WS_COALESCE = True
+diff --git a/sqlglot/expressions/dml.py b/sqlglot/expressions/dml.py
+index 729dba498f..323028ff80 100644
+--- a/sqlglot/expressions/dml.py
++++ b/sqlglot/expressions/dml.py
+@@ -305,6 +305,7 @@ class Update(Expression, DML):
+         "limit": False,
+         "options": False,
+         "hint": False,
++        "alternative": False,
+     }
+ 
+     def table(
+diff --git a/sqlglot/generator.py b/sqlglot/generator.py
+index 6b430ee1e3..dca66c432f 100644
+--- a/sqlglot/generator.py
++++ b/sqlglot/generator.py
+@@ -2873,6 +2873,13 @@ def _update_from_joins_sql(self, expression: exp.Update) -> tuple[str, str]:
+ 
+     def update_sql(self, expression: exp.Update) -> str:
+         hint = self.sql(expression, "hint")
++        alternative = self.sql(expression, "alternative")
++        if alternative:
++            if self.dialect.SUPPORTS_UPDATE_OR or self.dialect == "":
++                alternative = f" OR {alternative}"
++            else:
++                self.unsupported(f"UPDATE OR {alternative} is not supported")
++                alternative = ""
+         this = self.sql(expression, "this")
+         join_sql, from_sql = self._update_from_joins_sql(expression)
+         set_sql = self.expressions(expression, flat=True)
+@@ -2886,7 +2893,7 @@ def update_sql(self, expression: exp.Update) -> str:
+             expression_sql = f"{returning}{from_sql}{where_sql}"
+         options = self.expressions(expression, key="options")
+         options = f" OPTION({options})" if options else ""
+-        sql = f"UPDATE{hint} {this}{join_sql} SET {set_sql}{expression_sql}{order}{limit}{options}"
++        sql = f"UPDATE{hint}{alternative} {this}{join_sql} SET {set_sql}{expression_sql}{order}{limit}{options}"
+         return self.prepend_ctes(expression, sql)
+ 
+     def values_sql(self, expression: exp.Values, values_as_table: bool = True) -> str:
+diff --git a/sqlglot/generators/teradata.py b/sqlglot/generators/teradata.py
+index 634cfd926b..633e4f7bde 100644
+--- a/sqlglot/generators/teradata.py
++++ b/sqlglot/generators/teradata.py
+@@ -187,6 +187,7 @@ def partitionedbyproperty_sql(self, expression: exp.PartitionedByProperty) -> st
+     # FROM before SET in Teradata UPDATE syntax
+     # https://docs.teradata.com/r/Enterprise_IntelliFlex_VMware/Teradata-VantageTM-SQL-Data-Manipulation-Language-17.20/Statement-Syntax/UPDATE/UPDATE-Syntax-Basic-Form-FROM-Clause
+     def update_sql(self, expression: exp.Update) -> str:
++        self._warn_unsupported_arg(expression, "alternative")
+         this = self.sql(expression, "this")
+         from_sql = self.sql(expression, "from_")
+         set_sql = self.expressions(expression, flat=True)
+diff --git a/sqlglot/parser.py b/sqlglot/parser.py
+index 6f8f3e910e..eb85e5bc24 100644
+--- a/sqlglot/parser.py
++++ b/sqlglot/parser.py
+@@ -1700,8 +1700,11 @@ def _parse_partitioned_by_bucket_or_truncate(self) -> exp.Expr | None:
+         "READ": ("WRITE", "ONLY"),
+     }
+ 
++    CONFLICT_ALGORITHMS: t.ClassVar = {"ABORT", "FAIL", "IGNORE", "REPLACE", "ROLLBACK"}
++
+     CONFLICT_ACTIONS: t.ClassVar[OPTIONS_TYPE] = {
+-        **dict.fromkeys(("ABORT", "FAIL", "IGNORE", "REPLACE", "ROLLBACK", "UPDATE"), tuple()),
++        **dict.fromkeys(CONFLICT_ALGORITHMS, tuple()),
++        "UPDATE": tuple(),
+         "DO": ("NOTHING", "UPDATE"),
+     }
+ 
+@@ -1780,7 +1783,7 @@ def _parse_partitioned_by_bucket_or_truncate(self) -> exp.Expr | None:
+         **dict.fromkeys(("GROUP", "TIES"), tuple()),
+     }
+ 
+-    INSERT_ALTERNATIVES: t.ClassVar = {"ABORT", "FAIL", "IGNORE", "REPLACE", "ROLLBACK"}
++    INSERT_ALTERNATIVES: t.ClassVar = CONFLICT_ALGORITHMS
+ 
+     CLONE_KEYWORDS: t.ClassVar = {"CLONE", "COPY"}
+     # Time travel clause prefixes, mapped to whether they pin a timestamp or a version
+@@ -4043,11 +4046,14 @@ def _parse_update_assignment(self) -> exp.Expr | None:
+         return this
+ 
+     def _parse_update(self) -> exp.Update:
+-        hint = self._parse_hint()
+-        kwargs: dict[str, object] = {
+-            "hint": hint,
+-            "this": self._parse_table(joins=True, alias_tokens=self.UPDATE_ALIAS_TOKENS),
+-        }
++        kwargs: dict[str, object] = {"hint": self._parse_hint()}
++        if (self.dialect.SUPPORTS_UPDATE_OR or self.dialect == "") and self._match(TokenType.OR):
++            if self._match_texts(self.CONFLICT_ALGORITHMS):
++                kwargs["alternative"] = self._prev.text.upper()
++            else:
++                self.raise_error("Expected conflict resolution algorithm after UPDATE OR")
++
++        kwargs["this"] = self._parse_table(joins=True, alias_tokens=self.UPDATE_ALIAS_TOKENS)
+         while self._curr:
+             if self._match(TokenType.SET):
+                 kwargs["expressions"] = self._parse_csv(self._parse_update_assignment)
+diff --git a/tests/dialects/test_sqlite.py b/tests/dialects/test_sqlite.py
+index a7386fbd35..1e47e2c594 100644
+--- a/tests/dialects/test_sqlite.py
++++ b/tests/dialects/test_sqlite.py
+@@ -1691,6 +1691,22 @@ def test_unsupported_auto_increment(self):
+                     read={dialect: f"CREATE TABLE t (a INT {constraint})"},
+                 )
+ 
++    def test_update_or(self):
++        for action in ("ABORT", "FAIL", "IGNORE", "REPLACE", "ROLLBACK"):
++            with self.subTest(action=action):
++                update = self.validate_identity(f"UPDATE OR {action} t SET b = 'x' WHERE id = 1")
++                self.assertIsInstance(update, exp.Update)
++                self.assertEqual(update.args["alternative"], action)
++
++        sql = "UPDATE OR IGNORE t SET b = 'x'"
++        self.validate_all(
++            sql,
++            read={"": sql, "sqlite": "update or ignore t set b = 'x'"},
++            write={"": sql, "postgres": UnsupportedError, "teradata": UnsupportedError},
++        )
++        with self.assertRaises(ParseError):
++            self.parse_one("UPDATE OR t SET b = 'x'")
++
+     def test_ddl(self):
+         for conflict_action in ("ABORT", "FAIL", "IGNORE", "REPLACE", "ROLLBACK"):
+             with self.subTest(f"ON CONFLICT {conflict_action}"):

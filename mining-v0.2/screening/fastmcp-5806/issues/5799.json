@@ -1,0 +1,42 @@
+{
+ "number": 5799,
+ "title": "[Bug] ctx.debug/info/warning/error raise RuntimeError in background tasks (session is not available)",
+ "body": "## Summary\n\nIn a background task (`task=True` tool running on a SEP-2663 worker), any call to `ctx.debug()` / `ctx.info()` / `ctx.warning()` / `ctx.error()` raises `RuntimeError` and aborts the tool body, so the task completes with `isError=True` and the tool's work is discarded. The worker's `Context` is built by `fastmcp_tasks/context.py::make_task_context` as `Context(fastmcp=server, session=None, ...)` — no live session — but `Context.log()` (`fastmcp_slim/fastmcp/server/context.py:633`) unconditionally dereferences `self.session` to resolve the per-session `logging/setLevel` gate:\n\n```\nRuntimeError: session is not available because the MCP session has not been established yet. Check `context.request_context` for None before accessing this attribute.\n```\n\nThis is an in-class inconsistency: `report_progress` degrades gracefully in a worker (it flows through the Docket execution), and `session_id` / `set_state` / `get_state` degrade by keying off the submitting session's snapshotted id in `_background_task_session_id` — only `log()` raises. So a background task can update state and report progress but cannot log a single line.\n\n## Repro\n\n```python\nfrom fastmcp import Context, FastMCP\nfrom fastmcp_tasks import TasksExtension\n\nmcp = FastMCP(\"repro\")\nmcp.add_extension(TasksExtension())\n\n\n@mcp.tool(task=True)\nasync def double(x: int, ctx: Context) -> int:\n    await ctx.info(\"starting work\")  # first logging call aborts the task body\n    return x * 2\n\n\n# Drive it the way a tasks-opted-in client does (same helpers the repo's own\n# tests use): enter the lifespan (Docket backend + worker), submit the\n# tools/call with the tasks extension, wait for the task.\nfrom tests.tasks.task_helpers import submit_task, wait_for_task\n\nasync with mcp._lifespan_manager():\n    created = await submit_task(mcp, \"double\", {\"x\": 21})\n    final = await wait_for_task(mcp, created.task_id)\n    print(\"isError:\", final.result[\"isError\"])\n    print(\"content:\", final.result[\"content\"][0][\"text\"])\n```\n\nOutput on current `main` (commit `7f3c53e`):\n\n```\nisError: True\ncontent: Error calling tool 'double': session is not available because the MCP session has not been established yet. Check `context.request_context` for None before accessing this attribute.\n```\n\n(Remove the `await ctx.info(...)` line and the same task completes normally; `ctx.report_progress(...)` and `await ctx.set_state(...)` also work fine in the same worker context — only logging raises.)\n\nThe fix shape that matches the existing precedents: resolve the session defensively; when none exists, key the level gate on `_background_task_session_id` (exactly what `session_id`/`set_state`/`get_state` already do), keep mirroring the record to the `fastmcp.server.context.to_client` logger with the same gating, and skip only the client `send_log_message` — a worker has no back-channel. In-session logging stays byte-for-byte unchanged.\n\n\n<!-- oss-candidate:b2ff44c27b3069bdcea8c228 -->",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5799",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10681511338,
+   "node_id": "LA_kwDONWxnec8AAAACfKrtqg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/tasks",
+   "name": "tasks",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to background tasks, Docket, SEP-1686.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-17T23:18:15Z"
+}

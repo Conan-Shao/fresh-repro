@@ -1,0 +1,42 @@
+{
+ "number": 7152,
+ "title": "Skills: a `description: >` makes Claude Code refuse the skill, because the frontmatter is parsed without its final line break",
+ "body": "**What happens**\n\nA skill served with `SkillCatalogProvider` / `Skill.from_directory` whose `SKILL.md` folds its description with `>`:\n\n```markdown\n---\nname: demo\ndescription: >\n  Does a thing. Use when someone asks\n  for the thing.\n---\n\n# Demo\n```\n\nlists in `skills/list` with `description: \"Does a thing. Use when someone asks for the thing.\"`. Claude Code (2.1.336) refuses to load it from the Skill tool:\n\n> The skill \"demo\" from MCP server \"…\" was not loaded, because the header of its SKILL.md file does not match the details that the server listed for it.\n\nThe same skill folded with `>-` loads.\n\n**Why**\n\n`parse_frontmatter` in `fastmcp/skills/_snapshot.py` captures the block with `\\A---\\r?\\n(.*?)\\r?\\n---`, so the line break before the closing `---` is not part of the YAML it parses. A `>` (clip) block scalar then has no final line break to keep, and the description has no trailing `\\n`. Claude Code parses the same file with that line break included, so its `description` ends in `\\n`, and it requires the two frontmatters to be equal.\n\n```python\nimport re, yaml\nfrom fastmcp.skills._snapshot import parse_frontmatter\n\ntext = \"---\\nname: demo\\ndescription: >\\n  Does a thing.\\n---\\n\\n# Demo\\n\"\nblock = re.match(r\"\\A---\\r?\\n(.*?\\r?\\n)---\", text, re.DOTALL).group(1)\nprint(repr(parse_frontmatter(text.encode()).root[\"description\"]))  # 'Does a thing.'\nprint(repr(yaml.safe_load(block)[\"description\"]))                    # 'Does a thing.\\n'\n```\n\nSeen with FastMCP 4.2.6; the same regex is on `main`.\n\n**Suggested fix**\n\nParse the block with its final line break included (`\\A---\\r?\\n(.*?\\r?\\n)---(?:\\r?\\n|\\Z)`), so a block scalar reads as YAML defines it and as other clients parse the file. Failing that, document that `>` and `|` descriptions should be written `>-` / `|-`.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/7152",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-09T00:17:40Z"
+}

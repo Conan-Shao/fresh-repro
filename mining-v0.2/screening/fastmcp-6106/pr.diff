@@ -1,0 +1,386 @@
+diff --git a/docs/cli/generate-cli.mdx b/docs/cli/generate-cli.mdx
+index c393511ed7..4ad9fb2b5b 100644
+--- a/docs/cli/generate-cli.mdx
++++ b/docs/cli/generate-cli.mdx
+@@ -65,7 +65,7 @@ Beyond tool commands, the script includes generic MCP operations — `list-tools
+ 
+ Parameters are mapped based on their JSON Schema type:
+ 
+-**Simple types** (`string`, `integer`, `number`, `boolean`) become typed flags:
++**Simple types** (`string`, `integer`, `number`, `boolean`) become typed flags, as does an optional string such as `str | None`:
+ 
+ ```bash
+ python cli.py call-tool get_forecast --city London --days 3
+@@ -77,7 +77,7 @@ python cli.py call-tool get_forecast --city London --days 3
+ python cli.py call-tool tag_items --tags python --tags fastapi --tags mcp
+ ```
+ 
+-**Complex types** (objects, nested arrays, unions) accept JSON strings. The `--help` output shows the full schema so you know what structure to pass:
++**Complex types** (objects, nested arrays, and other unions such as `bool | None` or `str | int`) accept JSON strings. The `--help` output shows the full schema so you know what structure to pass:
+ 
+ ```bash
+ python cli.py call-tool create_user \
+@@ -85,7 +85,7 @@ python cli.py call-tool create_user \
+   --metadata '{"role": "admin", "dept": "engineering"}'
+ ```
+ 
+-For JSON-encoded parameters whose schema permits `null`, pass `--parameter null` to send an explicit null value. Omitting an optional flag remains distinct and allows its default to apply.
++For JSON-encoded parameters whose schema permits `null`, pass `--parameter null` to send an explicit null value. The same works for an optional string in Pydantic's `anyOf` form, which is how FastMCP describes `str | None`. Its flag also decodes a JSON string, so `--parameter '"null"'` sends the text `null` itself. Omitting an optional flag remains distinct and allows its default to apply.
+ 
+ ## Agent Skill
+ 
+diff --git a/fastmcp_slim/fastmcp/cli/generate.py b/fastmcp_slim/fastmcp/cli/generate.py
+index 16441608c1..bf0abef2c0 100644
+--- a/fastmcp_slim/fastmcp/cli/generate.py
++++ b/fastmcp_slim/fastmcp/cli/generate.py
+@@ -45,6 +45,29 @@ def _is_simple_type(schema: dict[str, Any]) -> bool:
+     return schema_type in _SIMPLE_TYPES
+ 
+ 
++def _is_optional_string(schema: dict[str, Any]) -> bool:
++    """Check if a schema is Pydantic's `anyOf` form of `str | None`.
++
++    Such a parameter takes plain text, like a required string. Other unions,
++    such as `int | None`, `bool | None` or an optional enum, take JSON.
++    """
++    branches = schema.get("anyOf")
++    if "type" in schema or not isinstance(branches, list) or len(branches) != 2:
++        return False
++    if branches[0] == {"type": "null"}:
++        string_branch = branches[1]
++    elif branches[1] == {"type": "null"}:
++        string_branch = branches[0]
++    else:
++        return False
++    return (
++        isinstance(string_branch, dict)
++        and string_branch.get("type") == "string"
++        and "enum" not in string_branch
++        and "const" not in string_branch
++    )
++
++
+ def _is_simple_array(schema: dict[str, Any]) -> tuple[bool, str | None]:
+     """Check if schema is an array of simple types.
+ 
+@@ -222,7 +245,7 @@ def _resolve_tool_param_flags(
+     items: list[tuple[str, str, str, str]] = []
+     for prop_name in properties:
+         safe_name = _to_python_identifier(prop_name)
+-        if safe_name in {"_call_tool", "isinstance", "json", "str"}:
++        if safe_name in {"_call_tool", "_json_text", "isinstance", "json", "str"}:
+             safe_name = f"{safe_name}_"
+         default_flag = _param_to_cli_flag(prop_name)
+         norm_key = default_flag.replace("_", "-")
+@@ -290,7 +313,7 @@ def _tool_function_source(tool: mcp_types.Tool) -> str:
+     # Build parameter lines and track which need JSON parsing
+     param_lines: list[str] = []
+     call_args: list[str] = []
+-    json_params: list[tuple[str, str]] = []  # (prop_name, safe_name)
++    json_params: list[tuple[str, str]] = []  # (prop_name, decoder)
+     seen_names: dict[str, str] = {}  # safe_name -> original prop_name
+ 
+     for prop_name, prop_schema in properties.items():
+@@ -298,7 +321,7 @@ def _tool_function_source(tool: mcp_types.Tool) -> str:
+         help_text = prop_schema.get("description", "")
+         is_required = prop_name in required
+         safe_name = _to_python_identifier(prop_name)
+-        if safe_name in {"_call_tool", "isinstance", "json", "str"}:
++        if safe_name in {"_call_tool", "_json_text", "isinstance", "json", "str"}:
+             # The command body refers to these names, so a parameter must not
+             # shadow them. Cyclopts drops the trailing underscore from the flag.
+             safe_name = f"{safe_name}_"
+@@ -311,11 +334,14 @@ def _tool_function_source(tool: mcp_types.Tool) -> str:
+             )
+         seen_names[safe_name] = prop_name
+ 
+-        # For complex types, add schema to help text
+-        if needs_json:
++        # For complex types, add schema to help text. An optional string takes
++        # plain text, so it shows no schema and decodes only a JSON string or null.
++        if _is_optional_string(prop_schema):
++            json_params.append((prop_name, "_json_text"))
++        elif needs_json:
+             schema_help = _format_schema_for_help(prop_schema)
+             help_text = f"{help_text}\\n{schema_help}" if help_text else schema_help
+-            json_params.append((prop_name, safe_name))
++            json_params.append((prop_name, "json.loads"))
+ 
+         _, explicit_name = param_flags[prop_name]
+         flag_arg = f'name="{explicit_name}", ' if explicit_name else ""
+@@ -376,12 +402,12 @@ def _tool_function_source(tool: mcp_types.Tool) -> str:
+             f"    {arguments_name} = {{k: v for k, v in {arguments_name}.items() "
+             f"if v is not None or k in {tuple(sorted(required))!r}}}"
+         )
+-        for prop_name, _safe_name in json_params:
++        for prop_name, decoder in json_params:
+             value = f"{arguments_name}[{prop_name!r}]"
+             lines.append(
+                 f"    if {prop_name!r} in {arguments_name} and isinstance({value}, str):"
+             )
+-            lines.append(f"        {value} = json.loads({value})")
++            lines.append(f"        {value} = {decoder}({value})")
+         lines.append(f"    await _call_tool({tool.name!r}, {arguments_name})")
+     else:
+         lines.append(f"    await _call_tool({tool.name!r}, {{}})")
+@@ -492,7 +518,16 @@ async def _call_tool(tool_name: str, arguments: dict) -> None:
+                 result = await client.call_tool(tool_name, arguments, raise_on_error=False)
+                 _print_tool_result(result)
+                 if result.is_error:
+-                    sys.exit(1)""")
++                    sys.exit(1)
++
++
++        def _json_text(value: str) -> str | None:
++            \"\"\"Decode a JSON string or null, and pass any other text through.\"\"\"
++            try:
++                decoded = json.loads(value)
++            except json.JSONDecodeError:
++                return value
++            return decoded if decoded is None or isinstance(decoded, str) else value""")
+     )
+     lines.append("")
+     lines.append("")
+@@ -661,6 +696,8 @@ def _param_to_cli_flag(prop_name: str) -> str:
+ 
+ def _schema_type_label(prop_schema: dict[str, Any]) -> str:
+     """Return a human-readable type label for a property schema."""
++    if _is_optional_string(prop_schema):
++        return "string | null"
+     schema_type = prop_schema.get("type", "string")
+     if isinstance(schema_type, list):
+         labels = [_JSON_SCHEMA_TYPE_LABELS.get(t, t) for t in schema_type]
+@@ -749,7 +786,7 @@ def _tool_skill_section(tool: mcp_types.Tool, cli_filename: str) -> str:
+         is_required = "yes" if prop_name in required else "no"
+         description = prop_schema.get("description", "")
+         _, needs_json = _schema_to_python_type(prop_schema)
+-        if needs_json:
++        if needs_json and not _is_optional_string(prop_schema):
+             description = (
+                 f"{description} (JSON string)" if description else "JSON string"
+             )
+diff --git a/tests/cli/test_generate_cli_arguments.py b/tests/cli/test_generate_cli_arguments.py
+index f9045cc4e7..c1839ccefc 100644
+--- a/tests/cli/test_generate_cli_arguments.py
++++ b/tests/cli/test_generate_cli_arguments.py
+@@ -8,7 +8,11 @@
+ from pydantic import Field
+ 
+ from fastmcp import Client, FastMCP
+-from fastmcp.cli.generate import generate_cli_script
++from fastmcp.cli.generate import (
++    _tool_function_source,
++    generate_cli_script,
++    generate_skill_content,
++)
+ 
+ 
+ async def generated_cli(server: FastMCP) -> dict[str, Any]:
+@@ -173,3 +177,207 @@ def post(json: dict[str, int], headers: dict[str, str]) -> None:
+     )
+ 
+     assert received == [({"a": 1}, {"b": "2"})]
++
++
++@pytest.mark.parametrize(
++    ("value", "expected"),
++    [
++        ("Howdy", "Howdy"),
++        ('"Howdy"', "Howdy"),
++        ("null", None),
++        ('"null"', "null"),
++        ("NULL", "NULL"),
++        ("123", "123"),
++        ("true", "true"),
++        ('{"a": 1}', '{"a": 1}'),
++        ("", ""),
++    ],
++)
++async def test_optional_string_parameter_takes_plain_text(
++    value: str, expected: str | None
++) -> None:
++    server = FastMCP("Greeter")
++    received: list[str | None] = []
++
++    @server.tool
++    def greet(greeting: str | None = None) -> None:
++        received.append(greeting)
++
++    namespace = await generated_cli(server)
++    await namespace["app"].run_async(
++        ["call-tool", "greet", "--greeting", value], result_action="return_value"
++    )
++
++    assert received == [expected]
++    assert type(received[0]) is type(expected)
++
++
++@pytest.mark.parametrize(
++    ("arguments", "expected"),
++    [
++        ([], ("Hello", "null", "Pal")),
++        (
++            ["--greeting", "null", "--fallback", "null", "--nickname", "null"],
++            (None, None, None),
++        ),
++        (
++            ["--greeting", "Howdy", "--fallback", '"null"', "--nickname", "Bob"],
++            ("Howdy", "null", "Bob"),
++        ),
++    ],
++)
++async def test_optional_string_parameter_distinguishes_null_from_omission(
++    arguments: list[str], expected: tuple[str | None, str | None, str | None]
++) -> None:
++    server = FastMCP("Greeter")
++    received: list[tuple[str | None, str | None, str | None]] = []
++
++    @server.tool
++    def greet(
++        greeting: str | None = "Hello",
++        fallback: str | None = "null",
++        nickname: str | None = Field(default_factory=lambda: "Pal"),
++    ) -> None:
++        received.append((greeting, fallback, nickname))
++
++    namespace = await generated_cli(server)
++    await namespace["app"].run_async(
++        ["call-tool", "greet", *arguments], result_action="return_value"
++    )
++
++    assert received == [expected]
++    assert [type(value) for value in received[0]] == [type(value) for value in expected]
++
++
++@pytest.mark.parametrize(
++    ("tool_name", "value", "expected"),
++    [
++        ("str_or_int", "3", 3),
++        ("str_or_int", '"3"', "3"),
++        ("int_or_bool", "3", 3),
++        ("int_or_bool", "true", True),
++        ("int_or_none", "7", 7),
++        ("int_or_none", "null", None),
++        ("bool_or_none", "false", False),
++        ("bool_or_none", "null", None),
++    ],
++)
++async def test_other_unions_take_json_values(
++    tool_name: str, value: str, expected: str | int | bool | None
++) -> None:
++    server = FastMCP("Unions")
++    received: list[str | int | bool | None] = []
++
++    @server.tool
++    def str_or_int(value: str | int) -> None:
++        received.append(value)
++
++    @server.tool
++    def int_or_bool(value: int | bool) -> None:
++        received.append(value)
++
++    @server.tool
++    def int_or_none(value: int | None = 1) -> None:
++        received.append(value)
++
++    @server.tool
++    def bool_or_none(value: bool | None = True) -> None:
++        received.append(value)
++
++    namespace = await generated_cli(server)
++    await namespace["app"].run_async(
++        ["call-tool", tool_name, "--value", value], result_action="return_value"
++    )
++
++    assert received == [expected]
++    assert type(received[0]) is type(expected)
++
++
++@pytest.mark.parametrize(
++    "value_schema",
++    [
++        {"anyOf": [{"type": "string"}, {"type": "null"}]},
++        {"anyOf": [{"type": "null"}, {"type": "string", "maxLength": 10}]},
++    ],
++)
++def test_optional_string_any_of_parameter_is_a_plain_flag(
++    value_schema: dict[str, Any],
++) -> None:
++    tool = mcp_types.Tool(
++        name="set",
++        input_schema={"properties": {"value": {**value_schema, "default": None}}},
++    )
++    source = _tool_function_source(tool)
++
++    assert "value: Annotated[str | None, cyclopts.Parameter(help='')] = None" in source
++    assert "_arguments['value'] = _json_text(_arguments['value'])" in source
++    assert "json.loads" not in source
++    compile(source, "<test>", "exec")
++
++
++@pytest.mark.parametrize(
++    "value_schema",
++    [
++        {"anyOf": [{"type": "integer"}, {"type": "null"}]},
++        {"anyOf": [{"type": "number"}, {"type": "null"}]},
++        {"anyOf": [{"type": "boolean"}, {"type": "null"}]},
++        {"anyOf": [{"type": "object"}, {"type": "null"}]},
++        {"anyOf": [{"type": "string", "enum": ["red", "green"]}, {"type": "null"}]},
++        {"anyOf": [{"type": "string", "const": "red"}, {"type": "null"}]},
++        {"anyOf": [{"type": "string"}, {"type": "integer"}]},
++        {"anyOf": [{"type": "string"}, {"type": "integer"}, {"type": "null"}]},
++        {"anyOf": [True, {"type": "null"}]},
++    ],
++)
++def test_other_any_of_unions_are_parsed_as_json(
++    value_schema: dict[str, Any],
++) -> None:
++    tool = mcp_types.Tool(
++        name="set",
++        input_schema={"properties": {"value": value_schema}, "required": ["value"]},
++    )
++    source = _tool_function_source(tool)
++
++    assert "JSON Schema:" in source
++    assert "_arguments['value'] = json.loads(_arguments['value'])" in source
++    compile(source, "<test>", "exec")
++
++
++async def test_parameter_named_json_text_does_not_break_optional_strings() -> None:
++    server = FastMCP("Notes")
++    received: list[tuple[str, str | None]] = []
++
++    @server.tool
++    def note(_json_text: str, title: str | None = None) -> None:
++        received.append((_json_text, title))
++
++    namespace = await generated_cli(server)
++    await namespace["app"].run_async(
++        ["call-tool", "note", "--json-text", "body", "--title", '"Hi"'],
++        result_action="return_value",
++    )
++
++    assert received == [("body", "Hi")]
++
++
++def test_skill_documents_optional_strings_as_plain_flags() -> None:
++    tool = mcp_types.Tool(
++        name="greet",
++        input_schema={
++            "type": "object",
++            "properties": {
++                "greeting": {
++                    "anyOf": [{"type": "string"}, {"type": "null"}],
++                    "default": None,
++                },
++                "count": {
++                    "anyOf": [{"type": "integer"}, {"type": "null"}],
++                    "default": None,
++                },
++            },
++        },
++    )
++    content = generate_skill_content("test", "cli.py", [tool])
++
++    assert "| `--greeting` | string \\| null | no |  |" in content
++    assert "| `--count` | string | no | JSON string |" in content

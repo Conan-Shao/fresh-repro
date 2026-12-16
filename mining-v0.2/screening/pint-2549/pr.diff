@@ -1,0 +1,59 @@
+diff --git a/CHANGES b/CHANGES
+index de42bc118..1f9ee9258 100644
+--- a/CHANGES
++++ b/CHANGES
+@@ -4,6 +4,7 @@ Pint Changelog
+ 0.26.3 (unreleased)
+ -------------------
+ 
++- Deprecate `pint.util.matrix_to_string`, which is unused (#2547)
+ - Fix parsing `.` as multiplication between units, e.g. `J/(kg.K)` (#2543)
+ - Load definitions from TOML files; `pint/default_en.toml` holds the default definitions (#2526)
+ - Reject more clearly-nonsensical builtin magnitude types, such as `datetime.datetime` and `datetime.timedelta`, and improve some related error messages (#2523, #2533)
+diff --git a/pint/testsuite/test_util.py b/pint/testsuite/test_util.py
+index 9bf6173ca..60463399a 100644
+--- a/pint/testsuite/test_util.py
++++ b/pint/testsuite/test_util.py
+@@ -402,6 +402,7 @@ def test_shortest_path_densely_connected_2146(self):
+ 
+ 
+ class TestMatrix:
++    @pytest.mark.filterwarnings("ignore::DeprecationWarning")
+     def test_matrix_to_string(self):
+         assert (
+             matrix_to_string([[1, 2], [3, 4]], row_headers=None, col_headers=None)
+@@ -442,6 +443,10 @@ def test_matrix_to_string(self):
+             "d\t3\t4"
+         )
+ 
++    def test_matrix_to_string_deprecated(self):
++        with pytest.warns(DeprecationWarning, match="matrix_to_string"):
++            matrix_to_string([[1, 2], [3, 4]])
++
+     def test_transpose(self):
+         assert transpose([[1, 2], [3, 4]]) == [[1, 3], [2, 4]]
+ 
+diff --git a/pint/util.py b/pint/util.py
+index 9e9a8e6a2..64eec7db5 100644
+--- a/pint/util.py
++++ b/pint/util.py
+@@ -34,7 +34,7 @@
+ 
+ from . import pint_eval
+ from ._typing import Scalar
+-from .compat import NUMERIC_TYPES
++from .compat import NUMERIC_TYPES, deprecated
+ from .errors import DefinitionSyntaxError
+ from .pint_eval import build_eval_tree
+ 
+@@ -57,6 +57,10 @@ def _noop[T](x: T) -> T:
+     return x
+ 
+ 
++@deprecated(
++    "matrix_to_string is deprecated and will be removed in a future release.",
++    category=DeprecationWarning,
++)
+ def matrix_to_string(
+     matrix: ItMatrix,
+     row_headers: Iterable[str] | None = None,

@@ -1,0 +1,31 @@
+{
+ "number": 6584,
+ "title": "Version check can recommend yanked releases, which pip and uv refuse to resolve",
+ "body": "## What happens\n\n`_fetch_latest_version` in `fastmcp/utilities/version_check.py` takes `max()` over every key of the PyPI JSON `releases` map. PyPI keeps yanked releases in that map forever, while pip and uv exclude a fully-yanked release from resolution (it installs only via a direct pin, with a warning). So one yanked release that is also the highest version would make `check_for_newer_version()` — the CLI upgrade notice — recommend an uninstallable version for as long as it stays the max, and `get_latest_version` caches it for 12h on top.\n\n## When it bites\n\n- No fastmcp release is yanked today (checked live against `pypi.org/pypi/fastmcp/json` on 2026-11-20: 149 releases, none fully yanked) — this is latent, one `yank` away.\n- `check_for_updates=\"prerelease\"` is the sharpest exposure: release candidates are the versions that get yanked routinely once superseded.\n- The failure is silent: the nag looks normal, every `pip install -U fastmcp` it triggers just keeps the current version.\n\n## Evidence\n\nTwo tests fail on current `main` (added in the accompanying PR, run with `uv run pytest tests/utilities/test_version_check.py`):\n\n- stable mode: `releases = {\"2.5.0\": [not yanked], \"2.6.0\": [all files yanked]}` → `_fetch_latest_version()` returns `\"2.6.0\"`\n- prerelease mode: `{\"2.5.0\": [...], \"2.6.0rc1\": [yanked]}` with `include_prereleases=True` → returns `\"2.6.0rc1\"`\n\nCross-checked semantics: pip's resolver drops yanked files during resolution (a release survives only through a non-yanked file), and PyPI's JSON `releases` entries carry per-file `\"yanked\": true` flags — both sides of the mismatch are documented PyPI/pip behavior.\n\n## Proposed fix\n\nIn the scan loop, skip a release when every file in it is yanked; a release with at least one non-yanked file stays a candidate, and an empty file list is kept (it cannot prove a yank). Roughly ten lines in `_fetch_latest_version` plus the tests above.\n\nI have the fix ready and will open the PR referencing this issue.\n\n*Prepared with AI assistance, as with my other contributions to this repo.*",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6584",
+ "labels": [
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-19T19:45:27Z"
+}

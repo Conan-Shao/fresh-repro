@@ -1,0 +1,107 @@
+diff --git a/sqlglot/generators/sqlite.py b/sqlglot/generators/sqlite.py
+index 3cb646f3cd..373fc27838 100644
+--- a/sqlglot/generators/sqlite.py
++++ b/sqlglot/generators/sqlite.py
+@@ -128,6 +128,12 @@ class SQLiteGenerator(generator.Generator):
+         exp.DType.VARBINARY: "BLOB",
+     }
+ 
++    def nullsafeeq_sql(self, expression: exp.NullSafeEQ) -> str:
++        return self.binary(expression, "IS")
++
++    def nullsafeneq_sql(self, expression: exp.NullSafeNEQ) -> str:
++        return self.binary(expression, "IS NOT")
++
+     TOKEN_MAPPING = {
+         TokenType.AUTO_INCREMENT: "AUTOINCREMENT",
+     }
+diff --git a/sqlglot/parsers/sqlite.py b/sqlglot/parsers/sqlite.py
+index 8a8e4393a1..698476ca84 100644
+--- a/sqlglot/parsers/sqlite.py
++++ b/sqlglot/parsers/sqlite.py
+@@ -132,6 +132,31 @@ class SQLiteParser(parser.Parser):
+         TokenType.MATCH: binary_range_parser(exp.Match),
+     }
+ 
++    def _parse_is(self, this: exp.Expr | None) -> exp.Expr | None:
++        """SQLite's IS / IS NOT is a null-safe equality against any expression.
++
++        Other dialects only accept NULL, TRUE, FALSE or UNKNOWN on the right
++        side, so anything else is parsed as IS [NOT] DISTINCT FROM; each
++        transpiler then emits the syntax it supports (SQLite keeps IS / IS
++        NOT) (#8855).
++        """
++        this = super()._parse_is(this)
++
++        is_node = this
++        wrapped_in_not = False
++        if isinstance(this, exp.Not) and isinstance(this.this, exp.Is):
++            is_node = this.this
++            wrapped_in_not = True
++
++        if (
++            isinstance(is_node, exp.Is)
++            and not isinstance(is_node.expression, (exp.Null, exp.Boolean))
++        ):
++            cls = exp.NullSafeNEQ if wrapped_in_not else exp.NullSafeEQ
++            this = cls(this=is_node.this, expression=is_node.expression)
++
++        return this
++
+     def _parse_is_rhs(self, distinct: bool = False) -> exp.Expr | None:
+         # Ordering comparisons bind above IS, but range predicates bind below it.
+         this = self._parse_bitwise()
+diff --git a/tests/dialects/test_sqlite.py b/tests/dialects/test_sqlite.py
+index 12ede53125..4cd858f235 100644
+--- a/tests/dialects/test_sqlite.py
++++ b/tests/dialects/test_sqlite.py
+@@ -547,10 +547,7 @@ def test_sqlite(self):
+                 "spark": "ASCII(x)",
+             },
+         )
+-        self.validate_identity(
+-            "SELECT * FROM station WHERE city IS NOT ''",
+-            "SELECT * FROM station WHERE NOT city IS ''",
+-        )
++        self.validate_identity("SELECT * FROM station WHERE city IS NOT ''")
+         self.validate_identity("SELECT JSON_OBJECT('col1', 1, 'col2', '1')")
+         self.validate_identity(
+             'CREATE TABLE "foo t" ("foo t id" TEXT NOT NULL, PRIMARY KEY ("foo t id"))',
+@@ -574,9 +571,7 @@ def test_sqlite(self):
+         )
+         self.validate_identity("DETACH DATABASE schema_name", "DETACH schema_name")
+         self.validate_identity("SELECT * FROM t WHERE NULL IS y")
+-        self.validate_identity(
+-            "SELECT * FROM t WHERE NULL IS NOT y", "SELECT * FROM t WHERE NOT NULL IS y"
+-        )
++        self.validate_identity("SELECT * FROM t WHERE NULL IS NOT y")
+         self.validate_identity("SELECT SQLITE_VERSION()")
+ 
+     def test_json_arrow_precedence(self):
+@@ -969,3 +964,26 @@ def test_create_trigger(self):
+             "CREATE TRIGGER view_insert INSTEAD OF INSERT ON employee_view BEGIN INSERT INTO employees (id, name, department) VALUES (NEW.id, NEW.name, NEW.department) END",
+             check_command_warning=True,
+         )
++
++
++    def test_is_operator_null_safe_comparison(self):
++        # issue #8855: SQLite's IS / IS NOT is a null-safe equality against any
++        # expression; DuckDB and Postgres only accept NULL/TRUE/FALSE/UNKNOWN
++        # on the right side. Non-trivial right sides parse as IS
++        # [NOT] DISTINCT FROM so each transpiler emits the syntax it supports,
++        # while the SQLite round trip keeps IS / IS NOT.
++        self.validate_transpile(
++            "SELECT a IS b, a IS NOT b FROM t",
++            "SELECT a IS NOT DISTINCT FROM b, a IS DISTINCT FROM b FROM t",
++            write_dialect="duckdb",
++        )
++        self.validate_transpile(
++            "SELECT a IS b FROM t",
++            "SELECT a IS NOT DISTINCT FROM b FROM t",
++            write_dialect="postgres",
++        )
++        self.validate_identity("SELECT a IS b, a IS NOT b FROM t")
++        self.validate_identity(
++            "SELECT a IS NULL, a IS NOT NULL FROM t",
++            "SELECT a IS NULL, NOT a IS NULL FROM t",
++        )

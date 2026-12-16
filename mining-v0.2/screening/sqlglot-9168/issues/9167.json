@@ -1,0 +1,8 @@
+{
+ "number": 9167,
+ "title": "SQLite DATE_ADD and DATE_SUB with WEEK units return NULL",
+ "body": "Transpiling MySQL `SELECT DATE_ADD('2024-01-01', INTERVAL 2 WEEK)` to SQLite produces `SELECT DATE('2024-01-01', '2 WEEK')`. Executing it returns NULL instead of `2024-01-15`. DATE_SUB returns NULL too, as do zero/negative and column-valued week amounts.\r\n\r\nSQLite supports day modifiers, not week modifiers: https://www.sqlite.org/lang_datefunc.html . Convert the week amount to seven days before building the modifier. This differs from #9150/#9155, which concerns sub-day units losing their time component.\r\n\r\nExecution regressions fail on main for ADD/SUB, positive/negative/zero and column-valued amounts; a focused correction makes those results correct. Compound amounts and NULL propagation are also covered. Silent NULL date results are a medium-severity correctness issue in my assessment (not a maintainer-applied label). Codex assisted with reproduction, implementation and testing.",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9167",
+ "labels": [],
+ "created_at": "2026-11-17T05:06:30Z"
+}

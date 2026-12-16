@@ -1,0 +1,247 @@
+diff --git a/fastmcp_slim/fastmcp/utilities/json_schema_type.py b/fastmcp_slim/fastmcp/utilities/json_schema_type.py
+index b20643b7e7..ec3aad8135 100644
+--- a/fastmcp_slim/fastmcp/utilities/json_schema_type.py
++++ b/fastmcp_slim/fastmcp/utilities/json_schema_type.py
+@@ -328,6 +328,10 @@ def json_schema_to_type(
+     Returns:
+         A Python type (typically a dataclass for objects) with Pydantic validation
+ 
++        Explicit `additionalProperties: true` or a schema preserves extra
++        object fields. This includes `additionalProperties: {}` on objects
++        that omit `type`.
++
+         Positional arrays validate each present ``prefixItems`` position and
+         apply ``items`` only to the tail. Arrays pinned to the prefix length
+         hydrate as tuples; other arrays remain lists. Unrestricted tails preserve
+@@ -1135,7 +1139,11 @@ def _convert_schema(
+         # A schema with properties but no "type" is still an object schema. When
+         # it allows additional properties, take the object path so unknown keys
+         # are kept, exactly as if "type": "object" were spelled out.
+-        if schema.get("additionalProperties"):
++        additional_props = schema.get("additionalProperties")
++        # Empty schemas must not bypass the dataclass path's $ref resolution.
++        if additional_props or (
++            isinstance(additional_props, Mapping) and "$ref" not in schema
++        ):
+             return _object_schema_to_type(
+                 schema, schemas, resolving_refs=resolving_refs
+             )
+diff --git a/tests/client/test_reference_hydration.py b/tests/client/test_reference_hydration.py
+index 934b387fe8..bc96fe47c1 100644
+--- a/tests/client/test_reference_hydration.py
++++ b/tests/client/test_reference_hydration.py
+@@ -30,3 +30,47 @@ def reading() -> dict:
+         2026, 1, 1, 12, tzinfo=datetime.UTC
+     )
+     assert type(result.data.observed_at) is datetime.datetime
++
++
++async def test_client_hydrates_reference_with_empty_extra_schema() -> None:
++    server = FastMCP(dereference_schemas=False)
++    payload = {"details": {"name": "cache", "recorded_at": "2026-11-19"}}
++
++    @server.tool(
++        output_schema={
++            "type": "object",
++            "properties": {
++                "details": {
++                    "$ref": "#/$defs/Record",
++                    "properties": {"name": {"type": "string"}},
++                    "required": ["name"],
++                    "additionalProperties": {},
++                }
++            },
++            "required": ["details"],
++            "$defs": {
++                "Record": {
++                    "type": "object",
++                    "properties": {
++                        "name": {"type": "string"},
++                        "recorded_at": {"type": "string", "format": "date"},
++                    },
++                    "required": ["name", "recorded_at"],
++                }
++            },
++        }
++    )
++    def reading() -> dict:
++        return payload
++
++    async with Client(server) as client:
++        tools = await client.list_tools()
++        assert tools[0].output_schema is not None
++        assert (
++            tools[0].output_schema["properties"]["details"]["$ref"] == "#/$defs/Record"
++        )
++        result = await client.call_tool("reading")
++
++    assert result.structured_content == payload
++    assert result.data.details.recorded_at == datetime.date(2026, 11, 19)
++    assert type(result.data.details.recorded_at) is datetime.date
+diff --git a/tests/client/test_result_hydration.py b/tests/client/test_result_hydration.py
+index 453733b9dd..53518bdccb 100644
+--- a/tests/client/test_result_hydration.py
++++ b/tests/client/test_result_hydration.py
+@@ -33,6 +33,41 @@ class CounterCollection(BaseModel):
+     counters: list[Counters]
+ 
+ 
++@pytest.mark.parametrize("explicit_type", [True, False])
++@pytest.mark.parametrize("extra_schema", [True, {}])
++async def test_unconstrained_extras_survive_tool_result_hydration(
++    explicit_type: bool, extra_schema: bool | dict[str, Any]
++) -> None:
++    mcp = FastMCP()
++    details_schema: dict[str, Any] = {
++        "properties": {"name": {"type": "string"}},
++        "required": ["name"],
++        "additionalProperties": extra_schema,
++    }
++    if explicit_type:
++        details_schema["type"] = "object"
++    payload = {"details": {"name": "cache", "extra": {"hits": 12, "ready": True}}}
++
++    @mcp.tool(
++        output_schema={
++            "type": "object",
++            "properties": {"details": details_schema},
++            "required": ["details"],
++        }
++    )
++    def counters() -> ToolResult:
++        return ToolResult(content=[], structured_content=payload)
++
++    async with Client(mcp) as client:
++        result = await client.call_tool("counters")
++
++    assert result.structured_content == payload
++    assert result.data.details.name == "cache"
++    assert result.data.details.extra == {"hits": 12, "ready": True}
++    assert type(result.data.details.extra["hits"]) is int
++    assert type(result.data.details.extra["ready"]) is bool
++
++
+ @pytest.mark.parametrize("shape", ["model", "list", "nested"])
+ async def test_typed_extra_fields_survive_tool_result_hydration(shape: str) -> None:
+     mcp = FastMCP()
+diff --git a/tests/utilities/json_schema_type/test_sibling_reference.py b/tests/utilities/json_schema_type/test_sibling_reference.py
+new file mode 100644
+index 0000000000..ac0fe491c4
+--- /dev/null
++++ b/tests/utilities/json_schema_type/test_sibling_reference.py
+@@ -0,0 +1,48 @@
++"""Preserve reference resolution when an untyped schema has sibling properties."""
++
++from datetime import date
++from typing import Any
++
++import pytest
++from pydantic import TypeAdapter, ValidationError
++
++from fastmcp.utilities.json_schema_type import json_schema_to_type
++
++
++@pytest.mark.parametrize("extra_schema", [None, False, {}])
++@pytest.mark.parametrize("missing_required", [False, True])
++def test_untyped_sibling_reference_preserves_definition(
++    extra_schema: Any, missing_required: bool
++) -> None:
++    details: dict[str, Any] = {
++        "$ref": "#/$defs/Record",
++        "properties": {"name": {"type": "string"}},
++        "required": ["name"],
++    }
++    if extra_schema is not None:
++        details["additionalProperties"] = extra_schema
++    schema = {
++        "type": "object",
++        "properties": {"details": details},
++        "required": ["details"],
++        "$defs": {
++            "Record": {
++                "type": "object",
++                "properties": {
++                    "name": {"type": "string"},
++                    "recorded_at": {"type": "string", "format": "date"},
++                },
++                "required": ["name", "recorded_at"],
++            }
++        },
++    }
++    adapter = TypeAdapter(json_schema_to_type(schema))
++    payload = {"details": {"name": "cache", "recorded_at": "2026-11-19"}}
++    if missing_required:
++        del payload["details"]["recorded_at"]
++        with pytest.raises(ValidationError, match="recorded_at"):
++            adapter.validate_python(payload)
++    else:
++        result = adapter.validate_python(payload)
++        assert result.details.recorded_at == date(2026, 11, 19)
++        assert type(result.details.recorded_at) is date
+diff --git a/tests/utilities/json_schema_type/test_typed_extra_fields.py b/tests/utilities/json_schema_type/test_typed_extra_fields.py
+index e87087855f..47de7b2230 100644
+--- a/tests/utilities/json_schema_type/test_typed_extra_fields.py
++++ b/tests/utilities/json_schema_type/test_typed_extra_fields.py
+@@ -7,6 +7,22 @@
+ from fastmcp.utilities.json_schema_type import json_schema_to_type
+ 
+ 
++@pytest.mark.parametrize("explicit_type", [True, False])
++@pytest.mark.parametrize("extra_schema", [True, {}])
++def test_unconstrained_extra_fields_without_declared_properties(
++    explicit_type: bool, extra_schema: bool | dict[str, Any]
++) -> None:
++    schema: dict[str, Any] = {"properties": {}, "additionalProperties": extra_schema}
++    if explicit_type:
++        schema["type"] = "object"
++    payload = {"name": "cache", "extra": {"hits": 12, "ready": True}}
++    result: Any = TypeAdapter(json_schema_to_type(schema)).validate_python(payload)
++    assert isinstance(result, dict)
++    assert result == payload
++    assert type(result["extra"]["hits"]) is int
++    assert type(result["extra"]["ready"]) is bool
++
++
+ @pytest.mark.parametrize(
+     ("extra_schema", "value", "expected"),
+     [
+@@ -16,18 +32,33 @@
+         ({}, {"arbitrary": [1, "two"]}, {"arbitrary": [1, "two"]}),
+     ],
+ )
++@pytest.mark.parametrize("explicit_type", [True, False])
++@pytest.mark.parametrize("nested", [True, False])
+ def test_typed_extra_fields_are_preserved_and_hydrated(
+-    extra_schema: dict[str, Any], value: Any, expected: Any
++    extra_schema: dict[str, Any],
++    value: Any,
++    expected: Any,
++    explicit_type: bool,
++    nested: bool,
+ ) -> None:
+-    schema = {
+-        "type": "object",
++    schema: dict[str, Any] = {
+         "properties": {"name": {"type": "string"}},
+         "required": ["name"],
+         "additionalProperties": extra_schema,
+     }
+-    result: Any = TypeAdapter(json_schema_to_type(schema)).validate_python(
+-        {"name": "cache", "extra": value}
+-    )
++    if explicit_type:
++        schema["type"] = "object"
++    payload = {"name": "cache", "extra": value}
++    if nested:
++        schema = {
++            "type": "object",
++            "properties": {"result": schema},
++            "required": ["result"],
++        }
++        payload = {"result": payload}
++    result: Any = TypeAdapter(json_schema_to_type(schema)).validate_python(payload)
++    if nested:
++        result = result.result
+     assert result.name == "cache"
+     assert result.extra == expected
+     assert type(result.extra) is type(expected)
