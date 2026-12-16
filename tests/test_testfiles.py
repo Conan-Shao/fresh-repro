@@ -2,7 +2,7 @@
 
 import pytest
 
-from freshrepro.testfiles import is_test_file
+from freshrepro.testfiles import is_test_data_file, is_test_file
 
 
 @pytest.mark.parametrize(
@@ -31,3 +31,20 @@ from freshrepro.testfiles import is_test_file
 )
 def test_is_test_file(path, expected):
     assert is_test_file(path) is expected
+
+
+@pytest.mark.parametrize(
+    "path, expected",
+    [
+        ("tests/fixtures/optimizer/canonicalize.sql", True),
+        ("Tests/data/schema.json", True),  # 测试目录不分大小写
+        ("tests/main/test_main.refs", True),
+        ("tests/test_core.py", False),
+        ("tests/conftest.py", False),
+        ("src/pkg/data.json", False),  # 不在测试目录里：是源码那边的
+        ("test_core.py", False),
+    ],
+)
+def test_is_test_data_file(path, expected):
+    """9.7：测试目录里不是 Python 的文件（夹具、期望输出）。"""
+    assert is_test_data_file(path) is expected
