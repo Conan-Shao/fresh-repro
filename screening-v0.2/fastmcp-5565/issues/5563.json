@@ -1,0 +1,31 @@
+{
+ "number": 5563,
+ "title": "OTel: prefer `AccessToken.subject` over `client_id` for `enduser.id`",
+ "body": "`get_auth_span_attributes()` sets `enduser.id = token.client_id`, as documented in `docs/servers/telemetry.mdx`. When telemetry was added (#2869), `client_id` was the only identity field on `AccessToken`, so this made sense.\n\nSince then `AccessToken.subject` exists (MCP SDK), and FastMCP's `JWTVerifier` populates it from `sub`. For OIDC-backed servers (e.g. `OIDCProxy`), `client_id` resolves via `client_id or azp or sub`. ID tokens always carry `azp`, so **every user's spans get the same `enduser.id`: the server's upstream OAuth client ID**. Per-user attribution isn't possible from FastMCP's spans.\n\nThe OTel `enduser.id` attribute describes the end user, which here is `sub`. Proposal:\n\n```python\nattrs[\"enduser.id\"] = token.subject or token.client_id\n```\n\nClient-credentials and opaque-token setups without a subject keep today's behavior. If the client identity is still useful on spans, it could move to a separate attribute.\n\nWas reporting `client_id` intentional for a case we're missing? If so, a supported hook to customize auth span attributes would also solve this. (Happy to send a PR.)\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5563",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-06T16:57:53Z"
+}

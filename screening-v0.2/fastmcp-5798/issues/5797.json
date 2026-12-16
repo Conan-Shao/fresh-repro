@@ -1,0 +1,31 @@
+{
+ "number": 5797,
+ "title": "A rejected @mcp.tool registration leaves task metadata stamped on the function",
+ "body": "### Description\n\n`LocalProvider.tool()`'s `decorate_and_register` writes the `ToolMeta` stamp onto the function **before** `add_tool()` validates it:\n\n```python\ntarget = fn.__func__ if hasattr(fn, \"__func__\") else fn\ntarget.__fastmcp__ = metadata\nself.add_tool(fn)          # <-- validation happens here\nreturn fn\n```\n\n`add_tool()` is where a sync body on a task-enabled server is rejected (`TaskConfig.validate_function` raises `ValueError: ... Background tasks require async functions`). When it raises, the stamp has already been written, so a **rejected** registration permanently mutates the caller's function.\n\nBecause `add_tool()` resolves `task` from that stamp (`resolved_task = fmeta.task if fmeta.task is not None else ...`), the failed server's task setting travels with the function.\n\n### Reproduction\n\nOn current `main` (`7f3c53ea`):\n\n```python\nfrom fastmcp import FastMCP\n\ndef sync_tool(x: int = 1) -> str:\n    return f\"ok{x}\"\n\nmcp = FastMCP(\"tasks_on\", tasks=True)\ntry:\n    mcp.tool(sync_tool)\nexcept ValueError as e:\n    print(\"rejected:\", e)          # expected, and the caller handles it\n\nother = FastMCP(\"no_tasks\")          # a server with no task support at all\nother.add_tool(sync_tool)            # ValueError again — from a different server\n```\n\n```\nrejected: 'sync_tool' uses a sync function but has task execution enabled. Background tasks require async functions.\nValueError: 'sync_tool' uses a sync function but has task execution enabled. Background tasks require async functions.\n```\n\nThe second server never enabled tasks; it is rejecting the function because the first one stamped `task=True` onto it and never took the stamp back.\n\n### Expected behavior\n\nA registration that raises leaves the function as it was. `other.add_tool(sync_tool)` should register it with `task_config.mode == \"forbidden\"`.\n\n### Why it matters\n\n- **The failure is sticky.** The natural way to use a function across servers — try the tasks-enabled one, fall back to a plain one — can't work: after the first rejection the function is unregisterable everywhere.\n- **It is also a silent leak in the success case.** The same stamp mechanism means a *successful* `@mcp.tool` on a `tasks=True` server bakes that server's default into the function, and registering the same function on a server **without** tasks then yields `task_config.mode == \"optional\"` instead of `\"forbidden\"`:\n\n  ```python\n  a = FastMCP(\"a\", tasks=True); a.tool(async_fn)   # -> optional, stamps task=True\n  b = FastMCP(\"b\"); b.add_tool(async_fn)           # -> optional (should be forbidden)\n  ```\n\n  I have **not** changed this second behaviour: stamping is how the documented standalone `@tool` + `add_tool(obj.method)` pattern carries config, so deciding where the server default should be resolved is a design call for the maintainers, not a rollback. Flagging it here because it is the same line of code. (Note PR #5790 makes `add_tool` consult the server-wide default only when `fmeta.task is None` — so a stamp from another server keeps overriding it.)\n\n### Suggested fix\n\nRoll the stamp back when `add_tool()` raises, restoring whatever metadata the function carried before (including \"none\"). Tests at the `FastMCP.tool` boundary:\n\n- the stamp is gone after a rejection;\n- the function is registerable on a server without tasks afterwards;\n- a successful registration still keeps its stamp;\n- a pre-existing stamp survives a rejection unchanged.\n\n### Environment\n\n`fastmcp` main @ `7f3c53ea`, Python 3.12, macOS.",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5797",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-17T21:30:53Z"
+}

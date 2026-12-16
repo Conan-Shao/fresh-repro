@@ -1,0 +1,31 @@
+{
+ "number": 4950,
+ "title": "Versioned component lookup does not fall back after authorization filtering",
+ "body": "### What happened?\n\nWhen multiple versions of a component share an identifier, list operations filter component-level authorization before exposing the highest available version, but direct lookups select the highest version before applying authorization.\n\nFor an unauthenticated caller with:\n\n- `calc@1.0` public\n- `calc@2.0` requiring the `admin` scope\n\n`list_tools()` exposes `calc` from v1, but `get_tool(\"calc\")` returns `None` and `call_tool(\"calc\")` reports `Unknown tool`.\n\nThe same inconsistency affects resources, resource templates, and prompts.\n\n### Minimal reproduction\n\n```python\nfrom fastmcp import FastMCP\nfrom fastmcp.server.auth import require_scopes\n\nmcp = FastMCP()\n\n@mcp.tool(version=\"1.0\")\ndef calc() -> int:\n    return 1\n\n@mcp.tool(version=\"2.0\", auth=require_scopes(\"admin\"))\ndef calc() -> int:\n    return 2\n```\n\nWith no `admin` scope:\n\n```text\nlist_tools()       -> calc (v1)\nget_tool(\"calc\")   -> None\ncall_tool(\"calc\")  -> Unknown tool\n```\n\nThis reproduces both in-process and over a local Streamable HTTP server using Uvicorn.\n\n### Expected behavior\n\nDirect lookup and invocation should resolve the highest version authorized for the current request, consistent with the component list. An explicitly requested version should continue to be authorized independently.\n\n### Version information\n\nReproduced against `upstream/main` at `977ba66c`, Python 3.12.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/4950",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-08-31T07:38:24Z"
+}

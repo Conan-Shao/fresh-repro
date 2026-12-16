@@ -1,0 +1,129 @@
+diff --git a/isort/parse.py b/isort/parse.py
+index 4638b3079..8e51dedf5 100644
+--- a/isort/parse.py
++++ b/isort/parse.py
+@@ -223,8 +223,6 @@ def file_contents(contents: str, config: Config = DEFAULT_CONFIG) -> ParsedConte
+             categorized_comments = comments_dicts[is_lazy]
+             trailing_commas = trailing_comma_sets[is_lazy]
+ 
+-            if import_index == -1:
+-                import_index = index - 1
+             nested_comments = {}
+             import_string, comment = parse_comments(line)
+             comments = [comment] if comment is not None else []
+@@ -256,6 +254,15 @@ def _get_next_line() -> tuple[str, str | None]:
+                     ):
+                         nested_comments[stripped_line] = extra_line.comment
+ 
++            # Preserve original formatting when semicolons appear in import_string but not statement
++            if ";" in import_string.split("#")[0] and ";" not in statement.split("#")[0]:
++                out_lines.append(raw_lines[0])
++                out_lines.extend(in_lines[statement_index:index])
++                continue
++
++            if import_index == -1:
++                import_index = statement_index - 1
++
+             if type_of_import is _ImportType.FROM:
+                 import_string = normalize_from_import_string(import_string)
+                 if "import " not in import_string:
+@@ -449,7 +456,7 @@ def _get_next_line() -> tuple[str, str | None]:
+                                 last = out_lines[-1].rstrip()
+                             else:
+                                 last = ""
+-                        if index - 1 == import_index:
++                        if statement_index - 1 == import_index:
+                             import_index -= len(
+                                 categorized_comments["above"]["straight"].get(module, [])
+                             )
+diff --git a/tests/unit/test_regressions.py b/tests/unit/test_regressions.py
+index 4483a618e..f23054fe5 100644
+--- a/tests/unit/test_regressions.py
++++ b/tests/unit/test_regressions.py
+@@ -2950,6 +2950,86 @@ def test_hanging_indent_with_parentheses_keeps_syntax_out_of_trailing_comments()
+                     ast.parse(output)  # must never raise
+ 
+ 
++def test_semicolon_from_backslash_continuation_emitted_as_is_issue_1918() -> None:
++    """A semicolon introduced by a backslash continuation is not an import.
++
++    The continuation must not be parsed for names; the lines go out unchanged.
++    See: https://github.com/PyCQA/isort/issues/1918
++    """
++    source = """\
++from os import \\
++    name; print(name)
++"""
++    assert isort.code(source) == source
++
++
++def test_semicolon_continuation_keeps_hash_inside_string_issue_1918() -> None:
++    """A ``#`` inside a string is code, not a comment boundary.
++
++    Parsing the continuation for names would truncate the string at ``#`` and
++    emit broken code, so the raw lines must go out unchanged.
++    See: https://github.com/PyCQA/isort/issues/1918
++    """
++    source = """\
++from os import \\
++    name; x = "a#b"
++"""
++    assert isort.code(source) == source
++
++
++def test_straight_continuation_keeps_leading_comment_above_import_issue_1918() -> None:
++    """Moving a leading comment must not leave the import below the code it feeds.
++
++    The continuation advances ``index`` past the import line, so the straight-import
++    branch has to compare ``statement_index`` when correcting ``import_index``.
++    """
++    source = """\
++x = 1
++y = 2
++z = 3
++# imports for the example
++import a, \\
++    b
++print(b)
++"""
++    expected = """\
++x = 1
++y = 2
++z = 3
++# imports for the example
++import a
++import b
++
++print(b)
++"""
++    output = isort.code(source)
++    assert output == expected
++    assert isort.code(output) == output
++
++
++def test_semicolon_continuation_does_not_shift_later_imports_issue_1918() -> None:
++    """A skipped construct must not claim the import insertion point.
++
++    Imports after it sort among themselves and stay after it.
++    See: https://github.com/PyCQA/isort/issues/1918
++    """
++    source = """\
++from os import \\
++    name; print(name)
++import b
++import a
++"""
++    expected = """\
++from os import \\
++    name; print(name)
++import a
++import b
++"""
++    output = isort.code(source)
++    assert output == expected
++    assert isort.code(output) == output
++
++
+ def test_wrap_modes_9_and_10_keep_a_trailing_noqa_comment_on_a_single_import() -> None:
+     """``multi_line_output`` 9 and 10 must not drop the comment of a single import.
+ 

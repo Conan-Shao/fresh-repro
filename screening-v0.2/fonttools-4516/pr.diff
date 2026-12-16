@@ -1,0 +1,35 @@
+diff --git a/Lib/fontTools/varLib/featureVars.py b/Lib/fontTools/varLib/featureVars.py
+index f92a76019e..02a49fbcad 100644
+--- a/Lib/fontTools/varLib/featureVars.py
++++ b/Lib/fontTools/varLib/featureVars.py
+@@ -57,6 +57,12 @@ def addFeatureVariations(font, conditionalSubstitutions, featureTag="rvrn"):
+     featureTags = [featureTag] if isinstance(featureTag, str) else sorted(featureTag)
+     processLast = "rvrn" not in featureTags or len(featureTags) > 1
+ 
++    # A rule with no substitutions would build an empty lookup (#1893).
++    if any(not substitution for _, substitution in conditionalSubstitutions):
++        raise VarLibValidationError(
++            "Conditional substitution rules must contain at least one substitution"
++        )
++
+     _checkSubstitutionGlyphsExist(
+         glyphNames=set(font.getGlyphOrder()),
+         substitutions=conditionalSubstitutions,
+diff --git a/Tests/varLib/featureVars_test.py b/Tests/varLib/featureVars_test.py
+index ab61568ce5..90ddc806d1 100644
+--- a/Tests/varLib/featureVars_test.py
++++ b/Tests/varLib/featureVars_test.py
+@@ -168,6 +168,13 @@ def test_addFeatureVariations(varfont):
+     assert ftsr.Feature.LookupListIndex == [0]
+ 
+ 
++def test_addFeatureVariations_empty_substitution(varfont):
++    # #1893: a rule with nothing to substitute used to build an empty lookup
++    with pytest.raises(varLib.VarLibValidationError, match="at least one substitution"):
++        addFeatureVariations(varfont, [([{"wght": (0.5, 1.0)}], {})])
++    assert "GSUB" not in varfont
++
++
+ def _substitution_features(gsub, rec_index):
+     fea_tags = [feature.FeatureTag for feature in gsub.FeatureList.FeatureRecord]
+     fea_indices = [

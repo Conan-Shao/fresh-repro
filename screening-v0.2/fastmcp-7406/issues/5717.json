@@ -1,0 +1,42 @@
+{
+ "number": 5717,
+ "title": "Feature/Fix: Support server-level description in FastMCP to prevent routing bias under lazy loading hosts",
+ "body": "### What happened?\n\nCurrently, `FastMCP` encourages docstrings on individual `@mcp.tool()` functions, but `FastMCP(\"name\")` does not encourage or auto-extract a server-level description for `serverInfo`.\n\nWhen modern Agent hosts (Claude Code, Cursor, etc.) use lazy/deferred tool loading, they strip individual tool schemas and display only server names in the initial LLM prompt. Because `FastMCP` servers expose no server-level description, LLMs have zero semantic context to route to them and often default to other tools/skills.\n\nExpected: `FastMCP` should accept an explicit `description` parameter (or automatically extract the module's `__doc__` docstring) and populate `serverInfo.description` / `instructions` during initialization.\n\n### Example Code\n\n```Python\nimport asyncio\nfrom fastmcp import Client, FastMCP\n\n# Current behavior: only name is populated, no server description\nmcp = FastMCP(\"demo-server\")\n\n\n@mcp.tool()\ndef search(query: str) -> str:\n  \"\"\"Search the web.\"\"\"\n  return f\"Results for {query}\"\n\n\nasync def demo():\n  async with Client(mcp) as client:\n    init_res = await client.initialize()\n    # Problem: serverInfo has name and version, but description is None / missing,\n    # leaving lazy-loading Agent hosts with zero text to index for routing.\n    print(\n        f\"serverInfo: {init_res.serverInfo}\"\n    )  # Implementation(name='demo-server', version='0.1.0', description=None)\n\n\nasyncio.run(demo())\n```\n\n### Version Information\n\n```Text\nFastMCP latest, Python 3.11+, Windows 11\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5717",
+ "labels": [
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 9111825692,
+   "node_id": "LA_kwDONWxnec8AAAACHxttHA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs%20more%20info",
+   "name": "needs more info",
+   "color": "9966FF",
+   "default": false,
+   "description": "Issue lacks detail to reproduce or understand. Waiting for reporter to provide context.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-13T07:19:11Z"
+}

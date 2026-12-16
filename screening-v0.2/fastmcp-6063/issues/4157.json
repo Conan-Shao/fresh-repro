@@ -1,0 +1,20 @@
+{
+ "number": 4157,
+ "title": "CodeMode: add default resource limits and per-execution tool call cap",
+ "body": "Adding sensible defaults would make the out-of-box experience more predictable and production-friendly.\n\n## Proposed changes\n\n**`MontySandboxProvider` — default limits**\n\nChange the default from `limits=None` (uncapped) to a reasonable baseline:\n\n```python\n_DEFAULT_LIMITS = {\n    \"max_duration_secs\": 30.0,\n    \"max_memory\": 100_000_000,  # 100 MB\n}\n```\n\nUsers who need looser limits can pass `limits=None` or their own dict explicitly.\n\n**`CodeMode` — `max_tool_calls` parameter**\n\nAdd a `max_tool_calls: int | None = 50` parameter that caps how many `call_tool()` invocations a single `execute` block can make. The counter lives in the closure and raises a `ToolError` when exceeded.\n\n```python\nCodeMode(max_tool_calls=50)   # default\nCodeMode(max_tool_calls=None)  # unlimited\n```\n\n## Why\n\nRight now the docs mention that limits can be configured, but `CodeMode()` with no arguments leaves both uncapped. A long-running or loop-heavy script will hold the connection open until the client times out, and a script that calls tools in a loop can fan out to a large number of backend operations from a single request.\n\nExplicit opt-out (`limits=None`, `max_tool_calls=None`) is cleaner than implicit opt-in.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/4157",
+ "labels": [
+  {
+   "id": 7818657029,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc9BQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/enhancement",
+   "name": "enhancement",
+   "color": "C2E0C6",
+   "default": true,
+   "description": "Improvement to existing functionality. For issues and smaller PR improvements.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-05-15T20:18:42Z"
+}

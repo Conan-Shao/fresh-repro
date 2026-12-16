@@ -1,0 +1,202 @@
+diff --git a/fastmcp_slim/fastmcp/utilities/openapi/schemas.py b/fastmcp_slim/fastmcp/utilities/openapi/schemas.py
+index a8cb5984ff..55db8bc713 100644
+--- a/fastmcp_slim/fastmcp/utilities/openapi/schemas.py
++++ b/fastmcp_slim/fastmcp/utilities/openapi/schemas.py
+@@ -525,6 +525,67 @@ def _flatten_discriminator_subtypes(
+     return properties
+ 
+ 
++def _flatten_discriminator_definition(schema: Any, schema_defs: dict[str, Any]) -> Any:
++    """Return a copy of *schema* with its discriminator subtypes flattened in.
++
++    A parent with ``oneOf`` or ``anyOf`` already references its subtypes, so
++    it is returned unchanged.
++    """
++    if not isinstance(schema, dict) or "oneOf" in schema or "anyOf" in schema:
++        return schema
++    flattened_props = _flatten_discriminator_subtypes(schema, schema_defs)
++    if flattened_props is None:
++        return schema
++    flattened = {k: v for k, v in schema.items() if k != "discriminator"}
++    flattened["properties"] = flattened_props
++    return flattened
++
++
++def _flatten_discriminator_definitions(
++    schema_defs: dict[str, Any],
++) -> dict[str, Any]:
++    """Flatten discriminated parents in *schema_defs*, keeping subtypes exact.
++
++    A parent reached through a ``$ref`` (an envelope property, array items)
++    links its subtypes only through the mapping, which is dropped in
++    conversion, so its definition gets the subtype fields the same way as the
++    body. A subtype composing the parent through ``allOf`` still means "the
++    parent's own fields plus mine", so those ``allOf`` references are pointed
++    at an unflattened copy; otherwise ``Cat`` would advertise ``Dog``'s fields.
++    """
++    flattened = {
++        name: _flatten_discriminator_definition(def_schema, schema_defs)
++        for name, def_schema in schema_defs.items()
++    }
++    base_refs: dict[str, str] = {}
++    for name, def_schema in schema_defs.items():
++        if flattened[name] is def_schema:
++            continue
++        base_name = f"{name}Base"
++        while base_name in schema_defs or base_name in flattened:
++            base_name += "_"
++        flattened[base_name] = {
++            k: v for k, v in def_schema.items() if k != "discriminator"
++        }
++        escaped = base_name.replace("~", "~0").replace("/", "~1")
++        base_refs[name] = f"#/$defs/{escaped}"
++    if not base_refs:
++        return flattened
++
++    def compose_with_base(member: Any) -> Any:
++        ref = member.get("$ref") if isinstance(member, dict) else None
++        name = _discriminator_target_name(ref) if isinstance(ref, str) else None
++        if name not in base_refs:
++            return member
++        return {**member, "$ref": base_refs[name]}
++
++    for name, def_schema in flattened.items():
++        if isinstance(def_schema, dict) and isinstance(def_schema.get("allOf"), list):
++            members = [compose_with_base(member) for member in def_schema["allOf"]]
++            flattened[name] = {**def_schema, "allOf": members}
++    return flattened
++
++
+ def _combine_schemas_and_map_params(
+     route: HTTPRoute,
+     convert_refs: bool = True,
+@@ -766,7 +827,9 @@ def _combine_schemas_and_map_params(
+         "required": required,
+     }
+     # Add schema definitions if available
+-    schema_defs = {**route.request_schemas, **body_defs}
++    schema_defs = _flatten_discriminator_definitions(
++        {**route.request_schemas, **body_defs}
++    )
+     if schema_defs:
+         if convert_refs:
+             # Need to convert refs and prune
+diff --git a/tests/server/providers/openapi/test_openapi_discriminator.py b/tests/server/providers/openapi/test_openapi_discriminator.py
+index 9eca4ece0e..d40da818a8 100644
+--- a/tests/server/providers/openapi/test_openapi_discriminator.py
++++ b/tests/server/providers/openapi/test_openapi_discriminator.py
+@@ -284,3 +284,114 @@ async def test_subtype_body_is_unaffected(self):
+ 
+         assert set(schema["properties"]) == {"petType", "meowVolume"}
+         assert sorted(schema["required"]) == ["meowVolume", "petType"]
++
++
++def nested_discriminator_spec() -> dict[str, Any]:
++    """The discriminated parent sits below the body: a property and array items."""
++    spec = discriminator_spec(body_ref="PetEnvelope")
++    spec["components"]["schemas"]["PetEnvelope"] = {
++        "type": "object",
++        "properties": {
++            "pet": {"$ref": "#/components/schemas/Pet"},
++            "friends": {
++                "type": "array",
++                "items": {"$ref": "#/components/schemas/Pet"},
++            },
++        },
++        "required": ["pet"],
++    }
++    return spec
++
++
++class TestNestedDiscriminatorRequestBodies:
++    """A discriminated parent reached through a reference is flattened too."""
++
++    @pytest.mark.parametrize(
++        "path",
++        [
++            pytest.param(("pet",), id="property"),
++            pytest.param(("friends", "items"), id="array_items"),
++        ],
++    )
++    async def test_subtype_fields_are_advertised(self, path: tuple[str, ...]):
++        """The reported failure: a nested Pet exposed only petType."""
++        schema = await tool_schema(nested_discriminator_spec())
++
++        pet = schema["properties"][path[0]]
++        for key in path[1:]:
++            pet = pet[key]
++        assert set(pet["properties"]) == {"petType", "meowVolume", "packSize"}
++        assert pet["required"] == ["petType"]
++        assert "meowVolume" in pet["properties"]["petType"]["description"]
++
++    async def test_selected_variant_field_reaches_the_request_body(self):
++        """The nested variant field is sent upstream unchanged."""
++        received: dict[str, object] = {}
++
++        def handler(request):
++            received["body"] = json.loads(request.content)
++            return httpx2.Response(200, json={"ok": True})
++
++        async with httpx2.AsyncClient(
++            transport=httpx2.MockTransport(handler),
++            base_url="https://api.example.com",
++        ) as client:
++            server = create_openapi_server(nested_discriminator_spec(), client)
++            async with Client(server) as mcp_client:
++                await mcp_client.call_tool(
++                    "create_pet", {"pet": {"petType": "cat", "meowVolume": 11}}
++                )
++
++        assert received["body"] == {"pet": {"petType": "cat", "meowVolume": 11}}
++
++    async def test_parent_with_one_of_is_unchanged(self):
++        """A oneOf already links the subtypes, so its definition is left alone."""
++        spec = nested_discriminator_spec()
++        spec["components"]["schemas"]["Pet"]["oneOf"] = [
++            {"$ref": "#/components/schemas/Cat"},
++            {"$ref": "#/components/schemas/Dog"},
++        ]
++
++        schema = await tool_schema(spec)
++
++        pet = schema["$defs"]["Pet"]
++        assert set(pet["properties"]) == {"petType"}
++
++    async def test_directly_referenced_subtype_keeps_only_its_own_fields(self):
++        """A subtype composes the unflattened parent, not its siblings' fields."""
++        spec = nested_discriminator_spec()
++        spec["components"]["schemas"]["PetEnvelope"]["properties"]["cat"] = {
++            "$ref": "#/components/schemas/Cat"
++        }
++
++        schema = await tool_schema(spec)
++
++        cat_props = {
++            prop
++            for member in schema["properties"]["cat"]["allOf"]
++            for prop in member["properties"]
++        }
++        assert cat_props == {"petType", "meowVolume"}
++        assert set(schema["properties"]["pet"]["properties"]) == {
++            "petType",
++            "meowVolume",
++            "packSize",
++        }
++
++    async def test_self_referencing_parent_keeps_subtypes_exact(self):
++        """A parent that references itself is flattened once, without recursion."""
++        spec = nested_discriminator_spec()
++        schemas = spec["components"]["schemas"]
++        schemas["Pet"]["properties"]["parent"] = {"$ref": "#/components/schemas/Pet"}
++
++        schema = await tool_schema(spec)
++
++        defs = schema["$defs"]
++        assert set(defs["Pet"]["properties"]) == {
++            "petType",
++            "parent",
++            "meowVolume",
++            "packSize",
++        }
++        assert defs["Cat"]["allOf"][0] == {"$ref": "#/$defs/PetBase"}
++        assert set(defs["PetBase"]["properties"]) == {"petType", "parent"}

@@ -1,0 +1,20 @@
+{
+ "number": 5472,
+ "title": "MCP Apps: each tool's renderer resource is a full copy of the same bundled page — N tools = N downloads of the same 6.6 MB",
+ "body": "### Summary\n\nWith FastMCP 4.0.11's MCP Apps support, every tool that carries a `PrefabAppConfig` gets its own renderer resource at a per-tool URI (`ui://prefab/tool/<hash>/renderer.html`, where `<hash>` derives from the tool name — `fastmcp/server/providers/prefab_synthesis.py::hash_tool` in the installed 4.0.11). The page itself is identical for every tool: `get_renderer_html(mode=\"bundled\")` is ~6.6 MB.\n\nA client that opens views for K different tools downloads the same 6.6 MB bundle K times, because the URIs differ and there is no HTTP-level caching inside the JSON-RPC-over-POST transport. In our server (44 tools, 6 with views) a user touring the views pulls ~40 MB before the second view is even on screen.\n\n### Observed behaviour\n\n- `resources/list` is fine: `Resource.to_mcp_resource()` carries only name/uri/description/mime (verified in 4.0.11, `fastmcp/resources/base.py:457`) — no text on the wire for listings.\n- `resources/read` of each tool's renderer URI returns the full 6.6 MB text.\n- The text is byte-identical across tools (we patch one bug in it and serve the same string for every tool via `model_copy(update={\"text\": ...})`).\n\n### Expected behaviour\n\nOne canonical renderer URI (e.g. `ui://prefab/renderer.html`), with each tool's `_meta.ui` pointing at the shared page. Tool-specific state already travels separately (the Prefab app JSON), so nothing else needs to vary per tool.\n\n### Why this matters\n\n- First-view latency per tool is dominated by a 6.6 MB transfer.\n- The identical payload is re-fetched across tools within one session.\n- Anyone serving patched or large renderers (as we do for a Prefab redraw-loop fix) multiplies the cost by the number of view tools.\n\n### Reproduction\n\n1. Serve a FastMCP server with ≥2 tools created from `PrefabAppConfig` (any PrefabApp).\n2. Connect a client that supports MCP Apps; open the view of tool A, then tool B.\n3. Observe two `resources/read` calls, each returning the same 6.6 MB page under different URIs.\n\n### Environment\n\n- fastmcp 4.0.11 (pinned; verified against the installed distribution), mcp SDK 2.x, Python 3.13, streamable-HTTP transport, Claude Desktop / mcp-remote as client.\n\n*Cross-check request: we could not confirm against current `main` (the package layout was not obvious from the tree) — if this has already changed on main, happy to close.*",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5472",
+ "labels": [
+  {
+   "id": 7818657029,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc9BQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/enhancement",
+   "name": "enhancement",
+   "color": "C2E0C6",
+   "default": true,
+   "description": "Improvement to existing functionality. For issues and smaller PR improvements.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-05T03:20:55Z"
+}

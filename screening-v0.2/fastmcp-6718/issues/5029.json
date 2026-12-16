@@ -1,0 +1,31 @@
+{
+ "number": 5029,
+ "title": "`OpenAPIProvider` drops discriminator subtype fields when the discriminated schema is nested in the request body",
+ "body": "### What happened?\n\nWhen `OpenAPIProvider` encounters a discriminated schema on the request body level, it flattens \nthe discriminated union. However, when the disciminated schema is one level down, the discriminator \nis dropped. I'd expect the flattening logic to also apply here. Instead, we get a schema that just contains\n`petType`.\n\n### Example Code\n\n```Python\n# /// script\n# requires-python = \">=3.13\"\n# dependencies = [\"fastmcp==4.0.3\"]\n# ///\nimport asyncio\nimport json\n\nimport httpx2\nfrom fastmcp.server.providers.openapi import OpenAPIProvider\n\nSPEC = {\n    \"openapi\": \"3.1.0\",\n    \"info\": {\"title\": \"repro\", \"version\": \"1.0.0\"},\n    \"paths\": {\n        \"/pets\": {\n            \"post\": {\n                \"operationId\": \"createPet\",\n                \"requestBody\": {\n                    \"required\": True,\n                    \"content\": {\"application/json\": {\"schema\": {\"$ref\": \"#/components/schemas/PetEnvelope\"}}},\n                },\n                \"responses\": {\"200\": {\"description\": \"OK\"}},\n            }\n        }\n    },\n    \"components\": {\n        \"schemas\": {\n            \"PetEnvelope\": {\n                \"type\": \"object\",\n                \"required\": [\"pet\"],\n                \"properties\": {\"pet\": {\"$ref\": \"#/components/schemas/Pet\"}},\n            },\n            \"Pet\": {\n                \"type\": \"object\",\n                \"required\": [\"petType\"],\n                \"properties\": {\"petType\": {\"type\": \"string\"}},\n                \"discriminator\": {\n                    \"propertyName\": \"petType\",\n                    \"mapping\": {\"cat\": \"#/components/schemas/Cat\", \"dog\": \"#/components/schemas/Dog\"},\n                },\n            },\n            \"Cat\": {\n                \"allOf\": [\n                    {\"$ref\": \"#/components/schemas/Pet\"},\n                    {\"type\": \"object\", \"required\": [\"meowVolume\"], \"properties\": {\"meowVolume\": {\"type\": \"integer\"}}},\n                ]\n            },\n            \"Dog\": {\n                \"allOf\": [\n                    {\"$ref\": \"#/components/schemas/Pet\"},\n                    {\"type\": \"object\", \"required\": [\"barkVolume\"], \"properties\": {\"barkVolume\": {\"type\": \"number\"}}},\n                ]\n            },\n        }\n    },\n}\n\n\nasync def main() -> None:\n    async with httpx2.AsyncClient(base_url=\"https://example.test\") as client:\n        tool = await OpenAPIProvider(openapi_spec=SPEC, client=client).get_tool(\"createPet\")\n    assert tool is not None\n    print(json.dumps(tool.parameters, indent=2, sort_keys=True))\n    # Change the body ref to \"#/components/schemas/Pet\". Both subtype fields then appear in \"properties\".\n\n\nasyncio.run(main())\n```\n\n### Version Information\n\n```Text\nFastMCP version:                                                           4.0.3\nMCP version:                                                               2.1.1\nPython version:                                                           3.13.7\nPlatform:                                    macOS-26.6.2-arm64-arm-64bit-Mach-O\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5029",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-09-07T07:57:01Z"
+}

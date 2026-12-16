@@ -1,0 +1,1 @@
+{"defs": {"19": ["TestGetTracer"], "34": ["TestGetAuthSpanAttributes"], "38": ["TestGetAuthSpanAttributes"], "53": ["TestGetAuthSpanAttributes"], "73": ["TestInjectTraceContext"], "84": ["TestExtractTraceContext"], "90": ["TestExtractTraceContext"], "101": ["TestExtractTraceContext"], "107": ["TestExtractTraceContext"]}}

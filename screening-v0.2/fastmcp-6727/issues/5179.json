@@ -1,0 +1,31 @@
+{
+ "number": 5179,
+ "title": "Exiting a shared non-keep-alive stdio client closes other active clients",
+ "body": "Two clients can connect to the same `PythonStdioTransport(keep_alive=False)`, but exiting one closes the subprocess while the other is still inside its connection context. The remaining client's next tool call raises `MCPError: Connection closed`.\n\nI expect the shared connection to remain usable until its last client exits, then close as requested by `keep_alive=False`.\n\n```python\nimport asyncio\nfrom pathlib import Path\nfrom tempfile import TemporaryDirectory\n\nfrom fastmcp import Client\nfrom fastmcp.client.transports import PythonStdioTransport\n\n\nasync def main():\n    with TemporaryDirectory() as directory:\n        server = Path(directory) / 'server.py'\n        server.write_text(\n            'import os\\nfrom fastmcp import FastMCP\\n'\n            'mcp = FastMCP(\"test\")\\n'\n            '@mcp.tool\\ndef pid() -> int:\\n    return os.getpid()\\n'\n            'mcp.run()\\n'\n        )\n        transport = PythonStdioTransport(server, keep_alive=False)\n        async with Client(transport) as first:\n            async with Client(transport) as second:\n                pid = (await second.call_tool(\"pid\")).data\n            assert (await first.call_tool(\"pid\")).data == pid\n            print('remaining client still connected')\n\n\nasyncio.run(main())\n```\n\nReproduced on current `main` at `9c35c017cd89e4d50a9f512c8eafde68c301ec70`, Python 3.12.14, MCP 2.0.0, macOS ARM64. The transport already tracks active sessions but disconnects unconditionally when a non-keep-alive context exits.\n\n🤖 Investigated with OpenAI Codex.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5179",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-09-20T04:00:34Z"
+}

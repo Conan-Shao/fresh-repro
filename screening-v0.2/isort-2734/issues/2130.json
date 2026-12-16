@@ -1,0 +1,8 @@
+{
+ "number": 2130,
+ "title": "Force to top should support *specific* ordering",
+ "body": "Currently when \"force to top\" is being used with multiple packages, then it forces all of them to the top but unfortunately does so in an alphabetical manner.\r\n\r\nWhen setting:\r\n```toml\r\nforce_to_top = [\"torch\", \"tensorflow\"]\r\n```\r\n\r\nThe result will be:\r\n```py\r\nimport tensorflow\r\nimport torch\r\n```\r\n\r\nwhereas it should be:\r\n```py\r\nimport torch\r\nimport tensorflow\r\n```\r\n\r\nCurrently, it seems that `isort` does not support the ability to set multiple imports at the top of a section *with a user-specified* ordering. This is prohibitive because, unfortunately, some python packages have strict order import requirements.\r\n\r\nI hope that I'm missing something! Any idea on how to solve this with `isort` would be much appreciated!\r\n",
+ "html_url": "https://github.com/PyCQA/isort/issues/2130",
+ "labels": [],
+ "created_at": "2023-05-05T14:20:17Z"
+}

@@ -1,0 +1,53 @@
+{
+ "number": 5648,
+ "title": "Supported way to serve one server's lifespan to several HTTP apps with different auth providers",
+ "body": "### Enhancement\n\n[authsome-mcp-proxy](https://github.com/stephaneberle9/authsome-mcp-proxy) serves one `FastMCP` server under several public hostnames, for example an old and a new domain side by side during a migration. An auth provider bakes its `base_url` into the metadata it advertises, the IdP `redirect_uri` and the tokens' `iss`/`aud`, so each hostname needs its own provider and therefore its own app. We call `create_streamable_http_app(server=..., auth=<provider for that hostname>)` once per hostname and route on the `Host` header. `http_app()` cannot do this, because it always uses `self.auth`.\n\nAll these apps are backed by the same server, whose lifespan must run exactly once: start before the first request on any app, and end after the last app stops. Today that works only through private behavior. We hold `server._lifespan_manager()` open around `uvicorn.Server.serve()`, as `run_http_async` does, and each app's lifespan reuses it because `_lifespan_manager` is reference-counted. Neither the method nor the reference counting is documented, so we pin `fastmcp<5`: a release that renames the method or stops counting would break our startup or silently run the lifespan once per hostname. #5515 shows that the counting still has uncovered edges, which is one more reason not to rely on it implicitly.\n\nWhat we need is a supported, tested way to run several HTTP apps, each with its own auth provider, over one server and one lifespan.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5648",
+ "labels": [
+  {
+   "id": 7818657029,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc9BQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/enhancement",
+   "name": "enhancement",
+   "color": "C2E0C6",
+   "default": true,
+   "description": "Improvement to existing functionality. For issues and smaller PR improvements.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-09T14:47:02Z"
+}

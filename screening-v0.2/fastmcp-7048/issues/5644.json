@@ -1,0 +1,42 @@
+{
+ "number": 5644,
+ "title": "Schema dereferencing changes literal $ref values in tool defaults",
+ "body": "With the default `FastMCP()` configuration, `list_tools()` advertises `{}` for a dictionary default containing a literal `$ref` key, although calling the tool without that argument uses the original dictionary. The advertised default should match the tool's actual default.\n\n```python\nimport asyncio\nfrom typing import Annotated, Any\nfrom pydantic import Field\nfrom fastmcp import Client, FastMCP\n\nserver = FastMCP(\"literal-default\")\n\n@server.tool\ndef describe_schema(\n    config: Annotated[dict[str, Any], Field(default={\"$ref\": \"https://example.com/customer.json\"})],\n) -> dict[str, Any]:\n    return config\n\nasync def main():\n    async with Client(server) as client:\n        tool = (await client.list_tools())[0]\n        result = await client.call_tool(\"describe_schema\", {})\n    advertised = tool.input_schema[\"properties\"][\"config\"][\"default\"]\n    print(\"advertised default:\", advertised)\n    print(\"actual default:\", result.data)\n    assert advertised == result.data\n\nasyncio.run(main())\n```\n\nOn current main `e2fcc412001ff7414095c5dc282f94c70299a612`, this prints `advertised default: {}` and `actual default: {'$ref': 'https://example.com/customer.json'}`, then fails the assertion. With `FastMCP(dereference_schemas=False)`, the default is preserved.\n\nEnvironment: Python 3.12.12, MCP 2.0.0, Pydantic 2.13.4, macOS arm64; FastMCP source at the main commit above. Reproduced with Codex assistance.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5644",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-09T10:47:26Z"
+}

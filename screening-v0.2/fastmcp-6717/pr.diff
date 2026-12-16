@@ -1,0 +1,242 @@
+diff --git a/fastmcp_slim/fastmcp/client/client.py b/fastmcp_slim/fastmcp/client/client.py
+index 297150d356..2f4d018481 100644
+--- a/fastmcp_slim/fastmcp/client/client.py
++++ b/fastmcp_slim/fastmcp/client/client.py
+@@ -760,7 +760,11 @@ def instructions(self) -> str | None:
+         return session.instructions if session is not None else None
+ 
+     def set_roots(self, roots: RootsList | RootsHandler) -> None:
+-        """Set the roots for the client. This does not automatically call `send_roots_list_changed`."""
++        """Set the roots for the client. This does not automatically call `send_roots_list_changed`.
++
++        A connected session that was opened with roots answers with the new roots
++        immediately; otherwise they apply from the next connection.
++        """
+         self._session_kwargs["list_roots_callback"] = create_roots_callback(roots)
+ 
+     def set_sampling_callback(
+@@ -768,7 +772,12 @@ def set_sampling_callback(
+         sampling_callback: SamplingHandler,
+         sampling_capabilities: mcp_types.SamplingCapability | None = None,
+     ) -> None:
+-        """Set the sampling callback for the client."""
++        """Set the sampling callback for the client.
++
++        A connected session that was opened with a sampling handler uses the new
++        one immediately; otherwise, and for `sampling_capabilities`, the change
++        applies from the next connection.
++        """
+         self._session_kwargs["sampling_callback"] = create_sampling_callback(
+             sampling_callback
+         )
+@@ -781,7 +790,11 @@ def set_sampling_callback(
+     def set_elicitation_callback(
+         self, elicitation_callback: ElicitationHandler
+     ) -> None:
+-        """Set the elicitation callback for the client."""
++        """Set the elicitation callback for the client.
++
++        A connected session that was opened with an elicitation handler uses the
++        new one immediately; otherwise it applies from the next connection.
++        """
+         self._elicitation_callback = create_elicitation_callback(elicitation_callback)
+         self._session_kwargs["elicitation_callback"] = self._elicitation_callback
+         # Rebuild internal extensions (e.g. the tasks extension) so a background
+@@ -789,6 +802,58 @@ def set_elicitation_callback(
+         # one captured when the client was constructed.
+         self._session_kwargs.update(self._build_extension_kwargs())
+ 
++    def _late_bound_session_kwargs(self) -> SessionKwargs:
++        """Session kwargs whose server-request callbacks look up the current handler.
++
++        The SDK session keeps the callbacks it was constructed with, so each one
++        configured at connect time is handed over as a stable trampoline that
++        reads `_session_kwargs` per request. `set_roots`,
++        `set_sampling_callback`, and `set_elicitation_callback` then reach a
++        live session. A callback absent at connect stays absent: the session's
++        negotiated capabilities do not change until the next connection.
++        """
++        kwargs: SessionKwargs = {**self._session_kwargs}
++
++        if (sampling := kwargs.get("sampling_callback")) is not None:
++
++            async def sampling_callback(
++                context: ClientRequestContext,
++                params: mcp_types.CreateMessageRequestParams,
++            ) -> (
++                mcp_types.CreateMessageResult
++                | mcp_types.CreateMessageResultWithTools
++                | mcp_types.ErrorData
++            ):
++                callback = self._session_kwargs.get("sampling_callback") or sampling
++                return await callback(context, params)
++
++            kwargs["sampling_callback"] = sampling_callback
++
++        if (elicitation := kwargs.get("elicitation_callback")) is not None:
++
++            async def elicitation_callback(
++                context: ClientRequestContext,
++                params: mcp_types.ElicitRequestParams,
++            ) -> mcp_types.ElicitResult | mcp_types.ErrorData:
++                callback = (
++                    self._session_kwargs.get("elicitation_callback") or elicitation
++                )
++                return await callback(context, params)
++
++            kwargs["elicitation_callback"] = elicitation_callback
++
++        if (roots := kwargs.get("list_roots_callback")) is not None:
++
++            async def list_roots_callback(
++                context: ClientRequestContext,
++            ) -> mcp_types.ListRootsResult | mcp_types.ErrorData:
++                callback = self._session_kwargs.get("list_roots_callback") or roots
++                return await callback(context)
++
++            kwargs["list_roots_callback"] = list_roots_callback
++
++        return kwargs
++
+     def is_connected(self) -> bool:
+         """Check if the client is currently connected."""
+         return self._session_state.session is not None
+@@ -861,14 +926,15 @@ async def _context_manager(self):
+                 backend_init_timeout=self._init_timeout or 0,
+             )
+ 
++        session_kwargs = self._late_bound_session_kwargs()
+         # Only passed when this client actually wants non-default settings, so an
+         # ordinary client never sends an argument a transport might not accept.
+         if transport_options is not None:
+             connection = self.transport.connect_session(
+-                transport_options=transport_options, **self._session_kwargs
++                transport_options=transport_options, **session_kwargs
+             )
+         else:
+-            connection = self.transport.connect_session(**self._session_kwargs)
++            connection = self.transport.connect_session(**session_kwargs)
+ 
+         with catch(get_catch_handlers()):
+             async with connection as session:
+diff --git a/tests/client/client/test_input_required_driver.py b/tests/client/client/test_input_required_driver.py
+index cafea72d76..2a09f41ff5 100644
+--- a/tests/client/client/test_input_required_driver.py
++++ b/tests/client/client/test_input_required_driver.py
+@@ -134,6 +134,25 @@ async def handler(message, response_type, params, ctx):
+         assert result.data.result == "Hello, Bob!"
+         assert result.structured_content == {"result": "Hello, Bob!"}
+ 
++    async def test_set_elicitation_callback_answers_on_a_live_session(self):
++        """A handler set while connected answers the next embedded elicitation."""
++
++        async def first(message, response_type, params, ctx):
++            return ElicitResult(action="accept", content=response_type(name="Ada"))
++
++        async def second(message, response_type, params, ctx):
++            return ElicitResult(action="accept", content=response_type(name="Bob"))
++
++        async with Client(
++            _mrtr_server(), mode="auto", elicitation_handler=first
++        ) as client:
++            before = await client.call_tool("greet", {})
++            client.set_elicitation_callback(second)
++            after = await client.call_tool("greet", {})
++
++        assert before.data.result == "Hello, Ada!"
++        assert after.data.result == "Hello, Bob!"
++
+     @pytest.mark.parametrize("action", ["decline", "cancel"])
+     @pytest.mark.parametrize("result_type", [ElicitResult, mcp_types.ElicitResult])
+     async def test_declined_elicitation_is_not_an_accepted_answer(
+diff --git a/tests/client/test_elicitation.py b/tests/client/test_elicitation.py
+index 7bd12b243a..55eeeaab01 100644
+--- a/tests/client/test_elicitation.py
++++ b/tests/client/test_elicitation.py
+@@ -998,3 +998,23 @@ async def test_declined_content_is_not_validated(self):
+         )
+         assert isinstance(result, mcp_types.ElicitResult)
+         assert result.action == "decline"
++
++
++async def test_set_elicitation_callback_updates_a_live_session(fastmcp_server):
++    """`set_elicitation_callback` while connected takes effect without reconnecting."""
++
++    async def first(message, response_type, params, ctx):
++        return ElicitResult(action="accept", content=response_type(name="Alice"))
++
++    async def second(message, response_type, params, ctx):
++        return ElicitResult(action="accept", content=response_type(name="Bob"))
++
++    async with Client(
++        fastmcp_server, mode="legacy", elicitation_handler=first
++    ) as client:
++        before = await client.call_tool("ask_for_name")
++        client.set_elicitation_callback(second)
++        after = await client.call_tool("ask_for_name")
++
++    assert before.data == "Hello, Alice!"
++    assert after.data == "Hello, Bob!"
+diff --git a/tests/client/test_roots.py b/tests/client/test_roots.py
+index 10fd47632e..5085d7d617 100644
+--- a/tests/client/test_roots.py
++++ b/tests/client/test_roots.py
+@@ -4,6 +4,7 @@
+ from mcp_types import Root
+ 
+ from fastmcp import Client, Context, FastMCP
++from fastmcp.exceptions import ToolError
+ 
+ 
+ @pytest.fixture
+@@ -104,3 +105,29 @@ async def __call__(self, _context: object) -> list[str]:
+             result = await client.call_tool("list_roots", {})
+ 
+         assert result.data == ["file:///callable-object"]
++
++    async def test_set_roots_updates_a_live_session(self, fastmcp_server: FastMCP):
++        """`set_roots` while connected takes effect without reconnecting."""
++        async with Client(
++            fastmcp_server, mode="legacy", roots=["file:///before"]
++        ) as client:
++            before = await client.call_tool("list_roots", {})
++            client.set_roots(["file:///after"])
++            after = await client.call_tool("list_roots", {})
++
++        assert before.data == ["file:///before"]
++        assert after.data == ["file:///after"]
++
++    async def test_set_roots_without_roots_at_connect_waits_for_reconnect(
++        self, fastmcp_server: FastMCP
++    ):
++        """A session negotiated without roots does not gain them mid-session."""
++        client = Client(fastmcp_server, mode="legacy")
++        async with client:
++            client.set_roots(["file:///later"])
++            with pytest.raises(ToolError, match="List roots not supported"):
++                await client.call_tool("list_roots", {})
++
++        async with client:
++            result = await client.call_tool("list_roots", {})
++        assert result.data == ["file:///later"]
+diff --git a/tests/client/test_sampling.py b/tests/client/test_sampling.py
+index f442419a94..b896f6c1d0 100644
+--- a/tests/client/test_sampling.py
++++ b/tests/client/test_sampling.py
+@@ -238,3 +238,16 @@ def handler(
+         caps = client._session_kwargs["sampling_capabilities"]
+         assert isinstance(caps, mcp_types.SamplingCapability)
+         assert caps.tools is not None
++
++
++async def test_set_sampling_callback_updates_a_live_session(fastmcp_server: FastMCP):
++    """`set_sampling_callback` while connected takes effect without reconnecting."""
++    async with Client(
++        fastmcp_server, mode="legacy", sampling_handler=lambda m, p, c: "first"
++    ) as client:
++        before = await client.call_tool("simple_sample", {"message": "hi"})
++        client.set_sampling_callback(lambda m, p, c: "second")
++        after = await client.call_tool("simple_sample", {"message": "hi"})
++
++    assert before.data == "first"
++    assert after.data == "second"

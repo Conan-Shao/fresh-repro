@@ -1,0 +1,31 @@
+{
+ "number": 5536,
+ "title": "`ErrorHandlingMiddleware` retains one error-stat key per unsupported method",
+ "body": "### What happened?\n\nWhen installed, `ErrorHandlingMiddleware` records failures under keys that include the JSON-RPC method name and keeps those counters in an in-memory dictionary for the middleware's lifetime. Unsupported methods reach the error handler, so requests with distinct method names create distinct retained keys.\n\nIn a local in-process reproduction, 500 requests with different unsupported method names each returned the expected method-not-found error, while `get_error_stats()` retained 500 separate keys. The retained state therefore grows with the number of distinct failing method strings. This applies only when `ErrorHandlingMiddleware` is installed; the default configuration is unaffected.\n\nCould unknown method names be aggregated or the statistics map be bounded?\n\n\n### Example Code\n\n```Python\n\n```\n\n### Version Information\n\n```Text\n- FastMCP main: `5baeacfe20eca735cb949564b4915f93a622b916`\n- Python: 3.12.15\n- OS: macOS 15.0.1 arm64\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5536",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-06T07:19:02Z"
+}

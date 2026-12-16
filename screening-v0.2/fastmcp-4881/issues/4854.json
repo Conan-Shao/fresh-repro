@@ -1,0 +1,31 @@
+{
+ "number": 4854,
+ "title": "GitHubProvider: a transient GitHub 5xx invalidates every active session",
+ "body": "### What happened?\n\n`GitHubTokenVerifier.verify_token()` returns `None` for any non-200 response from\n`https://api.github.com/user`, so a GitHub 5xx produces the same result as an\ninvalid token. Clients receive `invalid_token`/401, discard the session, and\nre-run the OAuth flow — which also calls GitHub, and also fails.\n\nDuring the GitHub incident on 2026-08-17 (\"Partial System Outage\"), four\nself-hosted servers using `GitHubProvider` were unusable for roughly five hours,\nreconnect-looping. Tokens that had verified successfully seconds earlier were\nrejected.\n\nExpected: a transient upstream failure would be distinguishable from a rejected\ncredential, and would not invalidate sessions that verified moments before.\n\nRelated: #3619 (structured auth failure reasons), #4850 (same 401 symptom,\ndifferent cause — that report's token is valid offline; here the rejection\nfollows an upstream 503).\n\n\n### Example Code\n\n```Python\n\"\"\"A 503 from GitHub is indistinguishable from a 401: both yield None.\"\"\"\nimport asyncio\nimport httpx\nfrom fastmcp.server.auth.providers.github import GitHubTokenVerifier\n\n\ndef client_returning(status: int) -> httpx.AsyncClient:\n    async def handler(request: httpx.Request) -> httpx.Response:\n        return httpx.Response(status, json={\"message\": \"simulated\"})\n    return httpx.AsyncClient(transport=httpx.MockTransport(handler))\n\n\nasync def main():\n    for status in (401, 503):\n        verifier = GitHubTokenVerifier(http_client=client_returning(status))\n        result = await verifier.verify_token(\"any-token\")\n        print(f\"GitHub {status} -> verify_token returned {result!r}\")\n\nasyncio.run(main())\n\n# GitHub 401 -> verify_token returned None\n# GitHub 503 -> verify_token returned None\n```\n\n### Version Information\n\n```Text\nFastMCP version:                                        3.4.6\nMCP version:                                           1.29.0\nPython version:                                       3.12.14\nPlatform:          Linux-6.18.38-Unraid-x86_64-with-glibc2.41\nFastMCP root path:    /usr/local/lib/python3.12/site-packages\n\nAlso reproduced identically on 3.4.7 (same MRE, same output).\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/4854",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-08-18T01:53:34Z"
+}

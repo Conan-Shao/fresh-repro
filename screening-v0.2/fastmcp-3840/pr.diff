@@ -1,0 +1,1067 @@
+diff --git a/docs/clients/tools.mdx b/docs/clients/tools.mdx
+index 284cab6df5..929f36d67a 100644
+--- a/docs/clients/tools.mdx
++++ b/docs/clients/tools.mdx
+@@ -142,6 +142,12 @@ Tool execution returns a `CallToolResult` object. The `.data` property provides
+ 
+ Pydantic models can combine named fields with typed additional properties. The client retains those additional fields in `.data` and hydrates their values using the advertised schema, including inside nested objects and lists.
+ 
++Output schemas built from `anyOf`, `oneOf`, or `allOf`, such as a Pydantic discriminated union, are hydrated too: `anyOf` and `oneOf` become a union of the branch types, and `allOf` becomes one type with the merged fields.
++
++<Note>
++**Upgrading to 4.3:** before 4.3, a tool whose output schema used `oneOf` or `allOf` returned a plain `dict` in `.data`. It now returns a typed object, as `anyOf` already did, so `result.data["value"]` becomes `result.data.value`. The raw JSON is still available as a dictionary in `.structured_content`.
++</Note>
++
+ ```python
+ from datetime import datetime
+ from uuid import UUID
+diff --git a/fastmcp_slim/fastmcp/utilities/json_schema_type.py b/fastmcp_slim/fastmcp/utilities/json_schema_type.py
+index a15822d670..16729f4b8e 100644
+--- a/fastmcp_slim/fastmcp/utilities/json_schema_type.py
++++ b/fastmcp_slim/fastmcp/utilities/json_schema_type.py
+@@ -246,6 +246,31 @@ def __len__(self) -> int:
+ _MAX_NESTING = 4 * _MAX_CONVERSION_DEPTH
+ _MAX_CONVERSION_STEPS = 50_000
+ 
++_COMPOSITION_KEYWORDS = frozenset({"allOf", "anyOf", "oneOf"})
++# Keywords that describe a schema without restricting the values it accepts.
++_ANNOTATION_KEYWORDS = frozenset(
++    {
++        "$anchor",
++        "$comment",
++        "$defs",
++        "$id",
++        "$schema",
++        "default",
++        "definitions",
++        "deprecated",
++        "description",
++        "discriminator",
++        "examples",
++        "readOnly",
++        "title",
++        "writeOnly",
++    }
++)
++# Object keywords that allOf members merge on.
++_MERGEABLE_OBJECT_KEYWORDS = frozenset(
++    {"type", "properties", "required", "additionalProperties"}
++)
++
+ 
+ @dataclass
+ class _Conversion:
+@@ -338,6 +363,10 @@ def json_schema_to_type(
+         hydrate as tuples; other arrays remain lists. Unrestricted tails preserve
+         prefix values for compatibility; constrained tails hydrate each position.
+ 
++        `allOf` members are merged into one schema. `oneOf` converts like
++        `anyOf`, to a Union of its branches, so a value matching more than
++        one branch is accepted even though JSON Schema's `oneOf` rejects it.
++
+     Raises:
+         ValueError: If a name is provided for a non-object schema, or if the
+             schema is too deeply nested or too large to convert.
+@@ -405,11 +434,12 @@ def _convert_normalized(schema: dict[str, Any], name: str | None) -> type:
+     token = _conversion.set(conversion)
+     try:
+         # Always use the top-level schema for references
++        composed = bool(_COMPOSITION_KEYWORDS & schema.keys())
+         if _is_object_union(schema):
+             # An object root whose shape comes only from anyOf converts like
+             # any nested anyOf, so each branch keeps its own class.
+             result = _schema_to_type(schema, schemas=schema)
+-        elif schema.get("type") == "object":
++        elif schema.get("type") == "object" and not composed:
+             result = _object_schema_to_type(schema, schemas=schema, name=name)
+             if not schema.get("properties") and ("const" in schema or "enum" in schema):
+                 result = Annotated[
+@@ -418,9 +448,11 @@ def _convert_normalized(schema: dict[str, Any], name: str | None) -> type:
+                         lambda value: _validate_object_literals(value, schema)
+                     ),
+                 ]
+-        elif name:
++        elif name and schema.get("type") != "object":
+             raise ValueError(f"Can not apply name to non-object schema: {name}")
+         else:
++            if name:
++                schema = {**schema, "title": name}
+             result = _schema_to_type(schema, schemas=schema)
+         _resolve_recursive_types(conversion)
+         # Publish only complete graphs: another conversion must not reuse a
+@@ -1081,6 +1113,10 @@ def _object_schema_to_type(
+     """
+     has_properties = bool(schema.get("properties"))
+     additional_props = schema.get("additionalProperties")
++    # Per JSON Schema, an empty schema {} means "accept anything" —
++    # equivalent to additionalProperties: true.
++    if isinstance(additional_props, dict) and not additional_props:
++        additional_props = True
+     class_name = name if name is not None else _schema_title(schema)
+ 
+     if not has_properties and additional_props:
+@@ -1156,7 +1192,11 @@ def _convert_schema(
+     if not schema:
+         return object
+ 
+-    if "type" not in schema and "properties" in schema:
++    if (
++        "type" not in schema
++        and "properties" in schema
++        and not _COMPOSITION_KEYWORDS & schema.keys()
++    ):
+         # A schema with properties but no "type" is still an object schema. When
+         # it allows additional properties, take the object path so unknown keys
+         # are kept, exactly as if "type": "object" were spelled out.
+@@ -1195,7 +1235,59 @@ def _convert_schema(
+             resolved_refs[ref] = _schema_to_type(
+                 _resolve_ref(ref, schemas), schemas, resolving_refs | {ref}
+             )
+-        return resolved_refs[ref]
++        ref_type = resolved_refs[ref]
++        if _ref_siblings_ignored(schemas):
++            return ref_type
++        siblings = {
++            k: v
++            for k, v in schema.items()
++            if k
++            in (
++                "type",
++                "format",
++                "const",
++                "enum",
++                "minLength",
++                "maxLength",
++                "pattern",
++                "minimum",
++                "maximum",
++                "exclusiveMinimum",
++                "exclusiveMaximum",
++                "multipleOf",
++            )
++        }
++        if not siblings:
++            return ref_type
++        resolved = _resolve_ref(ref, schemas)
++        seen = {ref}
++        while isinstance(resolved, Mapping) and "$ref" in resolved:
++            next_ref = resolved["$ref"]
++            if next_ref in seen:
++                return ref_type
++            seen.add(next_ref)
++            resolved = _resolve_ref(next_ref, schemas)
++        if not isinstance(resolved, Mapping) or resolved.get("type") not in (
++            "string",
++            "integer",
++            "number",
++            "boolean",
++            "null",
++        ):
++            return ref_type
++        sibling_type = _schema_to_type(
++            {"type": resolved["type"], **siblings}, schemas, resolving_refs
++        )
++        sibling_adapter = TypeAdapter(cast(Any, sibling_type))
++
++        def validate_siblings(value: Any) -> Any:
++            # Validate the original input, before formats turn strings into
++            # dates/URLs. Keep both validators intact: merging their metadata
++            # could replace a stricter constraint on the referenced type.
++            sibling_adapter.validate_python(value)
++            return value
++
++        return cast(type, Annotated[ref_type, BeforeValidator(validate_siblings)])  # ty:ignore[invalid-type-form]
+ 
+     if "const" in schema:
+         return _create_enum(f"Const_{len(_classes)}", [schema["const"]])
+@@ -1203,29 +1295,17 @@ def _convert_schema(
+     if "enum" in schema:
+         return _create_enum(f"Enum_{len(_classes)}", schema["enum"])
+ 
+-    # Handle anyOf unions
+     if "anyOf" in schema:
+-        types: list[type | Any] = [
+-            _schema_to_type(subschema, schemas, resolving_refs)
+-            for subschema in schema["anyOf"]
+-        ]
++        return _convert_union(schema, "anyOf", schemas, resolving_refs)
+ 
+-        # Check if one of the types is None (null)
+-        has_null = type(None) in types
+-        types = [t for t in types if t is not type(None)]
++    if "allOf" in schema:
++        return _convert_all_of(schema, schemas, resolving_refs)
+ 
+-        if len(types) == 0:
+-            return type(None)
+-        elif len(types) == 1:
+-            if has_null:
+-                return Union[types[0], type(None)]  # type: ignore # noqa: UP007
+-            else:
+-                return types[0]
+-        else:
+-            if has_null:
+-                return Union[(*types, type(None))]  # type: ignore
+-            else:
+-                return Union[tuple(types)]  # type: ignore # noqa: UP007
++    # Treat oneOf like anyOf. A Union accepts values that match more than one
++    # branch, which JSON Schema's oneOf rejects; the conversion may accept more
++    # than the schema does, but must never reject a valid value.
++    if "oneOf" in schema:
++        return _convert_union(schema, "oneOf", schemas, resolving_refs)
+ 
+     schema_type = schema.get("type")
+     if not schema_type:
+@@ -1260,6 +1340,245 @@ def _convert_schema(
+     return _get_from_type_handler(schema, schemas, resolving_refs)(schema)
+ 
+ 
++def _ref_siblings_ignored(schemas: Mapping[str, Any]) -> bool:
++    """Draft 4-7 treat a $ref object as a reference only. In newer drafts,
++    constraints next to a reference also apply to that use of the type."""
++    return (
++        schemas.get("$schema", "")
++        .rstrip("#")
++        .endswith(("/draft-04/schema", "/draft-06/schema", "/draft-07/schema"))
++    )
++
++
++def _without(schema: Mapping[str, Any], keyword: str) -> dict[str, Any]:
++    return {k: v for k, v in schema.items() if k != keyword}
++
++
++def _only_annotates(schema: Any) -> bool:
++    """Whether a schema accepts every value (`true`, or annotations only)."""
++    if isinstance(schema, bool):
++        return schema
++    return isinstance(schema, Mapping) and set(schema) <= _ANNOTATION_KEYWORDS
++
++
++def _convert_union(
++    schema: Mapping[str, Any],
++    keyword: str,
++    schemas: Mapping[str, Any],
++    resolving_refs: frozenset[str],
++) -> type | ForwardRef:
++    """Convert anyOf or oneOf to a Union of its branches."""
++    branches = schema[keyword]
++    parent = _without(schema, keyword)
++    if not set(parent) <= _ANNOTATION_KEYWORDS | {"type"}:
++        # Sibling keywords such as properties and required apply alongside
++        # every branch, so each branch becomes the allOf of both. Properties
++        # without a type make an object schema here, as they do on their own.
++        if "properties" in parent and "type" not in parent:
++            parent = {**parent, "type": "object"}
++        branches = [
++            {**parent, "allOf": [*parent.get("allOf", []), branch]}
++            for branch in branches
++        ]
++    types: list[type | Any] = [
++        _schema_to_type(branch, schemas, resolving_refs) for branch in branches
++    ]
++
++    # Check if one of the types is None (null)
++    has_null = type(None) in types
++    types = [t for t in types if t is not type(None)]
++
++    if len(types) == 0:
++        return type(None)
++    elif len(types) == 1:
++        if has_null:
++            return Union[types[0], type(None)]  # type: ignore # noqa: UP007
++        else:
++            return types[0]
++    else:
++        if has_null:
++            return Union[(*types, type(None))]  # type: ignore
++        else:
++            return Union[tuple(types)]  # type: ignore # noqa: UP007
++
++
++class _Unmergeable(Exception):
++    """An allOf member that cannot be merged into a single object schema."""
++
++
++def _convert_all_of(
++    schema: Mapping[str, Any],
++    schemas: Mapping[str, Any],
++    resolving_refs: frozenset[str],
++) -> type | ForwardRef:
++    """Convert allOf by merging its members into one object schema.
++
++    The result must never reject a value the composition accepts. When the
++    members can't be merged faithfully, the schema converts without its allOf,
++    which accepts everything the full schema accepts.
++    """
++    parent = _without(schema, "allOf")
++
++    def convert(merged: dict[str, Any]) -> type | ForwardRef:
++        if schema is schemas:
++            # Keep the root's identity so "$ref": "#" still names its class.
++            root = {**parent, **merged}
++            return _schema_to_type(root, root, resolving_refs)
++        return _schema_to_type(merged, schemas, resolving_refs)
++
++    def without_all_of() -> type | ForwardRef:
++        return Any if _only_annotates(parent) else convert(parent)
++
++    members = schema["allOf"]
++    if not isinstance(members, list):
++        return without_all_of()
++    if any(member is False for member in members):
++        return _UnsatisfiableType  # type: ignore[return-value]  # ty:ignore[invalid-explicit-return]
++
++    # allOf wrapping a single schema, often a $ref with a description beside it.
++    # Untyped properties don't make the composition an object schema; that
++    # case goes through the merge below, which requires "type": "object".
++    constraining = [member for member in members if not _only_annotates(member)]
++    if (
++        len(constraining) == 1
++        and not (
++            isinstance(constraining[0], Mapping)
++            and "properties" in constraining[0]
++            and "type" not in constraining[0]
++        )
++        and set(parent) <= _ANNOTATION_KEYWORDS | {"type"}
++        and parent.get("type", "object") == "object"
++    ):
++        return _schema_to_type(constraining[0], schemas, resolving_refs)
++
++    try:
++        flattened: list[Mapping[str, Any] | bool] = [parent]
++        for member in members:
++            flattened.extend(_all_of_members(member, schemas, resolving_refs))
++        if any(member is False for member in flattened):
++            return _UnsatisfiableType  # type: ignore[return-value]  # ty:ignore[invalid-explicit-return]
++        merged = _merge_object_members(flattened)
++    except _Unmergeable:
++        return without_all_of()
++
++    for annotation in ("title", "description"):
++        if annotation in parent:
++            merged[annotation] = parent[annotation]
++    return convert(merged)
++
++
++def _all_of_members(
++    member: Any,
++    schemas: Mapping[str, Any],
++    resolving_refs: frozenset[str],
++    seen_refs: frozenset[str] = frozenset(),
++) -> list[Mapping[str, Any] | bool]:
++    """Flatten an allOf member, resolving $refs and nested allOf."""
++    conversion = _conversion.get()
++    conversion.steps += 1
++    if conversion.steps > _MAX_CONVERSION_STEPS:
++        raise ValueError("JSON schema is too large to convert")
++    if isinstance(member, bool):
++        return [member]
++    if not isinstance(member, Mapping):
++        raise _Unmergeable
++    members: list[Mapping[str, Any] | bool] = []
++    if "$ref" in member:
++        ref = member["$ref"]
++        if (
++            not isinstance(ref, str)
++            or ref == "#"
++            or ref in seen_refs
++            or ref in resolving_refs
++        ):
++            raise _Unmergeable
++        try:
++            resolved = _resolve_ref(ref, schemas)
++        except (AttributeError, TypeError) as e:
++            raise _Unmergeable from e
++        members.extend(
++            _all_of_members(resolved, schemas, resolving_refs, seen_refs | {ref})
++        )
++        if _ref_siblings_ignored(schemas):
++            return members
++        member = _without(member, "$ref")
++    if "allOf" in member:
++        nested = member["allOf"]
++        if not isinstance(nested, list):
++            raise _Unmergeable
++        for item in nested:
++            members.extend(_all_of_members(item, schemas, resolving_refs, seen_refs))
++        member = _without(member, "allOf")
++    members.append(member)
++    return members
++
++
++def _merge_object_members(
++    members: list[Mapping[str, Any] | bool],
++) -> dict[str, Any]:
++    """Merge object schemas that must all hold into one object schema.
++
++    A property declared by several members must satisfy each declaration, so
++    it becomes the allOf of them. The merged schema forbids additional
++    properties when any member does: a key outside every member's properties
++    fails that member too.
++
++    Object keywords only apply to objects, so the members merge only when one
++    of them declares `"type": "object"`; otherwise non-object values still
++    satisfy every member and the composition can't be merged.
++    """
++    properties: dict[str, list[Any]] = {}
++    required: list[str] = []
++    additional: bool | None = None
++    is_object = False
++    for member in members:
++        if member is True:
++            continue
++        if isinstance(member, bool) or not set(member) <= (
++            _ANNOTATION_KEYWORDS | _MERGEABLE_OBJECT_KEYWORDS
++        ):
++            raise _Unmergeable
++        if member.get("type", "object") != "object":
++            raise _Unmergeable
++        is_object = is_object or member.get("type") == "object"
++        member_properties = member.get("properties", {})
++        member_required = member.get("required", [])
++        if not isinstance(member_properties, Mapping) or not isinstance(
++            member_required, list
++        ):
++            raise _Unmergeable
++        for prop_name, prop_schema in member_properties.items():
++            declarations = properties.setdefault(prop_name, [])
++            if prop_schema not in declarations:
++                declarations.append(prop_schema)
++        required.extend(member_required)
++        additional_props = member.get("additionalProperties")
++        if additional_props is False:
++            additional = False
++        elif additional_props is True or additional_props == {}:
++            if additional is None:
++                additional = True
++        elif additional_props is not None:
++            raise _Unmergeable
++    if not is_object:
++        raise _Unmergeable
++
++    merged: dict[str, Any] = {
++        "type": "object",
++        "properties": {
++            prop_name: declarations[0]
++            if len(declarations) == 1
++            else {"allOf": declarations}
++            for prop_name, declarations in properties.items()
++        },
++    }
++    if required:
++        merged["required"] = list(dict.fromkeys(required))
++    if additional is not None:
++        merged["additionalProperties"] = additional
++    return merged
++
++
+ @overload
+ def _schema_title(schema: Mapping[str, Any], default: str) -> str: ...
+ @overload
+diff --git a/tests/client/test_result_hydration.py b/tests/client/test_result_hydration.py
+index 53518bdccb..f937e7d239 100644
+--- a/tests/client/test_result_hydration.py
++++ b/tests/client/test_result_hydration.py
+@@ -68,6 +68,42 @@ def counters() -> ToolResult:
+     assert type(result.data.details.extra["ready"]) is bool
+ 
+ 
++@pytest.mark.parametrize(
++    "all_of",
++    [
++        [True, {}],
++        [{"description": "A value"}, {"title": "Value"}],
++        [{"properties": {"a": {"type": "integer"}}}, {"required": ["a"]}],
++        [{"properties": {"a": {"type": "integer"}}}],
++        [{"properties": {"a": {"type": "integer"}}}, {"description": "A"}, {}],
++    ],
++    ids=["neutral", "annotation-only", "implicit-object", "single", "padded"],
++)
++@pytest.mark.parametrize("value", [None, 3, "text"])
++async def test_allof_without_object_type_keeps_non_object_values(
++    all_of: list[Any], value: Any
++) -> None:
++    """allOf members that don't require an object accept non-object values."""
++    mcp = FastMCP()
++    payload = {"value": value}
++
++    @mcp.tool(
++        output_schema={
++            "type": "object",
++            "properties": {"value": {"allOf": all_of}},
++            "required": ["value"],
++        }
++    )
++    def get_value() -> ToolResult:
++        return ToolResult(content=[], structured_content=payload)
++
++    async with Client(mcp) as client:
++        result = await client.call_tool("get_value")
++
++    assert result.data is not None
++    assert result.data.value == value
++
++
+ @pytest.mark.parametrize("shape", ["model", "list", "nested"])
+ async def test_typed_extra_fields_survive_tool_result_hydration(shape: str) -> None:
+     mcp = FastMCP()
+diff --git a/tests/server/providers/proxy/test_non_object_outputs.py b/tests/server/providers/proxy/test_non_object_outputs.py
+index 1eb3b508b7..c0500eb869 100644
+--- a/tests/server/providers/proxy/test_non_object_outputs.py
++++ b/tests/server/providers/proxy/test_non_object_outputs.py
+@@ -153,7 +153,7 @@ async def nested_numbers() -> dict[str, Any]:
+     assert record.structured_content == {"value": 1}
+     assert matrix.data == [[1, 2]]
+     assert old_matrix.data == [[3, 4]]
+-    assert choice.data == {"value": 2}
++    assert choice.data.value == 2
+     assert unconstrained.data == {"value": 3}
+     assert missing.structured_content is None
+     assert plain.structured_content == {"value": 7}
+diff --git a/tests/utilities/json_schema_type/test_json_schema_type.py b/tests/utilities/json_schema_type/test_json_schema_type.py
+index 122bc2e1e9..1c0e1b6927 100644
+--- a/tests/utilities/json_schema_type/test_json_schema_type.py
++++ b/tests/utilities/json_schema_type/test_json_schema_type.py
+@@ -551,3 +551,542 @@ def test_fallback_only_triggers_for_regex_errors(self):
+             warnings.simplefilter("error", UserWarning)
+             T = json_schema_to_type(schema)  # must not warn
+         TypeAdapter(T).validate_python("hello")
++
++
++class TestAllOfOneOf:
++    """allOf and oneOf composition, previously returning Any."""
++
++    def test_allof_merges_properties(self):
++        """allOf sub-schemas should be merged into a single object type."""
++        schema = {
++            "allOf": [
++                {
++                    "type": "object",
++                    "properties": {"name": {"type": "string"}},
++                    "required": ["name"],
++                },
++                {
++                    "type": "object",
++                    "properties": {"age": {"type": "integer"}},
++                },
++            ]
++        }
++        T = json_schema_to_type(schema)
++        ta = TypeAdapter(T)
++
++        result = ta.validate_python({"name": "Alice", "age": 30})
++        assert result.name == "Alice"
++        assert result.age == 30
++
++    def test_allof_preserves_required(self):
++        """Required fields from all allOf sub-schemas should be enforced."""
++        schema = {
++            "allOf": [
++                {
++                    "type": "object",
++                    "properties": {"name": {"type": "string"}},
++                    "required": ["name"],
++                },
++                {
++                    "type": "object",
++                    "properties": {"age": {"type": "integer"}},
++                },
++            ]
++        }
++        T = json_schema_to_type(schema)
++        ta = TypeAdapter(T)
++
++        with pytest.raises(ValidationError):
++            ta.validate_python({"age": 30})  # missing required 'name'
++
++    def test_allof_with_ref(self):
++        """allOf with $ref should resolve and merge the referenced schema."""
++        schema = {
++            "allOf": [
++                {"$ref": "#/$defs/Base"},
++                {
++                    "type": "object",
++                    "properties": {"extra": {"type": "string"}},
++                },
++            ],
++            "$defs": {
++                "Base": {
++                    "type": "object",
++                    "properties": {"id": {"type": "integer"}},
++                    "required": ["id"],
++                }
++            },
++        }
++        T = json_schema_to_type(schema)
++        ta = TypeAdapter(T)
++
++        result = ta.validate_python({"id": 1, "extra": "hello"})
++        assert result.id == 1
++        assert result.extra == "hello"
++
++    def test_oneof_creates_union(self):
++        """oneOf should create a Union type that accepts any sub-schema."""
++        schema = {
++            "oneOf": [
++                {
++                    "type": "object",
++                    "properties": {
++                        "kind": {"const": "dog"},
++                        "breed": {"type": "string"},
++                    },
++                    "required": ["kind", "breed"],
++                },
++                {
++                    "type": "object",
++                    "properties": {
++                        "kind": {"const": "cat"},
++                        "indoor": {"type": "boolean"},
++                    },
++                    "required": ["kind", "indoor"],
++                },
++            ]
++        }
++        T = json_schema_to_type(schema)
++        ta = TypeAdapter(T)
++
++        dog = ta.validate_python({"kind": "dog", "breed": "lab"})
++        assert dog.kind == "dog"
++
++        cat = ta.validate_python({"kind": "cat", "indoor": True})
++        assert cat.indoor is True
++
++    def test_oneof_with_scalars(self):
++        """oneOf with scalar types should create a Union."""
++        schema = {
++            "oneOf": [
++                {"type": "string"},
++                {"type": "integer"},
++            ]
++        }
++        T = json_schema_to_type(schema)
++        ta = TypeAdapter(T)
++
++        assert ta.validate_python("hello") == "hello"
++        assert ta.validate_python(42) == 42
++
++    def test_nested_allof(self):
++        """allOf inside allOf should be flattened recursively."""
++        schema = {
++            "allOf": [
++                {
++                    "allOf": [
++                        {"type": "object", "properties": {"a": {"type": "string"}}},
++                        {"type": "object", "properties": {"b": {"type": "integer"}}},
++                    ]
++                },
++                {"type": "object", "properties": {"c": {"type": "boolean"}}},
++            ]
++        }
++        T = json_schema_to_type(schema)
++        ta = TypeAdapter(T)
++        result = ta.validate_python({"a": "x", "b": 1, "c": True})
++        assert result.a == "x"
++        assert result.b == 1
++        assert result.c is True
++
++    def test_allof_ref_to_allof(self):
++        """allOf with $ref pointing to another allOf should resolve fully."""
++        schema = {
++            "allOf": [
++                {"$ref": "#/$defs/Combined"},
++                {"type": "object", "properties": {"extra": {"type": "string"}}},
++            ],
++            "$defs": {
++                "Combined": {
++                    "allOf": [
++                        {
++                            "type": "object",
++                            "properties": {"x": {"type": "integer"}},
++                            "required": ["x"],
++                        },
++                        {
++                            "type": "object",
++                            "properties": {"y": {"type": "integer"}},
++                            "required": ["y"],
++                        },
++                    ]
++                }
++            },
++        }
++        T = json_schema_to_type(schema)
++        ta = TypeAdapter(T)
++        result = ta.validate_python({"x": 1, "y": 2, "extra": "hi"})
++        assert result.x == 1
++        assert result.y == 2
++        assert result.extra == "hi"
++
++    def test_allof_with_sibling_properties(self):
++        """Sibling properties on the same schema as allOf should be included."""
++        schema = {
++            "properties": {"local": {"type": "string"}},
++            "required": ["local"],
++            "allOf": [
++                {
++                    "type": "object",
++                    "properties": {"inherited": {"type": "integer"}},
++                }
++            ],
++        }
++        T = json_schema_to_type(schema)
++        ta = TypeAdapter(T)
++
++        result = ta.validate_python({"local": "hi", "inherited": 42})
++        assert result.local == "hi"
++        assert result.inherited == 42
++
++        with pytest.raises(ValidationError):
++            ta.validate_python({"inherited": 42})  # missing required 'local'
++
++    def test_oneof_with_dict_branch(self):
++        """oneOf with a map-like object branch should produce dict[str, X]."""
++        schema = {
++            "oneOf": [
++                {"type": "string"},
++                {
++                    "type": "object",
++                    "additionalProperties": {"type": "integer"},
++                },
++            ]
++        }
++        T = json_schema_to_type(schema)
++        ta = TypeAdapter(T)
++
++        assert ta.validate_python("hello") == "hello"
++        assert ta.validate_python({"x": 1, "y": 2}) == {"x": 1, "y": 2}
++
++    def test_allof_false_sub_schema_is_unsatisfiable(self):
++        """allOf containing `false` should produce an unsatisfiable type."""
++        schema = {
++            "allOf": [
++                {"type": "object", "properties": {"name": {"type": "string"}}},
++                False,
++            ]
++        }
++        T = json_schema_to_type(schema)
++        ta = TypeAdapter(T)
++
++        with pytest.raises(ValidationError):
++            ta.validate_python({"name": "Alice"})
++
++    def test_allof_only_false_is_unsatisfiable(self):
++        """allOf with only `false` should produce an unsatisfiable type."""
++        schema = {"allOf": [False]}
++        T = json_schema_to_type(schema)
++        ta = TypeAdapter(T)
++
++        with pytest.raises(ValidationError):
++            ta.validate_python({"any": "value"})
++
++    def test_allof_ref_to_boolean_schema(self):
++        """allOf with a $ref resolving to `false` should be unsatisfiable."""
++        schema = {
++            "allOf": [
++                {"$ref": "#/$defs/Never"},
++                {"type": "object", "properties": {"name": {"type": "string"}}},
++            ],
++            "$defs": {"Never": False},
++        }
++        T = json_schema_to_type(schema)
++        ta = TypeAdapter(T)
++
++        with pytest.raises(ValidationError):
++            ta.validate_python({"name": "Alice"})
++
++    def test_additional_properties_empty_schema_is_allow_any(self):
++        """additionalProperties: {} is equivalent to additionalProperties: true per spec."""
++        schema = {
++            "type": "object",
++            "additionalProperties": {},
++        }
++        T = json_schema_to_type(schema)
++        ta = TypeAdapter(T)
++        # Should accept any values (empty schema = true = allow everything)
++        assert ta.validate_python({"x": 1, "y": "two"}) == {"x": 1, "y": "two"}
++
++    def test_additional_properties_empty_schema_with_properties(self):
++        """properties + additionalProperties: {} should produce Pydantic model (extra=allow)."""
++        from pydantic import BaseModel
++
++        schema = {
++            "type": "object",
++            "properties": {"name": {"type": "string"}},
++            "additionalProperties": {},
++        }
++        T = json_schema_to_type(schema)
++        assert issubclass(T, BaseModel)
++        ta = TypeAdapter(T)
++        result = ta.validate_python({"name": "Alice", "extra_key": 42})
++        assert result.name == "Alice"  # ty: ignore[missing-attribute]
++
++    def test_property_declared_twice_must_satisfy_both(self):
++        """A property declared by the parent and an allOf child must satisfy both."""
++        schema = {
++            "properties": {"name": {"type": "string"}},
++            "allOf": [
++                {"type": "object", "properties": {"name": {"type": "string"}}},
++                {"type": "object", "properties": {"age": {"type": "integer"}}},
++            ],
++        }
++        ta = TypeAdapter(json_schema_to_type(schema))
++        result = ta.validate_python({"name": "Alice"})
++        assert result.name == "Alice"
++        with pytest.raises(ValidationError):
++            ta.validate_python({"name": 42})
++
++    def test_conflicting_property_declarations_reject_nothing(self):
++        """Declarations that can't be merged leave the property unconstrained."""
++        schema = {
++            "properties": {"name": {"type": "integer"}},
++            "allOf": [
++                {"type": "object", "properties": {"name": {"type": "string"}}},
++                {"type": "object", "properties": {"age": {"type": "integer"}}},
++            ],
++        }
++        ta = TypeAdapter(json_schema_to_type(schema))
++        result = ta.validate_python({"name": 42})
++        assert result.name == 42
++
++    def test_allof_additional_properties_false_wins(self):
++        """When allOf children conflict on additionalProperties, false should win."""
++        schema = {
++            "allOf": [
++                {
++                    "type": "object",
++                    "properties": {"a": {"type": "string"}},
++                    "additionalProperties": True,
++                },
++                {
++                    "type": "object",
++                    "properties": {"b": {"type": "integer"}},
++                    "additionalProperties": False,
++                },
++            ],
++        }
++        T = json_schema_to_type(schema)
++        ta = TypeAdapter(T)
++        result = ta.validate_python({"a": "hello", "b": 1})
++        assert result.a == "hello"
++        assert result.b == 1
++
++    def test_oneof_with_null_branch(self):
++        """oneOf with null branch should produce Optional type."""
++        schema = {
++            "oneOf": [
++                {"type": "string"},
++                {"type": "null"},
++            ]
++        }
++        T = json_schema_to_type(schema)
++        ta = TypeAdapter(T)
++        assert ta.validate_python("hello") == "hello"
++        assert ta.validate_python(None) is None
++
++    def test_properties_with_anyof_not_shortcircuited(self):
++        """Schema with properties + anyOf should NOT shortcircuit to dataclass."""
++        schema = {
++            "properties": {"base": {"type": "string"}},
++            "anyOf": [
++                {"properties": {"variant_a": {"type": "integer"}}},
++                {"properties": {"variant_b": {"type": "boolean"}}},
++            ],
++        }
++        T = json_schema_to_type(schema)
++        ta = TypeAdapter(T)
++        result = ta.validate_python({"base": "val"})
++        assert result is not None
++
++    def test_allof_with_only_required_no_properties(self):
++        """allOf child with only required (no properties) merges correctly."""
++        schema = {
++            "allOf": [
++                {
++                    "type": "object",
++                    "properties": {
++                        "name": {"type": "string"},
++                        "age": {"type": "integer"},
++                    },
++                },
++                {"required": ["name"]},
++            ]
++        }
++        T = json_schema_to_type(schema)
++        ta = TypeAdapter(T)
++        result = ta.validate_python({"name": "Alice"})
++        assert result.name == "Alice"
++        with pytest.raises(ValidationError):
++            ta.validate_python({"age": 30})
++
++    def test_oneof_with_empty_additional_properties_dict(self):
++        """oneOf branch with additionalProperties: {} should produce dict[str, Any]."""
++        schema = {
++            "oneOf": [
++                {"type": "string"},
++                {"type": "object", "additionalProperties": {}},
++            ]
++        }
++        T = json_schema_to_type(schema)
++        ta = TypeAdapter(T)
++        assert ta.validate_python("hello") == "hello"
++        assert ta.validate_python({"x": 1}) == {"x": 1}
++
++    def test_allof_with_sibling_additional_properties_true(self):
++        """properties + additionalProperties: true + allOf should preserve extra keys."""
++        from pydantic import BaseModel
++
++        schema = {
++            "additionalProperties": True,
++            "allOf": [
++                {
++                    "type": "object",
++                    "properties": {"name": {"type": "string"}},
++                },
++            ],
++        }
++        T = json_schema_to_type(schema)
++        assert issubclass(T, BaseModel)
++        ta = TypeAdapter(T)
++        result = ta.validate_python({"name": "Alice", "extra": "kept"})
++        assert result.name == "Alice"  # ty: ignore[missing-attribute]
++
++    def test_typed_object_allof_enforces_members(self):
++        """{"type": "object", "allOf": [...]} at the root merges its members."""
++        schema = {
++            "type": "object",
++            "allOf": [
++                {"properties": {"a": {"type": "string"}}, "required": ["a"]},
++                {"properties": {"b": {"type": "integer"}}},
++            ],
++        }
++        ta = TypeAdapter(json_schema_to_type(schema))
++        result = ta.validate_python({"a": "x", "b": 1})
++        assert result.b == 1
++        with pytest.raises(ValidationError):
++            ta.validate_python({"b": 1})
++
++    def test_typed_object_allof_takes_name(self):
++        schema = {
++            "type": "object",
++            "allOf": [{"properties": {"a": {"type": "string"}}}, {"required": ["a"]}],
++        }
++        T = json_schema_to_type(schema, name="Named")
++        assert T.__name__ == "Named"
++
++    def test_oneof_keeps_sibling_constraints(self):
++        """Sibling properties and required apply alongside every oneOf branch."""
++        outer = {
++            "type": "object",
++            "properties": {"id": {"type": "string"}},
++            "required": ["id"],
++            "oneOf": [
++                {"properties": {"x": {"type": "integer"}}, "required": ["x"]},
++                {"properties": {"y": {"type": "integer"}}, "required": ["y"]},
++            ],
++        }
++        schema = {"type": "object", "properties": {"outer": outer}}
++        ta = TypeAdapter(json_schema_to_type(schema))
++        result = ta.validate_python({"outer": {"id": "1", "x": 2}})
++        assert result.outer.x == 2
++        with pytest.raises(ValidationError):
++            ta.validate_python({"outer": {"x": 2}})
++
++    def test_anyof_keeps_sibling_constraints(self):
++        schema = {
++            "properties": {"id": {"type": "string"}},
++            "required": ["id"],
++            "anyOf": [{"properties": {"a": {"type": "integer"}}}],
++        }
++        ta = TypeAdapter(json_schema_to_type(schema))
++        result = ta.validate_python({"id": "1", "a": 2})
++        assert result.a == 2
++        with pytest.raises(ValidationError):
++            ta.validate_python({"a": 1})
++
++    def test_allof_of_one_scalar_schema(self):
++        schema = {"allOf": [{"type": "string", "minLength": 2}]}
++        ta = TypeAdapter(json_schema_to_type(schema))
++        assert ta.validate_python("ok") == "ok"
++        with pytest.raises(ValidationError):
++            ta.validate_python(1)
++
++    def test_allof_wrapping_ref_converts_the_ref(self):
++        item = {
++            "type": "object",
++            "title": "Item",
++            "properties": {"id": {"type": "integer"}},
++            "required": ["id"],
++        }
++        schema = {
++            "type": "object",
++            "properties": {
++                "item": {"description": "An item", "allOf": [{"$ref": "#/$defs/Item"}]}
++            },
++            "$defs": {"Item": item},
++        }
++        ta = TypeAdapter(json_schema_to_type(schema))
++        result = ta.validate_python({"item": {"id": 1}})
++        assert type(result.item).__name__ == "Item"
++        with pytest.raises(ValidationError):
++            ta.validate_python({"item": {}})
++
++    def test_unmergeable_allof_keeps_parent_constraints(self):
++        """Members that can't be merged are dropped; the parent still applies."""
++        schema = {
++            "type": "object",
++            "properties": {"a": {"type": "string"}},
++            "required": ["a"],
++            "allOf": [
++                {"minProperties": 1},
++                {"properties": {"b": {"type": "integer"}}},
++            ],
++        }
++        ta = TypeAdapter(json_schema_to_type(schema))
++        result = ta.validate_python({"a": "x", "b": "not checked"})
++        assert result.a == "x"
++        with pytest.raises(ValidationError):
++            ta.validate_python({"b": 1})
++
++    def test_allof_with_unknown_keyword_rejects_nothing(self):
++        """An OpenAPI nullable wrapper must still accept null."""
++        item = {"type": "object", "properties": {"id": {"type": "integer"}}}
++        schema = {
++            "nullable": True,
++            "allOf": [{"$ref": "#/$defs/Item"}],
++            "$defs": {"Item": item},
++        }
++        ta = TypeAdapter(json_schema_to_type(schema))
++        assert ta.validate_python(None) is None
++
++    def test_allof_ref_cycle(self):
++        schema = {
++            "allOf": [
++                {"$ref": "#/$defs/A"},
++                {"properties": {"q": {"type": "string"}}},
++            ],
++            "$defs": {"A": {"allOf": [{"$ref": "#/$defs/A"}]}},
++        }
++        ta = TypeAdapter(json_schema_to_type(schema))
++        assert ta.validate_python({"q": "x"}) == {"q": "x"}
++
++    def test_root_allof_keeps_self_reference(self):
++        base = {
++            "type": "object",
++            "properties": {"value": {"type": "integer"}},
++            "required": ["value"],
++        }
++        schema = {
++            "title": "Node",
++            "allOf": [{"$ref": "#/$defs/Base"}],
++            "properties": {"children": {"type": "array", "items": {"$ref": "#"}}},
++            "$defs": {"Base": base},
++        }
++        T = json_schema_to_type(schema)
++        assert T.__name__ == "Node"
++        node = TypeAdapter(T).validate_python(
++            {"value": 1, "children": [{"value": 2, "children": []}]}
++        )
++        assert node.children[0].value == 2

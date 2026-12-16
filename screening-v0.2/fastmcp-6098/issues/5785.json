@@ -1,0 +1,42 @@
+{
+ "number": 5785,
+ "title": "Client hydration fails for JSON Schema references into arrays",
+ "body": "### What happened?\n\nWith `dereference_schemas=False`, a successful tool call whose output schema references an array position returns `data=None` and logs `Error parsing structured content: 'list' object has no attribute 'get'`. The raw structured content is preserved. I expected the date to hydrate, as it does with schema dereferencing enabled. The schema and payload pass `Draft202012Validator` validation.\n\n### Example Code\n\n```python\nimport asyncio\nfrom datetime import date\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.tools import ToolResult\n\nserver = FastMCP(dereference_schemas=False)\nschema = {\n    \"type\": \"object\",\n    \"properties\": {\n        \"template\": {\"anyOf\": [{\"type\": \"string\", \"format\": \"date\"}, {\"type\": \"null\"}]},\n        \"day\": {\"$ref\": \"#/properties/template/anyOf/0\"},\n    },\n    \"required\": [\"day\"],\n}\n\n@server.tool(output_schema=schema)\ndef get_day() -> ToolResult:\n    return ToolResult(structured_content={\"day\": \"2026-10-17\"})\n\nasync def main():\n    async with Client(server) as client:\n        result = await client.call_tool(\"get_day\")\n    assert not result.is_error\n    assert result.data is not None  # Fails: data is None\n    assert result.data.day == date(2026, 10, 17)\n\nasyncio.run(main())\n```\n\n### Version Information\n\nFastMCP 4.1.0, MCP 2.3.0, Python 3.13.14, Windows. Also reproduced on main at `fb52bd36795418a748a1810f975d51a4047ff0a2`.\n\nPrepared with OpenAI Codex.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5785",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11739863688,
+   "node_id": "LA_kwDONWxnec8AAAACu8AaiA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/low-priority",
+   "name": "low-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-17T11:00:58Z"
+}

@@ -1,0 +1,31 @@
+{
+ "number": 5542,
+ "title": "Concurrent ClientGroup tool refreshes can roll back the latest catalog",
+ "body": "### What happened?\n\nWhen explicit `ClientGroup.list_tools()` refreshes overlap, an older `tools/list` response can finish after a newer refresh and replace the group's current routes with its stale snapshot.\n\nA local reproduction delayed the first response after it captured the original-only catalog, added a tool to the server, and let a second refresh install both tools. Releasing the older response last caused the new namespaced route to disappear. The server still advertised the tool, but resolving the route raised `KeyError` until another refresh.\n\nExpected behavior: an older in-flight refresh must not overwrite a newer catalog that has already been committed, or overlapping refreshes should be serialized so the final routes reflect the current listing.\n\n### Example Code\n\n```Python\n\n```\n\n### Version Information\n\n```Text\n- FastMCP main: `5baeacfe20eca735cb949564b4915f93a622b916`\n- Python: 3.12.15\n- OS: macOS 15.0.1 arm64\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5542",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-06T07:23:20Z"
+}

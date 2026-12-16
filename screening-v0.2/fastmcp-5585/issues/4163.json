@@ -1,0 +1,42 @@
+{
+ "number": 4163,
+ "title": "Client-side CodeMode: apply the CodeMode transform against remote servers",
+ "body": "### Problem\n\n`CodeMode` (`fastmcp.experimental.transforms.code_mode.CodeMode`) is currently a **server-side** `CatalogTransform`. It only helps when you own the server and can add `FastMCP(\"Server\", transforms=[CodeMode()])`. The connecting `Client` has no CodeMode awareness — it just sees whatever meta-tools the server advertises.\n\nIn practice, the most context-hungry catalogs belong to servers you *don't* control (third-party MCP servers, aggregated proxies, etc.). There's currently no way to get CodeMode's benefits — on-demand tool discovery + sandboxed code that chains `call_tool()` calls and returns only the final answer — when consuming a remote server that hasn't opted in.\n\n### Proposal\n\nProvide a client-side way to apply CodeMode semantics over an arbitrary upstream MCP server: the client fetches the remote catalog, exposes the same discovery meta-tools (`search`, `get_schema`, `execute`) to the local LLM, and runs generated code in a local sandbox whose `call_tool()` is dispatched over the wire to the remote server.\n\nOpen questions worth discussing:\n\n- Where this lives — a client wrapper/middleware vs. reusing the existing `CatalogTransform` machinery against a remote catalog source.\n- Sandbox/trust boundary when tool results come from a remote server rather than in-process tools.\n- How much of the existing server-side discovery-tool composition (`Search`, `GetSchemas`, `GetTags`, `ListTools`) can be reused as-is.\n\nThis is a feature request / discussion starter, not a bug.\n\n---\n🤖 Filed with Claude Code on behalf of a user request.",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/4163",
+ "labels": [
+  {
+   "id": 7818657029,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc9BQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/enhancement",
+   "name": "enhancement",
+   "color": "C2E0C6",
+   "default": true,
+   "description": "Improvement to existing functionality. For issues and smaller PR improvements.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 9268161715,
+   "node_id": "LA_kwDONWxnec8AAAACKGzssw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/proposal",
+   "name": "proposal",
+   "color": "4ce6cb",
+   "default": false,
+   "description": "A proposal for a feature or enhancement either requiring or seeking comments on its design.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-05-16T22:17:22Z"
+}

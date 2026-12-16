@@ -1,0 +1,76 @@
+diff --git a/docs/clients/transports.mdx b/docs/clients/transports.mdx
+index 3de9de3f4e..74c01ef618 100644
+--- a/docs/clients/transports.mdx
++++ b/docs/clients/transports.mdx
+@@ -108,12 +108,14 @@ session and that session's timeout, and FastMCP logs a warning; use separate
+ transports when concurrent clients need different defaults. Per-call `timeout`
+ overrides do not restart the session.
+ 
+-For complete isolation between connections, disable session persistence:
++To start a fresh subprocess for each connection, disable session persistence:
+ 
+ ```python
+ transport = StdioTransport(command="python", args=["server.py"], keep_alive=False)
+ ```
+ 
++Clients connected to the transport at the same time share its subprocess, which stops when the last of them disconnects.
++
+ A persisted session belongs to the event loop that created it, so reuse from a different loop transparently starts a fresh subprocess instead. Sharing one transport between loops still works, but only reuses the subprocess within a single loop — and it raises if two loops try to hold overlapping sessions on the same transport, which needs one transport per loop. The old subprocess is shut down on the loop that started it, so that loop must still be running or already closed: if it is stopped but still open (as after `loop.run_until_complete(...)`), reuse from another loop raises until you close the client on the original loop.
+ 
+ ## HTTP Transport
+diff --git a/fastmcp_slim/fastmcp/client/transports/stdio.py b/fastmcp_slim/fastmcp/client/transports/stdio.py
+index c31080a480..7d48951910 100644
+--- a/fastmcp_slim/fastmcp/client/transports/stdio.py
++++ b/fastmcp_slim/fastmcp/client/transports/stdio.py
+@@ -95,10 +95,12 @@ async def connect_session(
+             finally:
+                 self._active_sessions -= 1
+         finally:
+-            if not self.keep_alive:
+-                await self.disconnect()
+-            else:
++            if self.keep_alive:
+                 logger.debug("Stdio transport has keep_alive=True, not disconnecting")
++            elif not self._active_sessions:
++                # Clients that overlap on one transport share its subprocess,
++                # so only the last one out stops it.
++                await self.disconnect()
+ 
+     async def connect(
+         self,
+diff --git a/tests/client/test_stdio.py b/tests/client/test_stdio.py
+index 4e6ba21f8a..fc81e30312 100644
+--- a/tests/client/test_stdio.py
++++ b/tests/client/test_stdio.py
+@@ -442,6 +442,31 @@ async def test_client_abandoned_by_cancellation_does_not_wedge_transport(
+             async with Client(transport) as client:
+                 assert (await client.call_tool("pid")).data
+ 
++    async def test_keep_alive_false_subprocess_outlives_all_but_last_client(
++        self, stdio_script
++    ):
++        transport = PythonStdioTransport(stdio_script, keep_alive=False)
++
++        async with Client(transport) as first:
++            async with Client(transport) as second:
++                pid = (await second.call_tool("pid")).data
++            assert (await first.call_tool("pid")).data == pid
++
++        await wait_for_process_exit(pid)
++
++    async def test_cancelled_scope_stops_shared_subprocess(self, stdio_script):
++        transport = PythonStdioTransport(stdio_script, keep_alive=False)
++        pid: int | None = None
++
++        with anyio.CancelScope() as scope:
++            async with Client(transport) as first, Client(transport) as second:
++                pid = (await first.call_tool("pid")).data
++                assert (await second.call_tool("pid")).data == pid
++                scope.cancel()
++                await anyio.sleep(10)
++
++        await wait_for_process_exit(pid)
++
+     async def test_cancelled_scope_still_stops_unshared_subprocess(self, stdio_script):
+         transport = PythonStdioTransport(stdio_script, keep_alive=False)
+         pid: int | None = None

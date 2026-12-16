@@ -1,0 +1,42 @@
+{
+ "number": 5748,
+ "title": "Proxies drop prompt argument titles, and PromptArgument cannot set one",
+ "body": "### What happened?\n\nA prompt argument's `title` from a proxied backend doesn't reach the proxy's clients: the proxy lists the argument with `title=None`. The MCP spec gives `PromptArgument` a `title` for display, and other MCP servers set it.\n\nFastMCP's own `PromptArgument` has no `title` field, so a FastMCP server can't advertise one either. Passing `title=` to it raises a validation error.\n\n### Example Code\n\n```python\nimport mcp_types\n\nfrom fastmcp import Client\nfrom fastmcp.server.providers.proxy import ProxyPrompt\n\n# A prompt as a backend (e.g. a TypeScript MCP server) lists it.\nbackend_prompt = mcp_types.Prompt(\n    name=\"greet\",\n    arguments=[mcp_types.PromptArgument(name=\"name\", title=\"Your name\", required=True)],\n)\n\nproxied = ProxyPrompt.from_mcp_prompt(lambda: Client(\"http://unused\"), backend_prompt)\nprint(proxied.to_mcp_prompt().arguments)\n# [PromptArgument(name='name', title=None, description=None, required=True)]\n# expected title='Your name'\n```\n\n### Version Information\n\n```Text\nFastMCP version:                                 4.1.1.dev2+e2fcc412\nMCP version:                                                   2.0.0\nPython version:                                               3.12.5\nPlatform:                               macOS-26.6.2-arm64-arm-64bit\nFastMCP root path: /Users/aarnavnoble/Documents/fastmcp/fastmcp_slim\n```\n\n🤖 Generated with Claude Code. I have a fix with tests ready and will open a PR for it.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5748",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11739863688,
+   "node_id": "LA_kwDONWxnec8AAAACu8AaiA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/low-priority",
+   "name": "low-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-15T02:52:59Z"
+}

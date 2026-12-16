@@ -1,0 +1,31 @@
+{
+ "number": 4154,
+ "title": "Namespace transform does not rewrite ResourceLink URIs returned from proxied tools",
+ "body": "### What happened?\n\n## summary\n\nWith a `Namespace` transform on a proxy, listed resources are namespaced\ncorrectly.\nHowever, `ResourceLink.uri` values returned from a proxied\n`tools/call` result keep the upstream URI instead of the proxied URI.\n\nTested on FastMCP `3.3.0`.\n\n## minimal example\n\n```python\nfrom fastmcp.server import create_proxy\nfrom fastmcp.server.transforms import Namespace\n\nproxy = create_proxy(upstream_client, name=\"Proxy-everything\")\nproxy.add_transform(Namespace(\"everything\"))\n```\n\nAn upstream resource looking like this:\n\n```text\ndemo://resource/dynamic/text/2\n```\n\nwill be exposed correctly as:\n\n```text\ndemo://everything/resource/dynamic/text/2\n```\n\nBut if an upstream tool returns:\n\n```python\nmcp.types.ResourceLink(\n    type=\"resource_link\",\n    name=\"dynamic-text\",\n    uri=\"demo://resource/dynamic/text/2\",\n)\n```\n\nthe proxied tool result still contains:\n\n```text\ndemo://resource/dynamic/text/2\n```\n\n## Observed Behavior\n\n```text\nresources/list:\n  upstream: demo://resource/dynamic/text/2\n  proxied:  demo://everything/resource/dynamic/text/2\n\nresources/read:\n  demo://everything/resource/dynamic/text/2\n  -> works\n\ntools/call result content:\n  ResourceLink.uri == demo://resource/dynamic/text/2\n  -> raw upstream URI leaks through unchanged\n```\n\n## expected behavior\n\n`ResourceLink` content returned by proxied tools should expose the same proxied\nURI as `resources/list` and `resources/read`.\n\n## scope of this issue\n\nThis is specifically about `mcp.types.ResourceLink` content inside `tools/call`\nresults. Normal `resources/list`, `resource_templates/list`, and\n`resources/read` already behave correctly through the proxy.\n\nSession-scoped resources returned by some tools may have additional lifecycle\nconstraints beyond URI rewriting. This issue is about ordinary ResourceLink URI\nprojection only.\n\n\n### Example Code\n\n```Python\n\n```\n\n### Version Information\n\n```Text\nFastMCP version:                                                                              3.3.0\nMCP version:                                                                                 1.27.0\nPython version:                                                                              3.14.3\nPlatform: Windows-11-10.0.26200-SP0\nFastMCP root path: its a uv venv trust\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/4154",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-05-15T15:33:39Z"
+}

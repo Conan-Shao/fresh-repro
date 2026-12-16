@@ -1,0 +1,8 @@
+{
+ "number": 1918,
+ "title": "Input with semicolon after multi-line import is corrupted",
+ "body": "On this weird but valid input:\r\n\r\n```python3\r\nfrom os import \\\r\n    name; print(name)\r\n```\r\n\r\nisort (5.10.1 or `main` at c6a41965247a858a0afd848fbebfca18b8983917) produces this invalid output:\r\n\r\n```python3\r\nfrom os import name, name;, print\r\n```",
+ "html_url": "https://github.com/PyCQA/isort/issues/1918",
+ "labels": [],
+ "created_at": "2022-04-12T04:43:38Z"
+}

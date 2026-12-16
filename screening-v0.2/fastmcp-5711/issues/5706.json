@@ -1,0 +1,20 @@
+{
+ "number": 5706,
+ "title": "Resource template with a level-3 operator such as {&size} is listed but can never be read",
+ "body": "### What happened?\n\nA resource template that uses a level-3 RFC 6570 operator registers without error and shows up in `resources/templates/list`, but every read of it answers \"Resource not found\", including the bare URI with no query. The example below uses a `{&size}` continuation. On `main` at `e2fcc41` the same happens for `{+path}`, `{#frag}`, `{.ext}`, `{/seg}`, `{;p}` and `{a,b}` once the template also has a simple or query expression, such as `x://a/{id}/{+path}`. On their own those six are refused with `URI template must contain at least one parameter`, which names the wrong cause.\n\nThis is not #5660: that one is a literal `?`, and #5661 does not change this case.\n\nI expected either the read to succeed or the decorator to refuse the template, so the server author finds out at startup and not from a client.\n\n### Example Code\n\n```python\nimport asyncio\nfrom fastmcp import FastMCP, Client\n\nmcp = FastMCP(\"demo\")\n\n@mcp.resource(\"data://items{?page}{&size}\")\ndef items(page: int = 1, size: int = 10) -> str:\n    return f\"page={page} size={size}\"\n\nasync def main() -> None:\n    async with Client(mcp) as client:\n        templates = await client.list_resource_templates()\n        print(\"listed:\", [t.uri_template for t in templates])\n        for uri in (\"data://items?page=2&size=5\", \"data://items?page=2\", \"data://items\"):\n            try:\n                r = await client.read_resource(uri)\n                print(uri, \"->\", r[0].text)\n            except Exception as e:\n                print(uri, \"->\", type(e).__name__, e)\n\nasyncio.run(main())\n```\n\n```\nlisted: ['data://items{?page}{&size}']\ndata://items?page=2&size=5 -> MCPError Resource not found: 'data://items?page=2&size=5'\ndata://items?page=2 -> MCPError Resource not found: 'data://items?page=2'\ndata://items -> MCPError Resource not found: 'data://items'\n```\n\n### Version Information\n\n```\nFastMCP: main at e2fcc41 (source checkout)\nMCP version: 2.0.0\nPython version: 3.12.6\nPlatform: Linux-7.0.0-1014-aws-x86_64-with-glibc2.39\n```\n\n@zzstoatzz, should these forms be supported or refused at registration? I'll open a linked PR with tests on 2026-10-13 and fit it to your answer.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5706",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-12T15:36:51Z"
+}

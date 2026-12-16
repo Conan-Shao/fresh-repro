@@ -1,0 +1,31 @@
+{
+ "number": 5744,
+ "title": "Unregistered-client HTML error page discards the registration and discovery endpoints",
+ "body": "### Bug\n\n`AuthorizationHandler._create_enhanced_error_response()`\n(`fastmcp_slim/fastmcp/server/auth/handlers/authorize.py`) computes\n`registration_endpoint` and `discovery_endpoint`, and then:\n\n* returns both in the JSON branch of the response body (`registration_endpoint`\n  and `authorization_server_metadata`), and\n* advertises the registration endpoint in the response `Link` header,\n\nbut the HTML (browser) branch passes both values into\n`create_unregistered_client_html()`, which never references either parameter. The\nrendered page therefore contains no registration or discovery URL, even though\nthe function's own docstring documents both parameters and the module docstring\nadvertises \"Styled HTML error pages with registration links/forms\".\n\nSo the HTML representation is the only one of the three that silently drops the\nendpoints, and a human debugging the flow in a browser gets no actionable URL.\n\n### Minimal reproduction\n\n```python\nfrom fastmcp.server.auth.handlers.authorize import create_unregistered_client_html\n\npage = create_unregistered_client_html(\n    client_id=\"client-123\",\n    registration_endpoint=\"https://myserver.com/register\",\n    discovery_endpoint=\"https://myserver.com/.well-known/oauth-authorization-server\",\n)\n\nassert \"https://myserver.com/register\" in page                                  # fails\nassert \"https://myserver.com/.well-known/oauth-authorization-server\" in page    # fails\n```\n\nEnd to end, `GET /authorize?client_id=<unregistered>&redirect_uri=...&response_type=code`\nwith `Accept: text/html` returns a 400 page whose only guidance is \"Try connecting\nagain - your client should automatically re-register\", while the same request with\n`Accept: application/json` returns `registration_endpoint` and\n`authorization_server_metadata` in the body.\n\n### Expected behavior\n\nThe HTML branch renders the two endpoints it is handed, matching the JSON branch\nand the `Link` header.\n\n### Proposed fix\n\nRender both values in a collapsed `<details>` block using the existing\n`create_detail_box()` / `DETAILS_STYLES` / `DETAIL_BOX_STYLES` helpers that\n`fastmcp/server/auth/oauth_proxy/ui.py` already uses for the same purpose.\n`create_detail_box()` escapes its values, so the URLs stay escaped in the page.\n\n### Environment\n\n* fastmcp `main` @ `e2fcc412001ff7414095c5dc282f94c70299a612`\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5744",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-15T00:13:43Z"
+}

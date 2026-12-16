@@ -1,0 +1,42 @@
+{
+ "number": 644,
+ "title": "Support `keep_alive` at client level instead of transport level",
+ "body": "### Enhancement Description\n\nFollowing #635 / #643, we may be able to make this behavior selectable at the Client level, which would be much better DX. However, we need to carefully manage defaults -- for STDIO it's true; for others it's false... this means the transport has to at least intersect the determination of default value, which could be complex. Needs consideration.\n\n### Use Case\n\n_No response_\n\n### Proposed Implementation\n\n```Python\n\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/644",
+ "labels": [
+  {
+   "id": 7818657029,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc9BQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/enhancement",
+   "name": "enhancement",
+   "color": "C2E0C6",
+   "default": true,
+   "description": "Improvement to existing functionality. For issues and smaller PR improvements.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2025-05-31T22:10:16Z"
+}

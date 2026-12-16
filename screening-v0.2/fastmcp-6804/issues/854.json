@@ -1,0 +1,42 @@
+{
+ "number": 854,
+ "title": "A “413 Request Entity Too Large” error is reported when transferring a file larger than 2MB from the client to the server.",
+ "body": "### Description\n\nMy requirement is to transfer image files from the client to the server. First, I need to define a server-side filetest tool interface using fastmcp. The filetest interface has a parameter called \"image\". During testing, I found that when the size of the \"image\" parameter transmitted from the client exceeds approximately 2MB, the server reports a \"413 Request Entity Too Large\" error. My questions are:\n\n1、Why does fastmcp report this error? What is the maximum value for the output parameter of a tool in fastmcp, and is there a way to set it? I've done some research and found that it might be due to uvicorn, but I haven't found a solution yet.\n2、What is the standard way to transfer files like images from the client to the server when using fastmcp? Are there any better alternatives?\nThank you very much!\n\n### Example Code\n\n```Python\n#server code\nimport anyio\nimport fastmcp\nfrom fastmcp import FastMCP, Context\nmcp = FastMCP(name=\"testServer\")\n\n@mcp.tool()\nasync def filetest(image:str)->str:\n\n    return \"filetest success !\"\n\nif __name__ == '__main__':\n    mcp.run(transport=\"streamable-http\", host=\"0.0.0.0\", port=8001, path=\"/messages\")\n\n#client code\nimport asyncio\nimport os\n\nfrom fastmcp import Client, Context\nfrom fastmcp.client.transports import StreamableHttpTransport\nfrom fastmcp.client.logging import LogMessage\n\nasync def log_handler(message: LogMessage):\n    level = message.level.upper()\n    loggerdata = message.logger or 'default'\n    data = message.data\n    print(f\"[Server Log - {level}] {loggerdata}: {data}\")\ndef generate_random_string(size_mb):\n    \n    size_bytes = int(size_mb * 1024 * 1024)\n    print(f'teststr size: {size_bytes}')\n    \n    random_data = os.urandom(size_bytes)\n\n    random_string = random_data.hex()\n    return random_string\nasync def streamableHealthyCheck(timeinterval):\n    async with Client(StreamableHttpTransport(\"http://127.0.0.1:8001/messages/\"),\n                      log_handler=log_handler) as client:\n\n        tools = await client.list_tools()\n        print(f'cvpro tools: {tools}')\n\n        try:\n\n            teststr = generate_random_string(2)\n            result = await client.call_tool(\n                \"filetest\",\n                arguments={\"image\": teststr},\n            )\n            print(f\"filetest finished: , {result[0].text}\")\n\n        except Exception as e:\n            print(f\"healthycheck error： {str(e)}\")\nif __name__ == '__main__':\n    asyncio.run(streamableHealthyCheck(1))\n```\n\n### Version Information\n\nfastmcp 2.8.1\nmcp 1.9.4\n\n### Additional Context\n```Text\nserver info:\n[06/17/25 10:30:38] INFO     Starting MCP server 'tuwenmcpServer' server.py:1219\n                             with transport 'streamable-http' on                \n                             http://0.0.0.0:8001/messages                       \n/Users/yangchangping/anaconda3/envs/mcp-dev/lib/python3.10/site-packages/websockets/legacy/__init__.py:6: DeprecationWarning: websockets.legacy is deprecated; see https://websockets.readthedocs.io/en/stable/howto/upgrade.html for upgrade instructions\n  warnings.warn(  # deprecated in 14.0 - 2024-11-09\n/Users/yangchangping/anaconda3/envs/mcp-dev/lib/python3.10/site-packages/uvicorn/protocols/websockets/websockets_impl.py:17: DeprecationWarning: websockets.server.WebSocketServerProtocol is deprecated\n  from websockets.server import WebSocketServerProtocol\nINFO:     Started server process [92310]\nINFO:     Waiting for application startup.\nINFO:     Application startup complete.\nINFO:     Uvicorn running on http://0.0.0.0:8001 (Press CTRL+C to quit)\nINFO:     127.0.0.1:59113 - \"POST /messages/ HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:59116 - \"POST /messages/ HTTP/1.1\" 202 Accepted\nINFO:     127.0.0.1:59117 - \"GET /messages/ HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:59119 - \"POST /messages/ HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:59121 - \"POST /messages/ HTTP/1.1\" 413 Request Entity Too Large\n```\n_No response_",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/854",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8624959423,
+   "node_id": "LA_kwDONWxnec8AAAACAhZvvw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/http",
+   "name": "http",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to HTTP transport, networking, or web server functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2025-06-17T02:32:31Z"
+}
