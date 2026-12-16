@@ -1,0 +1,53 @@
+{
+ "number": 5755,
+ "title": "No way to raise the 1 MiB SSE event cap from the HTTP transports (mcp's max_sse_event_size isn't forwarded)",
+ "body": "Hi there !\n\nWe run a gateway that proxies third-party MCP servers with the FastMCP client, and since moving to the mcp 2 / httpx2 stack, every tool result or resource bigger than 1 MiB fails.\n\nhttpx2 caps a single SSE event at 1 MiB by default. mcp added a way out on the streamable side in 2.3.0: `streamable_http_client()` and `StreamableHTTPTransport` take `max_sse_event_size`, and `None` removes the cap (modelcontextprotocol/python-sdk#3332, fixed there by #3600).\n\nThe problem is there's no way to reach that knob through fastmcp. `StreamableHttpTransport.connect_session` does:\n\n```python\nstreamable_http_client(self.url, http_client=http_client)\n```\n\nand the class doesn't accept or forward `max_sse_event_size`, so the 1 MiB default always applies. Repro is just an upstream whose tool returns more than 1 MiB of text in one result. What the caller gets:\n\n```\nError calling tool 'download_file_content': SSE stream failed: Server-sent event\nexceeded the 1048576 byte limit.\n```\n\nWe hit the same on `resources/read` (one upstream serves `ui://` resources a bit over 1 MiB, so every read of those dies).\n\nFor now we work around it with our own `ClientTransport` that calls `streamable_http_client(url, http_client=..., max_sse_event_size=None)` directly. It works, but it means re-doing the parts of `connect_session` we care about (headers, httpx client factory, session wiring) instead of using yours.\n\nWould it make sense for `StreamableHttpTransport` to take the size and pass it through? I can try a PR for the streamable side if that's useful. The legacy SSE side looks blocked on mcp itself, since `sse_client` doesn't forward `max_event_size` to `sse_within_origin` even though the helper accepts it, so there's nothing to pass through there yet.\n\nThis might also require to force `mcp>=2.3.0` as it is the version that has the parameter on their side.\n\nfastmcp 4.0.11 (also checked 4.1.0), mcp 2.3.0, httpx2 2.13.1, Python 3.12, Linux.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5755",
+ "labels": [
+  {
+   "id": 7818657029,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc9BQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/enhancement",
+   "name": "enhancement",
+   "color": "C2E0C6",
+   "default": true,
+   "description": "Improvement to existing functionality. For issues and smaller PR improvements.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8624959423,
+   "node_id": "LA_kwDONWxnec8AAAACAhZvvw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/http",
+   "name": "http",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to HTTP transport, networking, or web server functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11572139163,
+   "node_id": "LA_kwDONWxnec8AAAACscDUmw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/prs%20welcome",
+   "name": "prs welcome",
+   "color": "2EA44F",
+   "default": false,
+   "description": "Anyone may open a PR for this issue without being assigned. Waives the assignment check.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-15T20:00:39Z"
+}

@@ -1,0 +1,222 @@
+diff --git a/sqlglot/generators/hive.py b/sqlglot/generators/hive.py
+index 72cf29431c..20a071db91 100644
+--- a/sqlglot/generators/hive.py
++++ b/sqlglot/generators/hive.py
+@@ -10,6 +10,7 @@
+     DATE_ADD_OR_SUB,
+     approx_count_distinct_sql,
+     arg_max_or_min_no_count,
++    date_delta_to_binary_sql,
+     datestrtodate_sql,
+     if_sql,
+     left_to_substring_sql,
+@@ -291,10 +292,8 @@ class HiveGenerator(generator.Generator):
+         exp.ArrayToString: lambda self, e: self.func("CONCAT_WS", e.expression, e.this),
+         exp.ArraySort: _array_sort_sql,
+         exp.With: no_recursive_cte_sql,
+-        exp.DateAdd: _add_date_sql,
+         exp.DateDiff: _date_diff_sql,
+         exp.DateStrToDate: datestrtodate_sql,
+-        exp.DateSub: _add_date_sql,
+         exp.DateToDi: lambda self, e: (
+             f"CAST(DATE_FORMAT({self.sql(e, 'this')}, {HIVE_DATEINT_FORMAT}) AS INT)"
+         ),
+@@ -414,6 +413,29 @@ class HiveGenerator(generator.Generator):
+ 
+     IGNORE_NULLS_FUNCS: t.ClassVar = (exp.First, exp.Last, exp.FirstValue, exp.LastValue)
+ 
++    def dateadd_sql(self, expression: exp.DateAdd | exp.DateSub) -> str:
++        if expression.text("unit").upper() in ("HOUR", "MINUTE", "SECOND"):
++            this: exp.Expr = exp.cast(expression.this, exp.DType.TIMESTAMP, dialect=self.dialect)
++            amount = expression.expression
++            if amount.is_number:
++                amount = exp.Literal.string(str(amount.to_py()))
++            elif not amount.is_string:
++                # Hive's interval constructor does not accept NULL amounts.
++                this = exp.If(this=amount.is_(exp.null()), true=exp.null(), false=this)
++                amount = exp.func("COALESCE", amount, 0)
++
++            interval = exp.Interval(this=amount, unit=expression.unit)
++            return date_delta_to_binary_sql(
++                self,
++                expression,
++                this - interval if isinstance(expression, exp.DateSub) else this + interval,
++            )
++
++        return _add_date_sql(self, expression)
++
++    def datesub_sql(self, expression: exp.DateSub) -> str:
++        return self.dateadd_sql(expression)
++
+     def format_time(
+         self,
+         expression: exp.Expr,
+diff --git a/sqlglot/generators/spark.py b/sqlglot/generators/spark.py
+index 3cf98f7e2b..075c61cf0e 100644
+--- a/sqlglot/generators/spark.py
++++ b/sqlglot/generators/spark.py
+@@ -146,6 +146,18 @@ class SparkGenerator(Spark2Generator):
+         if v is not None
+     }
+ 
++    def dateadd_sql(self, expression: exp.DateAdd | exp.DateSub) -> str:
++        if expression.text("unit").upper() in ("HOUR", "MINUTE", "SECOND"):
++            amount = expression.expression
++            return self.func(
++                "TIMESTAMPADD",
++                unit_to_var(expression),
++                -amount if isinstance(expression, exp.DateSub) else amount,
++                expression.this,
++            )
++
++        return super().dateadd_sql(expression)
++
+     def ignorenulls_sql(self, expression: exp.IgnoreNulls) -> str:
+         return generator.Generator.ignorenulls_sql(self, expression)
+ 
+diff --git a/sqlglot/generators/spark2.py b/sqlglot/generators/spark2.py
+index fbaf709614..42631cf587 100644
+--- a/sqlglot/generators/spark2.py
++++ b/sqlglot/generators/spark2.py
+@@ -236,6 +236,14 @@ class Spark2Generator(HiveGenerator):
+     WRAP_DERIVED_VALUES = False
+     CREATE_FUNCTION_RETURN_AS = False
+ 
++    def dateadd_sql(self, expression: exp.DateAdd | exp.DateSub) -> str:
++        if expression.text("unit").upper() in ("HOUR", "MINUTE", "SECOND") and not (
++            expression.expression.is_number or expression.expression.is_string
++        ):
++            self.unsupported("Spark 2 does not support non-literal sub-day date arithmetic")
++
++        return super().dateadd_sql(expression)
++
+     def struct_sql(self, expression: exp.Struct) -> str:
+         from sqlglot.generator import Generator
+ 
+diff --git a/tests/dialects/test_mysql.py b/tests/dialects/test_mysql.py
+index 8669e5f303..35b6bc3b21 100644
+--- a/tests/dialects/test_mysql.py
++++ b/tests/dialects/test_mysql.py
+@@ -65,6 +65,53 @@ def test_timestampadd(self):
+             },
+         )
+ 
++    def test_subday_datesub(self):
++        for unit in ("HOUR", "MINUTE", "SECOND"):
++            for amount in ("2", "-2", "0"):
++                self.validate_all(
++                    f"SELECT DATE_SUB(ts, INTERVAL '{amount}' {unit}) FROM t",
++                    read={
++                        "bigquery": f"SELECT DATE_SUB(ts, INTERVAL {amount} {unit}) FROM t",
++                    },
++                    write={
++                        "hive": f"SELECT CAST(ts AS TIMESTAMP) - INTERVAL '{amount}' {unit} FROM t",
++                        "spark2": f"SELECT CAST(ts AS TIMESTAMP) - INTERVAL '{amount}' {unit} FROM t",
++                        "spark": f"SELECT TIMESTAMPADD({unit}, -'{amount}', ts) FROM t",
++                    },
++                )
++
++            for amount, wrapped, negated in (
++                ("n", "n", "-n"),
++                ("n + 1", "(n + 1)", "-(n + 1)"),
++                ("NULL", "NULL", "-NULL"),
++            ):
++                self.validate_all(
++                    f"SELECT DATE_SUB(ts, INTERVAL {amount} {unit}) FROM t",
++                    write={
++                        "hive": f"SELECT IF({wrapped} IS NULL, NULL, CAST(ts AS TIMESTAMP)) "
++                        f"- INTERVAL (COALESCE({amount}, 0)) {unit} FROM t",
++                        "spark2": UnsupportedError,
++                        "spark": f"SELECT TIMESTAMPADD({unit}, {negated}, ts) FROM t",
++                    },
++                )
++
++        self.validate_all(
++            "SELECT DATE_SUB('2024-01-01 10:00:00.123456', INTERVAL 2 HOUR)",
++            write={
++                "hive": "SELECT CAST('2024-01-01 10:00:00.123456' AS TIMESTAMP) - INTERVAL '2' HOUR",
++                "spark2": "SELECT CAST('2024-01-01 10:00:00.123456' AS TIMESTAMP) - INTERVAL '2' HOUR",
++                "spark": "SELECT TIMESTAMPADD(HOUR, -'2', '2024-01-01 10:00:00.123456')",
++            },
++        )
++        self.validate_all(
++            "SELECT ts < DATE_SUB(ts, INTERVAL 2 HOUR) FROM t",
++            write={
++                "hive": "SELECT ts < (CAST(ts AS TIMESTAMP) - INTERVAL '2' HOUR) FROM t",
++                "spark2": "SELECT ts < (CAST(ts AS TIMESTAMP) - INTERVAL '2' HOUR) FROM t",
++                "spark": "SELECT ts < TIMESTAMPADD(HOUR, -'2', ts) FROM t",
++            },
++        )
++
+     def test_xor_precedence(self):
+         for sql, root, left, right in (
+             ("TRUE XOR FALSE AND FALSE", exp.Xor, exp.Boolean, exp.And),
+diff --git a/tests/dialects/test_snowflake.py b/tests/dialects/test_snowflake.py
+index 75bb680993..ffaaea4c75 100644
+--- a/tests/dialects/test_snowflake.py
++++ b/tests/dialects/test_snowflake.py
+@@ -3953,6 +3953,64 @@ def test_sample(self):
+             },
+         )
+ 
++    def test_subday_dateadd(self):
++        for unit in ("HOUR", "MINUTE", "SECOND"):
++            for amount in ("2", "-2", "0"):
++                self.validate_all(
++                    f"SELECT DATEADD({unit}, {amount}, ts) FROM t",
++                    read={
++                        "snowflake": f"SELECT TIMESTAMPADD({unit}, {amount}, ts) FROM t",
++                    },
++                    write={
++                        "hive": f"SELECT CAST(ts AS TIMESTAMP) + INTERVAL '{amount}' {unit} FROM t",
++                        "spark2": f"SELECT CAST(ts AS TIMESTAMP) + INTERVAL '{amount}' {unit} FROM t",
++                        "spark": f"SELECT TIMESTAMPADD({unit}, {amount}, ts) FROM t",
++                    },
++                )
++
++            for amount, wrapped in (("n", "n"), ("n + 1", "(n + 1)"), ("NULL", "NULL")):
++                self.validate_all(
++                    f"SELECT DATEADD({unit}, {amount}, ts) FROM t",
++                    write={
++                        "hive": f"SELECT IF({wrapped} IS NULL, NULL, CAST(ts AS TIMESTAMP)) "
++                        f"+ INTERVAL (COALESCE({amount}, 0)) {unit} FROM t",
++                        "spark2": UnsupportedError,
++                        "spark": f"SELECT TIMESTAMPADD({unit}, {amount}, ts) FROM t",
++                    },
++                )
++
++        self.validate_all(
++            "SELECT DATEADD(HOUR, 2, '2024-01-01 10:00:00.123456')",
++            write={
++                "hive": "SELECT CAST('2024-01-01 10:00:00.123456' AS TIMESTAMP) + INTERVAL '2' HOUR",
++                "spark2": "SELECT CAST('2024-01-01 10:00:00.123456' AS TIMESTAMP) + INTERVAL '2' HOUR",
++                "spark": "SELECT TIMESTAMPADD(HOUR, 2, '2024-01-01 10:00:00.123456')",
++            },
++        )
++        self.validate_all(
++            "SELECT ts < DATEADD(HOUR, 2, ts) FROM t",
++            write={
++                "hive": "SELECT ts < (CAST(ts AS TIMESTAMP) + INTERVAL '2' HOUR) FROM t",
++                "spark2": "SELECT ts < (CAST(ts AS TIMESTAMP) + INTERVAL '2' HOUR) FROM t",
++                "spark": "SELECT ts < TIMESTAMPADD(HOUR, 2, ts) FROM t",
++            },
++        )
++
++        self.validate_all(
++            "SELECT DATEADD(HOUR, 2, CAST('2024-01-01' AS DATE))",
++            write={
++                "hive": "SELECT CAST(CAST('2024-01-01' AS DATE) AS TIMESTAMP) + INTERVAL '2' HOUR",
++                "spark2": "SELECT CAST(CAST('2024-01-01' AS DATE) AS TIMESTAMP) + INTERVAL '2' HOUR",
++                "spark": "SELECT TIMESTAMPADD(HOUR, 2, CAST('2024-01-01' AS DATE))",
++            },
++        )
++        self.validate_all(
++            "SELECT DATEADD(HOUR, 2, CAST('2024-01-01 10:00:00' AS TIMESTAMP_NTZ))",
++            write={
++                "spark": "SELECT TIMESTAMPADD(HOUR, 2, CAST('2024-01-01 10:00:00' AS TIMESTAMP_NTZ))",
++            },
++        )
++
+     def test_timestamps(self):
+         self.validate_identity("SELECT CAST('12:00:00' AS TIME)")
+         self.validate_identity("SELECT DATE_PART(month, a)")

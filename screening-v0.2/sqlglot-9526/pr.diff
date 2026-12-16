@@ -1,0 +1,92 @@
+diff --git a/sqlglot/dialects/doris.py b/sqlglot/dialects/doris.py
+index ce8547ffb8..31139bd564 100644
+--- a/sqlglot/dialects/doris.py
++++ b/sqlglot/dialects/doris.py
+@@ -1,6 +1,6 @@
+ from __future__ import annotations
+ 
+-from sqlglot import exp
++from sqlglot import exp, jsonpath
+ from sqlglot.dialects.dialect import AliasPrecedence
+ from sqlglot.dialects.mysql import MySQL
+ from sqlglot.generators.doris import DorisGenerator
+@@ -47,6 +47,9 @@ class Doris(MySQL):
+     DATEINT_FORMAT = "'yyyyMMdd'"
+     TIME_FORMAT = "'yyyy-MM-dd HH:mm:ss'"
+ 
++    class JSONPathTokenizer(jsonpath.JSONPathTokenizer):
++        VAR_TOKENS = {*jsonpath.JSONPathTokenizer.VAR_TOKENS, TokenType.COLON, TokenType.NUMBER}
++
+     class Tokenizer(MySQL.Tokenizer):
+         DASH_COMMENT_REQUIRES_BOUNDARY = False
+         COMMENTS_TERMINATE_AT_NEWLINE_ONLY = False
+diff --git a/sqlglot/parsers/doris.py b/sqlglot/parsers/doris.py
+index 42325ef2fc..94f23f0ddb 100644
+--- a/sqlglot/parsers/doris.py
++++ b/sqlglot/parsers/doris.py
+@@ -1,12 +1,17 @@
+ from __future__ import annotations
+ 
++import typing as t
+ 
+ from sqlglot import exp, parser
+ from sqlglot.dialects.dialect import build_array_lambda_func, build_date_delta_with_interval
++from sqlglot.errors import ParseError
+ from sqlglot.helper import seq_get
+ from sqlglot.parsers.mysql import MySQLParser
+ from sqlglot.tokens import TokenType
+ 
++if t.TYPE_CHECKING:
++    from sqlglot.dialects.dialect import Dialect
++
+ 
+ # Accept both DATE_TRUNC(datetime, unit) and DATE_TRUNC(unit, datetime)
+ def _build_date_trunc(args: list[exp.Expr]) -> exp.Expr:
+@@ -24,6 +29,12 @@ def _is_unit_like(e: exp.Expr | None) -> bool:
+     return exp.TimestampTrunc(this=this, unit=unit)
+ 
+ 
++def _build_get_json_string(args: list[exp.Expr], dialect: Dialect) -> exp.JSONExtractScalar:
++    if len(args) > 2:
++        raise ParseError("GET_JSON_STRING requires exactly two arguments")
++    return parser.build_extract_json_with_path(exp.JSONExtractScalar)(args, dialect)
++
++
+ def _build_named_struct(args: list[exp.Expr]) -> exp.Struct | exp.Anonymous:
+     keys, values = args[::2], args[1::2]
+     if len(keys) != len(values) or any(not key.is_string for key in keys):
+@@ -78,7 +89,7 @@ class DorisParser(MySQLParser):
+         "DATE_ADD": build_date_delta_with_interval(exp.DateAdd, default_unit="DAY"),
+         "DATE_SUB": build_date_delta_with_interval(exp.DateSub, default_unit="DAY"),
+         "DATE_TRUNC": _build_date_trunc,
+-        "GET_JSON_STRING": parser.build_extract_json_with_path(exp.JSONExtractScalar),
++        "GET_JSON_STRING": _build_get_json_string,
+         "L2_DISTANCE": exp.EuclideanDistance.from_arg_list,
+         "MAP": parser.build_var_map,
+         "MONTHS_ADD": exp.AddMonths.from_arg_list,
+diff --git a/tests/dialects/test_doris.py b/tests/dialects/test_doris.py
+index 7bbd21f29a..92a0484b7b 100644
+--- a/tests/dialects/test_doris.py
++++ b/tests/dialects/test_doris.py
+@@ -149,6 +149,21 @@ def test_struct(self):
+             read={"bigquery": "SELECT STRUCT(1, 'x' AS b)"},
+         )
+ 
++    def test_get_json_string(self):
++        self.validate_all(
++            """SELECT GET_JSON_STRING('{"k:v":1}', '$.k:v')""",
++            write={
++                "doris": """SELECT GET_JSON_STRING('{"k:v":1}', '$."k:v"')""",
++                "duckdb": """SELECT '{"k:v":1}' ->> '$."k:v"'""",
++            },
++        )
++        self.validate_identity(
++            """SELECT GET_JSON_STRING('[{"1:2":3}]', '$[0].1:2')""",
++            """SELECT GET_JSON_STRING('[{"1:2":3}]', '$[0]."1:2"')""",
++        )
++        with self.assertRaisesRegex(ParseError, "GET_JSON_STRING requires exactly two arguments"):
++            self.parse_one("SELECT GET_JSON_STRING('{}', '$.a', 'x')")
++
+     def test_doris(self):
+         self.validate_identity("SELECT -+128, +-128")
+         self.validate_all(

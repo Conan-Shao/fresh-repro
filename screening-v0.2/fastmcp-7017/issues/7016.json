@@ -1,0 +1,42 @@
+{
+ "number": 7016,
+ "title": "Materialized resource templates lose their version and can read the wrong implementation",
+ "body": "### What happened?\n\nMaterializing a selected version of a resource template discards its version. `FunctionResourceTemplate.create_resource()` and `FastMCPProviderResourceTemplate.create_resource()` both return a resource with `version=None`.\n\nFor local templates, materializing versions 1 and 2 gives both resources the same unversioned key, so they collide when registered. For mounted templates the loss also changes execution: a version-1 template yields an unversioned resource whose later read selects version 2 from the child, even when the client explicitly requests version 1.\n\n### Example Code\n\n```python\nimport asyncio\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.resources import ResourceTemplate\nfrom fastmcp.server.providers.fastmcp_provider import FastMCPProvider\nfrom fastmcp.utilities.versions import VersionSpec\n\nasync def main():\n    child = FastMCP(\"child\")\n    for version in [\"1\", \"2\"]:\n        def read(key: str, version=version) -> str:\n            return f\"v{version}:{key}\"\n        child.add_template(ResourceTemplate.from_function(\n            read, \"data://items/{key}\", version=version,\n        ))\n    selected = await FastMCPProvider(child).get_resource_template(\n        \"data://items/x\", VersionSpec(eq=\"1\"),\n    )\n    resource = await selected.create_resource(\"data://items/x\", {\"key\": \"x\"})\n    print(selected.version, resource.version)  # Actual: 1 None\n    server = FastMCP(\"materialized\")\n    server.add_resource(resource)\n    async with Client(server) as client:\n        print((await client.read_resource(\"data://items/x\", version=\"1\"))[0].text)\n        # Actual: v2:x; expected: v1:x\n\nasyncio.run(main())\n```\n\nThe selected template's version should survive materialization, preserving its identity and the exact version used for subsequent reads. Deliberately unversioned templates should remain unversioned. This report concerns local and mounted template factories; proxy SDK descriptor import is tracked separately in #5864.\n\n### Version Information\n\nUnmodified upstream `main` at `a2d00ec383679cb42ad6ad76d9632e3cfbfc7e01`, Python 3.12.14, MCP 2.3.0. The example runs entirely through the in-memory Client. Focused regression on the unchanged source: 3 failed / 2 passed, including the incorrect pinned read.\n\n🤖 Prepared with OpenAI Codex.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/7016",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-02T20:03:26Z"
+}

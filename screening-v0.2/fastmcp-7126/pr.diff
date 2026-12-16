@@ -1,0 +1,244 @@
+diff --git a/docs/cli/client.mdx b/docs/cli/client.mdx
+index 08107e046e..26341e2565 100644
+--- a/docs/cli/client.mdx
++++ b/docs/cli/client.mdx
+@@ -166,7 +166,7 @@ When the watch ends, on Ctrl-C or after `--count` events, it prints the cursor i
+ 
+ - **Claude Desktop** (`claude-desktop`) — `claude_desktop_config.json`
+ - **Claude Code** (`claude-code`) — `~/.claude.json` and `./.mcp.json`; local-scoped entries override shared project entries, which override user entries
+-- **Cursor** (`cursor`) — `.cursor/mcp.json` (walks up from current directory)
++- **Cursor** (`cursor`) — `~/.cursor/mcp.json` merged with the nearest workspace `.cursor/mcp.json` (walks up from the current directory); workspace entries override same-name global entries
+ - **Gemini CLI** (`gemini`) — `~/.gemini/settings.json` and `.gemini/settings.json` in the current directory
+ - **Goose** (`goose`) — `~/.config/goose/config.yaml`
+ - **Project** (`project`) — `./mcp.json` in the current directory
+diff --git a/fastmcp_slim/fastmcp/cli/discovery.py b/fastmcp_slim/fastmcp/cli/discovery.py
+index 6e17fe3dc0..d10662282b 100644
+--- a/fastmcp_slim/fastmcp/cli/discovery.py
++++ b/fastmcp_slim/fastmcp/cli/discovery.py
+@@ -254,14 +254,24 @@ def _is_same_project_dir(stored: str, resolved_start: Path) -> bool:
+ 
+ 
+ def _scan_cursor_workspace(start_dir: Path) -> list[DiscoveredServer]:
+-    """Walk up from *start_dir* looking for ``.cursor/mcp.json``."""
++    """Merge global Cursor servers with the nearest workspace configuration."""
+     current = start_dir.resolve()
+     home = Path.home().resolve()
++    global_path = home / ".cursor" / "mcp.json"
++    global_results = _parse_mcp_config(global_path, "cursor")
+ 
+     while True:
+         candidate = current / ".cursor" / "mcp.json"
+         if candidate.is_file():
+-            return _parse_mcp_config(candidate, "cursor")
++            if candidate == global_path:
++                return global_results
++            workspace_results = _parse_mcp_config(candidate, "cursor")
++            workspace_names = {server.name for server in workspace_results}
++            return [
++                server
++                for server in global_results
++                if server.name not in workspace_names
++            ] + workspace_results
+ 
+         parent = current.parent
+         # Stop at filesystem root or home directory
+@@ -269,7 +279,7 @@ def _scan_cursor_workspace(start_dir: Path) -> list[DiscoveredServer]:
+             break
+         current = parent
+ 
+-    return []
++    return global_results
+ 
+ 
+ def _scan_project_mcp_json(start_dir: Path) -> list[DiscoveredServer]:
+diff --git a/tests/cli/test_cursor_global_discovery.py b/tests/cli/test_cursor_global_discovery.py
+new file mode 100644
+index 0000000000..c7c983cead
+--- /dev/null
++++ b/tests/cli/test_cursor_global_discovery.py
+@@ -0,0 +1,74 @@
++import json
++from pathlib import Path
++
++import pytest
++
++from fastmcp.cli.discovery import _scan_cursor_workspace, resolve_name
++from fastmcp.client.transports import StreamableHttpTransport
++
++
++def write_config(path: Path, servers: dict[str, dict]) -> None:
++    path.parent.mkdir(parents=True, exist_ok=True)
++    path.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
++
++
++@pytest.mark.parametrize("inside_home", [True, False])
++def test_cursor_merges_global_and_nearest_workspace(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inside_home: bool
++) -> None:
++    home = tmp_path / "home"
++    project = (home if inside_home else tmp_path / "outside") / "project"
++    global_path = home / ".cursor" / "mcp.json"
++    local_path = project / ".cursor" / "mcp.json"
++    write_config(
++        global_path,
++        {
++            "global-only": {"url": "http://global/mcp"},
++            "same": {"url": "http://global/mcp"},
++        },
++    )
++    write_config(
++        local_path,
++        {
++            "project-only": {"url": "http://project/mcp"},
++            "same": {"url": "http://project/mcp"},
++        },
++    )
++    nested = project / "src" / "nested"
++    nested.mkdir(parents=True)
++    monkeypatch.setattr("fastmcp.cli.discovery.Path.home", lambda: home)
++
++    found = _scan_cursor_workspace(nested)
++    assert {server.name for server in found} == {"global-only", "project-only", "same"}
++    assert len(found) == 3
++    assert all(server.source == "cursor" for server in found)
++    assert (
++        next(server for server in found if server.name == "global-only").config_path
++        == global_path
++    )
++    assert (
++        next(server for server in found if server.name == "same").config_path
++        == local_path
++    )
++    transport = resolve_name("cursor:same", start_dir=nested)
++    assert isinstance(transport, StreamableHttpTransport)
++    assert transport.url == "http://project/mcp"
++
++
++def test_cursor_global_config_outside_home(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    home = tmp_path / "home"
++    project = tmp_path / "outside"
++    project.mkdir()
++    global_path = home / ".cursor" / "mcp.json"
++    write_config(global_path, {"global": {"url": "http://global/mcp"}})
++    monkeypatch.setattr("fastmcp.cli.discovery.Path.home", lambda: home)
++    is_file = Path.is_file
++    monkeypatch.setattr(
++        Path, "is_file", lambda path: path.is_relative_to(tmp_path) and is_file(path)
++    )
++    (server,) = _scan_cursor_workspace(project)
++    assert server.name == "global"
++    assert server.config_path == global_path
++    assert len(_scan_cursor_workspace(home)) == 1
+diff --git a/tests/cli/test_discovery.py b/tests/cli/test_discovery.py
+index 38e0955217..da79c99ff0 100644
+--- a/tests/cli/test_discovery.py
++++ b/tests/cli/test_discovery.py
+@@ -432,14 +432,22 @@ def test_no_matching_project(self, tmp_path: Path, monkeypatch: pytest.MonkeyPat
+ 
+ 
+ class TestScanCursorWorkspace:
+-    def test_finds_config_in_cwd(self, tmp_path: Path):
++    def test_finds_config_in_cwd(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
++        monkeypatch.setattr(
++            "fastmcp.cli.discovery.Path.home", lambda: tmp_path / "home"
++        )
+         cursor_path = tmp_path / ".cursor" / "mcp.json"
+         _write_config(cursor_path, _STDIO_CONFIG)
+         servers = _scan_cursor_workspace(tmp_path)
+         assert len(servers) == 2
+         assert all(s.source == "cursor" for s in servers)
+ 
+-    def test_finds_config_in_parent(self, tmp_path: Path):
++    def test_finds_config_in_parent(
++        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++    ):
++        monkeypatch.setattr(
++            "fastmcp.cli.discovery.Path.home", lambda: tmp_path / "home"
++        )
+         cursor_path = tmp_path / ".cursor" / "mcp.json"
+         _write_config(cursor_path, _STDIO_CONFIG)
+         child = tmp_path / "src" / "deep"
+@@ -688,8 +696,9 @@ def test_missing_config(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+ # ---------------------------------------------------------------------------
+ 
+ 
+-def _suppress_user_scanners(monkeypatch: pytest.MonkeyPatch) -> None:
+-    """Suppress all scanners that read real user config files."""
++def _suppress_user_scanners(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
++    """Suppress user scanners and confine the Cursor home read to the test tree."""
++    monkeypatch.setattr("fastmcp.cli.discovery.Path.home", lambda: tmp_path)
+     monkeypatch.setattr("fastmcp.cli.discovery._scan_claude_desktop", lambda: [])
+     monkeypatch.setattr("fastmcp.cli.discovery._scan_claude_code", lambda start_dir: [])
+     monkeypatch.setattr("fastmcp.cli.discovery._scan_gemini", lambda start_dir: [])
+@@ -709,7 +718,7 @@ def test_skips_non_utf8_cursor_config(
+         cursor_config.write_text(
+             '{"mcpServers": {"café": {"command": "python"}}}', encoding="cp1252"
+         )
+-        _suppress_user_scanners(monkeypatch)
++        _suppress_user_scanners(monkeypatch, tmp_path)
+ 
+         servers = discover_servers(start_dir=tmp_path)
+ 
+@@ -719,6 +728,24 @@ def test_skips_non_utf8_cursor_config(
+             ("project", "github"),
+         }
+ 
++    def test_non_utf8_global_cursor_config_keeps_workspace_servers(
++        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++    ) -> None:
++        global_config = tmp_path / ".cursor" / "mcp.json"
++        global_config.parent.mkdir()
++        global_config.write_text(
++            '{"mcpServers": {"café": {"command": "python"}}}', encoding="cp1252"
++        )
++        workspace = tmp_path / "project"
++        _write_config(workspace / ".cursor" / "mcp.json", _REMOTE_CONFIG)
++        _suppress_user_scanners(monkeypatch, tmp_path)
++
++        servers = discover_servers(start_dir=workspace)
++        assert [(s.source, s.name) for s in servers] == [
++            ("cursor", name) for name in _REMOTE_CONFIG["mcpServers"]
++        ]
++        assert resolve_name(servers[0].name, start_dir=workspace) is not None
++
+     def test_combines_sources(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+         # Set up project mcp.json
+         project_config = tmp_path / "mcp.json"
+@@ -728,7 +755,7 @@ def test_combines_sources(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
+         cursor_config = tmp_path / ".cursor" / "mcp.json"
+         _write_config(cursor_config, _REMOTE_CONFIG)
+ 
+-        _suppress_user_scanners(monkeypatch)
++        _suppress_user_scanners(monkeypatch, tmp_path)
+ 
+         servers = discover_servers(start_dir=tmp_path)
+         sources = {s.source for s in servers}
+@@ -746,7 +773,7 @@ def test_preserves_duplicates(
+         cursor_config = tmp_path / ".cursor" / "mcp.json"
+         _write_config(cursor_config, _STDIO_CONFIG)
+ 
+-        _suppress_user_scanners(monkeypatch)
++        _suppress_user_scanners(monkeypatch, tmp_path)
+ 
+         servers = discover_servers(start_dir=tmp_path)
+         weather_servers = [s for s in servers if s.name == "weather"]
+@@ -763,7 +790,7 @@ class TestResolveName:
+     @pytest.fixture(autouse=True)
+     def _isolate_scanners(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+         """Suppress scanners that read real user configs and confine walks to tmp_path."""
+-        _suppress_user_scanners(monkeypatch)
++        _suppress_user_scanners(monkeypatch, tmp_path)
+         monkeypatch.setattr("fastmcp.cli.discovery.Path.home", lambda: tmp_path)
+ 
+     def test_unique_match(self, tmp_path: Path):
+@@ -828,7 +855,7 @@ class TestResolveServerSpecNameFallback:
+     def test_bare_name_resolves(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+         config_path = tmp_path / "mcp.json"
+         _write_config(config_path, _STDIO_CONFIG)
+-        _suppress_user_scanners(monkeypatch)
++        _suppress_user_scanners(monkeypatch, tmp_path)
+         monkeypatch.setattr("fastmcp.cli.discovery.Path.home", lambda: tmp_path)
+ 
+         # Monkeypatch resolve_name in client module to use our tmp_path

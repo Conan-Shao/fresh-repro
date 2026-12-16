@@ -1,0 +1,8 @@
+{
+ "number": 9163,
+ "title": "SQLite RANDOM() becomes a fractional value instead of a signed integer in DuckDB",
+ "body": "SQLite RANDOM() returns a signed integer. SQLGlot translates it to DuckDB RANDOM(), which returns a fraction between 0 and 1; this changes numeric filters and calculations.\n\n```python\nimport sqlite3\nimport duckdb\nimport sqlglot\n\nquery = 'SELECT RANDOM()'\ngenerated = sqlglot.transpile(query, read='sqlite', write='duckdb')[0]\nprint(generated)  # SELECT RANDOM()\nprint(sqlite3.connect(':memory:').execute(query).fetchone())\nprint(duckdb.sql(generated).fetchone())\n```\n\nExample observed results: SQLite `(-8200947398343648581,)`; DuckDB `(0.2911104518978831,)`. The random values themselves are not expected to match, but the return type and range should be preserved.\n\n[SQLite documents](https://www.sqlite.org/lang_corefunc.html#random) signed integer results from -9223372036854775807 through +9223372036854775807, excluding INT64_MIN. DuckDB's native RANDOM() instead produces a fractional DOUBLE. Reproduced on main 3194cf8 with SQLite 3.50.4 and DuckDB 2.0.0.\n\nThis affects expressions such as negative-value filters or integer calculations that consume RANDOM(). Medium functional impact is our assessment, not an upstream severity label. A proposed fix records SQLite's integer bounds and generates an integer-valued DuckDB expression rather than a fractional call.\n\nAI assistance: OpenAI Codex (GPT-6) assisted investigation, implementation and testing. The opening problem description was supplied by the contributor.\r\n",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9163",
+ "labels": [],
+ "created_at": "2026-11-16T20:41:39Z"
+}

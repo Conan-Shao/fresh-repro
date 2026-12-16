@@ -1,0 +1,277 @@
+diff --git a/sqlglot/expressions/array.py b/sqlglot/expressions/array.py
+index cbd43b849d..a2e785c107 100644
+--- a/sqlglot/expressions/array.py
++++ b/sqlglot/expressions/array.py
+@@ -289,6 +289,7 @@ class Unnest(Expression, Func, UDTF):
+         "expressions": True,
+         "alias": False,
+         "offset": False,
++        "offset_base": False,
+         "explode_array": False,
+     }
+ 
+diff --git a/sqlglot/generators/databricks.py b/sqlglot/generators/databricks.py
+index 4550f7e11a..b4155db4b3 100644
+--- a/sqlglot/generators/databricks.py
++++ b/sqlglot/generators/databricks.py
+@@ -52,7 +52,6 @@ class DatabricksGenerator(SparkGenerator):
+             exp.Select: transforms.preprocess(
+                 [
+                     transforms.eliminate_distinct_on,
+-                    transforms.unnest_to_explode,
+                     transforms.any_to_exists,
+                 ]
+             ),
+@@ -68,6 +67,7 @@ class DatabricksGenerator(SparkGenerator):
+             exp.CurrentCatalog: lambda *_: "CURRENT_CATALOG()",
+             exp.RegexpLike: None,
+             exp.TryCast: None,
++            exp.Unnest: None,
+             exp.RegrAvgx: lambda self, e: self._regr_sql(e),
+             exp.RegrSxx: lambda self, e: self._regr_sql(e),
+             exp.RegrSyy: lambda self, e: self._regr_sql(e),
+@@ -80,6 +80,58 @@ class DatabricksGenerator(SparkGenerator):
+         exp.DType.NULL: "VOID",
+     }
+ 
++    def unnest_sql(self, expression: exp.Unnest) -> str:
++        alias = expression.args.get("alias")
++        offset = expression.args.get("offset")
++        multiple = len(expression.expressions) > 1
++        this = (
++            exp.ArraysZip(expressions=expression.expressions)
++            if multiple
++            else expression.expressions[0]
++        )
++        if isinstance(this, exp.ExplodingGenerateSeries):
++            this = exp.GenerateSeries(**this.args)
++
++        table: exp.Expr
++        if offset:
++            offset = (
++                offset if isinstance(offset, exp.Identifier) else exp.to_identifier("ordinality")
++            )
++            position: exp.Expr = exp.column("pos")
++            if expression.args.get("offset_base") != 0:
++                position = exp.cast(position, exp.DType.BIGINT) + 1
++
++            table = (
++                exp.select(
++                    exp.column(exp.Star(), "col")
++                    if multiple
++                    else exp.Star(except_=[exp.column("pos")]),
++                    exp.alias_(position, offset),
++                )
++                .from_(exp.Table(this=exp.Posexplode(this=this)))
++                .subquery()
++            )
++            if alias and alias.columns:
++                alias.append("columns", offset)
++        else:
++            table = exp.Table(this=(exp.Inline if multiple else exp.Explode)(this=this))
++
++        if alias:
++            if alias.columns and not alias.this:
++                alias.set("this", exp.to_identifier(self._next_name()))
++            table.set("alias", alias)
++
++        if isinstance(expression.parent, exp.Join):
++            table = exp.Lateral(this=table)
++
++        return self.sql(table)
++
++    def lateral_sql(self, expression: exp.Lateral) -> str:
++        if isinstance(expression.this, exp.Unnest):
++            expression.this.set("alias", expression.args.pop("alias", None))
++
++        return super().lateral_sql(expression)
++
+     def datatype_sql(self, expression: exp.DataType) -> str:
+         # Databricks only supports a timestamp precision of 6 (microseconds) or 7 to 9
+         # (nanoseconds), so drop any other precision it would reject, e.g. TIMESTAMP(0)
+diff --git a/sqlglot/parser.py b/sqlglot/parser.py
+index 474051b324..366a88ade0 100644
+--- a/sqlglot/parser.py
++++ b/sqlglot/parser.py
+@@ -5415,6 +5415,7 @@ def _parse_unnest(self, with_alias: bool = True) -> exp.Unnest | None:
+ 
+         expressions = self._parse_wrapped_csv(self._parse_equality)
+         offset: bool | exp.Expr = self._match_pair(TokenType.WITH, TokenType.ORDINALITY)
++        offset_base = None
+ 
+         alias = self._parse_table_alias() if with_alias else None
+ 
+@@ -5431,12 +5432,15 @@ def _parse_unnest(self, with_alias: bool = True) -> exp.Unnest | None:
+                 offset = columns.pop()
+ 
+         if not offset and self._match_pair(TokenType.WITH, TokenType.OFFSET):
++            offset_base = 0
+             self._match(TokenType.ALIAS)
+             offset = self._parse_id_var(
+                 any_token=False, tokens=self.UNNEST_OFFSET_ALIAS_TOKENS
+             ) or exp.to_identifier("offset")
+ 
+-        return self.expression(exp.Unnest(expressions=expressions, alias=alias, offset=offset))
++        return self.expression(
++            exp.Unnest(expressions=expressions, alias=alias, offset=offset, offset_base=offset_base)
++        )
+ 
+     def _parse_derived_table_values(self, allow_value_synonym: bool = False) -> exp.Values | None:
+         is_derived = self._match_pair(TokenType.L_PAREN, TokenType.VALUES)
+diff --git a/tests/dialects/test_bigquery.py b/tests/dialects/test_bigquery.py
+index c568bfa487..7204417f94 100644
+--- a/tests/dialects/test_bigquery.py
++++ b/tests/dialects/test_bigquery.py
+@@ -3768,7 +3768,7 @@ def test_unnest_with_offset(self):
+                     "hive": f"SELECT * FROM tbl LATERAL VIEW POSEXPLODE(col) AS {alias}, ref",
+                     "spark2": f"SELECT * FROM tbl LATERAL VIEW POSEXPLODE(col) AS {alias}, ref",
+                     "spark": f"SELECT * FROM tbl LATERAL VIEW POSEXPLODE(col) AS {alias}, ref",
+-                    "databricks": f"SELECT * FROM tbl LATERAL VIEW POSEXPLODE(col) AS {alias}, ref",
++                    "databricks": f"SELECT * FROM tbl CROSS JOIN LATERAL (SELECT * EXCEPT (pos), pos AS {alias} FROM POSEXPLODE(col)) AS _t0(ref, {alias})",
+                 },
+             )
+ 
+diff --git a/tests/dialects/test_databricks.py b/tests/dialects/test_databricks.py
+index ddf723c0b5..28ecd30ff0 100644
+--- a/tests/dialects/test_databricks.py
++++ b/tests/dialects/test_databricks.py
+@@ -6,6 +6,104 @@
+ class TestDatabricks(Validator):
+     dialect = "databricks"
+ 
++    def test_unnest(self):
++        self.validate_all(
++            "SELECT b.name, t.id FROM a CROSS JOIN LATERAL EXPLODE(a.ids) AS t(id) "
++            "JOIN b ON b.id = t.id",
++            read={
++                "trino": "SELECT b.name, t.id FROM a CROSS JOIN UNNEST(a.ids) AS t(id) "
++                "JOIN b ON b.id = t.id",
++            },
++        )
++        self.validate_all(
++            "SELECT a.k, t.x FROM a LEFT JOIN LATERAL EXPLODE(a.arr) AS t(x) ON TRUE",
++            read={"trino": "SELECT a.k, t.x FROM a LEFT JOIN UNNEST(a.arr) AS t(x) ON TRUE"},
++        )
++        self.validate_all(
++            "SELECT s.x FROM a CROSS JOIN LATERAL EXPLODE(a.arrays) AS t(arr) "
++            "CROSS JOIN LATERAL EXPLODE(t.arr) AS s(x)",
++            read={
++                "trino": "SELECT s.x FROM a CROSS JOIN UNNEST(a.arrays) AS t(arr) "
++                "CROSS JOIN UNNEST(t.arr) AS s(x)",
++            },
++        )
++        self.validate_all(
++            "SELECT * FROM INLINE(ARRAYS_ZIP(ARRAY(1, 2), ARRAY(3))) AS t(x, y)",
++            read={"trino": "SELECT * FROM UNNEST(ARRAY[1, 2], ARRAY[3]) AS t(x, y)"},
++        )
++
++    def test_unnest_with_ordinality(self):
++        for join in ("CROSS JOIN", "LEFT JOIN"):
++            on = " ON TRUE" if join == "LEFT JOIN" else ""
++            with self.subTest(join=join):
++                sql = f"SELECT t.* FROM a {join} UNNEST(a.arr) WITH ORDINALITY AS t(x, n){on}"
++                self.validate_all(
++                    f"SELECT t.* FROM a {join} LATERAL (SELECT * EXCEPT (pos), "
++                    f"CAST(pos AS BIGINT) + 1 AS n FROM POSEXPLODE(a.arr)) AS t(x, n){on}",
++                    read={"trino": sql, "presto": sql},
++                )
++
++        self.validate_all(
++            "SELECT t.n, COUNT(*) FROM a CROSS JOIN LATERAL (SELECT * EXCEPT (pos), "
++            "CAST(pos AS BIGINT) + 1 AS n FROM POSEXPLODE(a.arr)) AS t(x, n) "
++            "JOIN b ON b.id = t.n WHERE t.n = 1 GROUP BY t.n HAVING t.n > 0 ORDER BY t.n NULLS LAST",
++            read={
++                "trino": "SELECT t.n, COUNT(*) FROM a CROSS JOIN UNNEST(a.arr) "
++                "WITH ORDINALITY AS t(x, n) JOIN b ON b.id = t.n "
++                "WHERE t.n = 1 GROUP BY t.n HAVING t.n > 0 ORDER BY t.n",
++            },
++        )
++        self.validate_all(
++            "SELECT n, (SELECT n FROM b) AS other_n FROM a CROSS JOIN LATERAL "
++            "(SELECT * EXCEPT (pos), CAST(pos AS BIGINT) + 1 AS n FROM POSEXPLODE(a.arr)) AS t(x, n)",
++            read={
++                "trino": "SELECT n, (SELECT n FROM b) AS other_n FROM a "
++                "CROSS JOIN UNNEST(a.arr) WITH ORDINALITY AS t(x, n)",
++            },
++        )
++        self.validate_all(
++            "SELECT * FROM a CROSS JOIN LATERAL (SELECT * EXCEPT (pos), "
++            "CAST(pos AS BIGINT) + 1 AS n FROM POSEXPLODE(a.arr)) AS t(x, n)",
++            read={
++                "postgres": "SELECT * FROM a CROSS JOIN LATERAL UNNEST(a.arr) "
++                "WITH ORDINALITY AS t(x, n)",
++            },
++        )
++        self.validate_all(
++            "SELECT * FROM (SELECT * EXCEPT (pos), CAST(pos AS BIGINT) + 1 AS n "
++            "FROM POSEXPLODE(ARRAY(10, 20))) AS t(x, n)",
++            read={"trino": "SELECT * FROM UNNEST(ARRAY[10, 20]) WITH ORDINALITY AS t(x, n)"},
++        )
++        self.validate_all(
++            "SELECT * FROM (SELECT col.*, CAST(pos AS BIGINT) + 1 AS n "
++            "FROM POSEXPLODE(ARRAYS_ZIP(ARRAY(1, 2), ARRAY(3)))) AS t(x, y, n)",
++            read={
++                "trino": "SELECT * FROM UNNEST(ARRAY[1, 2], ARRAY[3]) "
++                "WITH ORDINALITY AS t(x, y, n)",
++            },
++        )
++        self.validate_all(
++            "SELECT * FROM (SELECT * EXCEPT (pos), CAST(pos AS BIGINT) + 1 AS n "
++            "FROM POSEXPLODE(MAP_FROM_ARRAYS(ARRAY(1), ARRAY(10)))) AS t(k, v, n)",
++            read={
++                "trino": "SELECT * FROM UNNEST(MAP(ARRAY[1], ARRAY[10])) "
++                "WITH ORDINALITY AS t(k, v, n)",
++            },
++        )
++        self.validate_all(
++            "SELECT * FROM (SELECT * EXCEPT (pos), CAST(pos AS BIGINT) + 1 AS ordinality "
++            "FROM POSEXPLODE(ARRAY(10, 20)))",
++            read={"trino": "SELECT * FROM UNNEST(ARRAY[10, 20]) WITH ORDINALITY"},
++        )
++        self.validate_all(
++            "SELECT `t`.`n` FROM a CROSS JOIN LATERAL (SELECT * EXCEPT (pos), "
++            "CAST(pos AS BIGINT) + 1 AS `n` FROM POSEXPLODE(a.arr)) AS `t`(`x`, `n`)",
++            read={
++                "trino": 'SELECT "t"."n" FROM a CROSS JOIN UNNEST(a.arr) '
++                'WITH ORDINALITY AS "t"("x", "n")',
++            },
++        )
++
+     def test_timestamp_without_time_zone(self):
+         expression = self.parse_one("TIMESTAMP WITHOUT TIME ZONE", into=exp.DataType)
+         self.assertEqual(expression.this, exp.DType.TIMESTAMPNTZ)
+diff --git a/tests/dialects/test_dialect.py b/tests/dialects/test_dialect.py
+index 894a6da635..43c8ee0612 100644
+--- a/tests/dialects/test_dialect.py
++++ b/tests/dialects/test_dialect.py
+@@ -2338,7 +2338,7 @@ def test_cross_join(self):
+                 "presto": "SELECT a FROM x CROSS JOIN UNNEST(y) WITH ORDINALITY AS t(a)",
+                 "spark2": "SELECT a FROM x LATERAL VIEW POSEXPLODE(y) t AS pos, a",
+                 "spark": "SELECT a FROM x LATERAL VIEW POSEXPLODE(y) t AS pos, a",
+-                "databricks": "SELECT a FROM x LATERAL VIEW POSEXPLODE(y) t AS pos, a",
++                "databricks": "SELECT a FROM x CROSS JOIN LATERAL (SELECT * EXCEPT (pos), CAST(pos AS BIGINT) + 1 AS ordinality FROM POSEXPLODE(y)) AS t(a, ordinality)",
+             },
+         )
+ 
+@@ -2348,7 +2348,7 @@ def test_cross_join(self):
+             write={
+                 "presto": "SELECT * FROM x CROSS JOIN UNNEST(y) AS t",
+                 "spark": UnsupportedError,
+-                "databricks": UnsupportedError,
++                "databricks": "SELECT * FROM x CROSS JOIN LATERAL EXPLODE(y) AS t",
+             },
+         )
+ 
+diff --git a/tests/dialects/test_starrocks.py b/tests/dialects/test_starrocks.py
+index ab2a69204b..166021a1d9 100644
+--- a/tests/dialects/test_starrocks.py
++++ b/tests/dialects/test_starrocks.py
+@@ -380,7 +380,7 @@ def test_unnest(self):
+             write={
+                 "postgres": "SELECT id, t.type, t.scores FROM example_table, UNNEST(SPLIT(type, ';'), scores) AS t(type, scores)",
+                 "spark": r"""SELECT id, t.type, t.scores FROM example_table LATERAL VIEW INLINE(ARRAYS_ZIP(SPLIT(type, CONCAT('\\Q', ';', '\\E')), scores)) t AS type, scores""",
+-                "databricks": r"""SELECT id, t.type, t.scores FROM example_table LATERAL VIEW INLINE(ARRAYS_ZIP(SPLIT(type, CONCAT('\\Q', ';', '\\E')), scores)) t AS type, scores""",
++                "databricks": r"""SELECT id, t.type, t.scores FROM example_table, LATERAL INLINE(ARRAYS_ZIP(SPLIT(type, CONCAT('\\Q', ';', '\\E')), scores)) AS t(type, scores)""",
+                 "starrocks": r"""SELECT id, t.type, t.scores FROM example_table, UNNEST(SPLIT(type, ';'), scores) AS t(type, scores)""",
+                 "hive": UnsupportedError,
+             },

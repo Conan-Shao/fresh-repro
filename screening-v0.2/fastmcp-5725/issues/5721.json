@@ -1,0 +1,31 @@
+{
+ "number": 5721,
+ "title": "Client.call_tool(name, version=...) validates the result against the highest version's output schema",
+ "body": "### Summary\n\n`Client.call_tool(name, version=...)` asks the server for a specific version, but the result is then validated and hydrated against the **highest** version's output schema. Calling any version whose return shape differs from the highest fails:\n\n```\nRuntimeError: Invalid structured content returned by tool value: 7 is not of type 'string'\n```\n\nThe error blames the tool for content that is valid for the version that actually ran. When the highest version's schema happens to accept the older version's JSON, the same root cause instead produces no exception and `.data` is silently `None`.\n\n### Reproduction\n\n```python\nimport asyncio\nfrom fastmcp import Client, FastMCP\n\nserver = FastMCP(\"srv\")\n\n# control: both versions return the same type -> pinning works\n@server.tool(name=\"same\", version=\"1.0\")\ndef same_v1() -> int:\n    return 7\n\n@server.tool(name=\"same\", version=\"2.0\")\ndef same_v2() -> int:\n    return 8\n\n# the case: the versions differ in what they return\n@server.tool(name=\"value\", version=\"1.0\")\ndef value_v1() -> int:\n    return 7\n\n@server.tool(name=\"value\", version=\"2.0\")\ndef value_v2() -> str:\n    return \"hello\"\n\n\nasync def main():\n    async with Client(server) as client:\n        print(\"same@1.0  ->\", repr((await client.call_tool(\"same\", version=\"1.0\")).data))\n        print(\"value@1.0 ->\", repr((await client.call_tool(\"value\", version=\"1.0\")).data))\n\n\nasyncio.run(main())\n```\n\nObserved:\n\n```\nsame@1.0  -> 7\nvalue@1.0 -> RuntimeError: Invalid structured content returned by tool value: 7 is not of type 'string'\n\nFailed validating 'type' in schema['properties']['result']:\n    {'type': 'string'}\n\nOn instance['result']:\n    7\n```\n\nTraceback: `client/mixins/tools.py::call_tool` → `_retry` → `session.call_tool` → `mcp/client/session.py::validate_tool_result`. Reproduces with `mode=\"auto\"` (2026-07-28) and `mode=\"legacy\"` (2025-11-25).\n\n**Second manifestation, no exception.** When the highest version's schema accepts the older version's JSON but the declared type does not, the call succeeds and `.data` is silently `None`:\n\n```python\n@server.tool(name=\"shape\", version=\"1.0\")\ndef shape_v1() -> int:\n    return 7\n\n@server.tool(name=\"shape\", version=\"2.0\")\ndef shape_v2() -> dict:\n    return {\"a\": 1}\n```\n\n```\nshape@1.0     -> data = None            (structured_content = {'result': 7})\nshape@highest -> data = {'a': 1}\n```\n\nwith only a client-side log line:\n\n```\nERROR [Client-...] Error parsing structured content: 1 validation error for dict[str,any]\n  Input should be a valid dictionary [type=dict_type, input_value=7, input_type=int]\n```\n\n### Expected\n\n`call_tool(\"value\", version=\"1.0\")` returns the v1 result. The docs shipped with 4.1.0 state this directly (`docs/servers/versioning.mdx`, \"### FastMCP Client\"):\n\n> The FastMCP client's `call_tool`, `read_resource`, and `get_prompt` methods accept an optional `version` parameter. When specified, the server executes that exact version instead of the highest.\n\nand show a version-pinned call as an ordinary working call.\n\n### Cause\n\n`client/mixins/tools.py:274` hands the result parser a session-level cache keyed by tool **name**:\n\n```python\ntool_output_schemas=self.session._tool_output_schemas,\n```\n\nand the lookup that drives both wrap-detection and type validation is `tool_output_schemas.get(name)` (lines 387-410), with no version component. `list_tools` deduplicates by identifier, so that cache only ever holds the highest version's schema, and the result of the requested version is validated against a schema that does not describe it.\n\n`read_resource` / `get_prompt` with `version=` are unaffected (they do no output-schema validation), and pinning works when the versions differ only in their *input* schemas, so this is specific to the output-schema path.\n\n### Environment\n\nFastMCP 4.1.0 (PyPI), Python 3.14.7, Windows 11. The same code is on `main` at the time of writing — `client/mixins/tools.py:274` and `:387-410` are identical there.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5721",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-13T14:10:11Z"
+}

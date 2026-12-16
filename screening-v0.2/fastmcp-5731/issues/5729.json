@@ -1,0 +1,31 @@
+{
+ "number": 5729,
+ "title": "x-unsupported-pattern is dropped when a string schema sets a `format`",
+ "body": "### Summary\n\nWhen a string schema's `pattern` cannot be compiled by Pydantic, the module drops it and promises to keep it visible:\n\n```\n3. The original pattern is preserved in the type metadata as\n   `x-unsupported-pattern` (visible via `TypeAdapter(T).json_schema()`).\n```\n\nThat holds for a plain string, but a string whose `format` maps to another Python type returns by a different path and loses the marker.\n\n### Reproduction\n\n```python\nimport json\nimport warnings\n\nfrom pydantic import TypeAdapter\n\nfrom fastmcp.utilities.json_schema_type import json_schema_to_type\n\nwith warnings.catch_warnings():\n    warnings.simplefilter(\"ignore\")\n    plain = json_schema_to_type({\"type\": \"string\", \"pattern\": \"(?!x)\"})\n    fmted = json_schema_to_type(\n        {\"type\": \"string\", \"format\": \"uuid\", \"pattern\": \"(?!x)\"}\n    )\n\nprint(\"no format :\", json.dumps(TypeAdapter(plain).json_schema()))\nprint(\"with fmt  :\", json.dumps(TypeAdapter(fmted).json_schema()))\n```\n\nObserved:\n\n```\nno format : {\"type\": \"string\", \"x-unsupported-pattern\": \"(?!x)\"}\nwith fmt  : {\"format\": \"uuid\", \"type\": \"string\"}\n```\n\nExpected: the second line also carries `\"x-unsupported-pattern\": \"(?!x)\"`.\n\nThe other degrade promises do hold on that path: the `UserWarning` is emitted, and `minLength` / `maxLength` / a supported `pattern` are still enforced.\n\n### Cause\n\n`utilities/json_schema_type.py`, `_create_string_type` (lines 455-478). The graceful path builds the marker into `annotated`:\n\n```python\npattern_field = Field(json_schema_extra={\"x-unsupported-pattern\": pattern})\nif constraints:\n    annotated = Annotated[str, StringConstraints(**constraints), pattern_field]\nelse:\n    annotated = Annotated[str, pattern_field]\n```\n\nbut then returns by two routes, and only one of them is `annotated`:\n\n```python\nif base is str:\n    return annotated\nreturn _constrain_raw_string(base, **constraints)\n```\n\n`base` is `FORMAT_TYPES.get(fmt, str)`, so any `format` that maps to a type — `date-time`, `date`, `time`, `duration`, `uuid`, `email`, `uri`, `json` — takes the second route and the marker is discarded.\n\n### Impact\n\n`x-unsupported-pattern` exists so a consumer can see that a schema's `pattern` was silently dropped rather than enforced. For format-typed strings — the common case in real tool schemas (uuid, date-time, email) — the marker is missing, so a client or middleware auditing schemas for dropped validation cannot tell, and the module's own four-point contract does not hold.\n\n### Environment\n\nFastMCP 4.1.0 (PyPI), Python 3.14.7, Windows 11. The same code is on `main` at the time of writing.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5729",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11739863688,
+   "node_id": "LA_kwDONWxnec8AAAACu8AaiA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/low-priority",
+   "name": "low-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-13T16:34:05Z"
+}

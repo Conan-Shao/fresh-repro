@@ -1,0 +1,20 @@
+{
+ "number": 6721,
+ "title": "Release draft check rejects a diff read that stops at its final newline",
+ "body": "The Release Draft workflow refused to update the draft for #6710 and #6714 with \"Claude did not completely read all prepared artifacts; refusing to update the draft.\" on both attempts, although the analysis had read every line of the prepared diff.\n\n`scripts/validate_release_draft_analysis.py` requires the Read ranges to cover `totalLines`, and Read counts the empty text after a file's final newline as one more line (a 230-line `pr.diff` reports `totalLines: 231`). When the first 500-line page of the diff is over the Read token limit, the analysis reads it again in pages sized from the line count the analysis context gives, which end at the last real line, so the empty last line stays \"unread\" and the check fails closed.\n\nExpected: pages that end at the last line before the final newline count as a complete read; any other gap still fails closed.\n",
+ "html_url": "https://github.com/datamodel-code-generator/datamodel-code-generator/issues/6721",
+ "labels": [
+  {
+   "id": 1381673233,
+   "node_id": "MDU6TGFiZWwxMzgxNjczMjMz",
+   "url": "https://api.github.com/repos/datamodel-code-generator/datamodel-code-generator/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-11T07:46:03Z"
+}

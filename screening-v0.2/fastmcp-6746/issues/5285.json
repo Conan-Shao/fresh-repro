@@ -1,0 +1,31 @@
+{
+ "number": 5285,
+ "title": "ResponseLimitingMiddleware returns responses larger than max_size",
+ "body": "### What happened?\n\nWith ResponseLimitingMiddleware(max_size=1000), responses over the limit get truncated, but the truncated response still serializes to more than max_size. A plain-ASCII response comes out at ~1.2× the limit; escape-heavy content (quotes, control characters) reaches ~5.7×.\n\nI expected the truncated response to fit within max_size.\n\nOne non-obvious detail in case it helps: the middleware decides whether to truncate using the serialized size (len(pydantic_core.to_json(result))), but after truncating it only bounds the text block — so the two sizes disagree.\n\n### Example Code\n\n```Python\nimport asyncio\nimport pydantic_core\nfrom fastmcp import FastMCP, Client\nfrom fastmcp.server.middleware.response_limiting import ResponseLimitingMiddleware\n\nMAX = 1000\n\nasync def check(label, payload):\n    mcp = FastMCP(\"t\")\n    mcp.add_middleware(ResponseLimitingMiddleware(max_size=MAX))\n\n    @mcp.tool\n    def emit() -> str:\n        return payload\n\n    async with Client(mcp) as c:\n        r = await c.call_tool(\"emit\", {})\n\n    # same measure the middleware uses to decide whether to truncate\n    size = len(pydantic_core.to_json(r, fallback=str))\n    print(f\"{label:<20} serialized={size:>6} (max_size={MAX})\")\n\nasync def main():\n    await check(\"plain ASCII\", \"A\" * 10_000)\n    await check(\"control char\", \"\\x01\" * 10_000)\n\nasyncio.run(main())\n\nOutput\nplain ASCII          serialized=  1187 (max_size=1000)\ncontrol char         serialized=  5737 (max_size=1000)\n```\n\n### Version Information\n\n```Text\nFastMCP version:     4.0.10\nMCP version:         2.2.0\nPython version:      3.10.21\nPlatform:            Linux-6.8.0-124-generic-x86_64-with-glibc2.35\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5285",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-09-26T14:23:04Z"
+}

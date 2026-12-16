@@ -1,0 +1,42 @@
+{
+ "number": 6037,
+ "title": "OAuthProxy: no refresh-token reuse detection",
+ "body": "OAuth 2.1 (draft-ietf-oauth-v2-1, section 4.3.1) recommends that an authorization server that rotates refresh tokens revoke the token family when an already used refresh token is presented again, since it may have been stolen. `OAuthProxy` rotates client refresh tokens, but it answers a reused one only with `invalid_grant` and leaves the newer tokens valid (fastmcp 4.1.2).\n\nRelated: #4265 and #4901 (grace window for concurrent refreshes). A grace window and reuse detection can coexist: a reuse within the window is a duplicate; after it, it is a replay.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6037",
+ "labels": [
+  {
+   "id": 7818657029,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc9BQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/enhancement",
+   "name": "enhancement",
+   "color": "C2E0C6",
+   "default": true,
+   "description": "Improvement to existing functionality. For issues and smaller PR improvements.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10434063695,
+   "node_id": "LA_kwDONWxnec8AAAACbestTw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/security",
+   "name": "security",
+   "color": "d73a4a",
+   "default": false,
+   "description": "Security fixes: input validation, SSRF/LFI prevention, auth hardening, injection defenses.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-26T01:20:42Z"
+}

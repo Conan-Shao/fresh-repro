@@ -1,0 +1,424 @@
+diff --git a/docs/servers/transforms/namespace.mdx b/docs/servers/transforms/namespace.mdx
+index fbe6e71846..c1d012a4ff 100644
+--- a/docs/servers/transforms/namespace.mdx
++++ b/docs/servers/transforms/namespace.mdx
+@@ -20,6 +20,8 @@ Tools and prompts receive an underscore-separated prefix. Resources and template
+ | Resource | `data://info` | `data://api/info` |
+ | Template | `data://{id}` | `data://api/{id}` |
+ 
++Resource links that a namespaced tool returns get the same URI prefix, so a client can read a returned link through the server that returned it. A tool on a server mounted with `namespace="api"` that returns a `ResourceLink` to `data://info` reaches the client as a link to `data://api/info`. Every `scheme://` link is rewritten this way, including URLs the server doesn't serve, so a namespaced tool's link to `https://example.com/x` becomes `https://api/example.com/x`. Return an external URL as text if it must reach the client unchanged.
++
+ The most common use is through the `mount()` method's `namespace` parameter.
+ 
+ ```python
+diff --git a/fastmcp_slim/fastmcp/server/server.py b/fastmcp_slim/fastmcp/server/server.py
+index a03e7685a3..f3074c4195 100644
+--- a/fastmcp_slim/fastmcp/server/server.py
++++ b/fastmcp_slim/fastmcp/server/server.py
+@@ -1711,7 +1711,8 @@ async def call_tool(
+                     raise NotFoundError(f"Unknown tool: {name!r}")
+                 span.set_attributes(tool.get_span_attributes())
+                 try:
+-                    return await tool._run(arguments or {})
++                    result = await tool._run(arguments or {})
++                    return tool._apply_result_transforms(result)
+                 except ValidationError as e:
+                     cause = e.__cause__
+                     if isinstance(cause, PydanticValidationError):
+diff --git a/fastmcp_slim/fastmcp/server/transforms/namespace.py b/fastmcp_slim/fastmcp/server/transforms/namespace.py
+index 5782999e29..4d1f7b6d7b 100644
+--- a/fastmcp_slim/fastmcp/server/transforms/namespace.py
++++ b/fastmcp_slim/fastmcp/server/transforms/namespace.py
+@@ -6,6 +6,8 @@
+ from collections.abc import Sequence
+ from typing import TYPE_CHECKING
+ 
++import mcp_types
++
+ from fastmcp.server.transforms import (
+     GetPromptNext,
+     GetResourceNext,
+@@ -13,6 +15,7 @@
+     GetToolNext,
+     Transform,
+ )
++from fastmcp.tools.base import InputRequiredToolResult, ToolResult
+ from fastmcp.utilities.versions import VersionSpec
+ 
+ if TYPE_CHECKING:
+@@ -92,6 +95,30 @@ def _reverse_uri(self, uri: str) -> str | None:
+         # alone and it is listed unprefixed. Reverse it to itself to match.
+         return uri
+ 
++    def _transform_tool_result(self, result: ToolResult) -> ToolResult:
++        """Project resource links returned by a tool into this namespace."""
++        if isinstance(result, InputRequiredToolResult):
++            return result
++
++        content = [
++            mcp_types.ResourceLink.model_validate(
++                {
++                    **block.model_dump(mode="python", by_alias=True),
++                    "uri": self._transform_uri(str(block.uri)),
++                }
++            )
++            if isinstance(block, mcp_types.ResourceLink)
++            else block
++            for block in result.content
++        ]
++        if content == result.content:
++            return result
++
++        # Copy rather than rebuild so the result keeps its concrete type (a
++        # proxied `RawStructuredToolResult` may carry non-object structured
++        # content) and any preserved wire result.
++        return result.model_copy(update={"content": content})
++
+     # -------------------------------------------------------------------------
+     # Tools
+     # -------------------------------------------------------------------------
+@@ -99,7 +126,10 @@ def _reverse_uri(self, uri: str) -> str | None:
+     async def list_tools(self, tools: Sequence[Tool]) -> Sequence[Tool]:
+         """Prefix tool names with namespace."""
+         return [
+-            t.model_copy(update={"name": self._transform_name(t.name)}) for t in tools
++            t.model_copy(
++                update={"name": self._transform_name(t.name)}
++            )._with_result_transform(self._transform_tool_result)
++            for t in tools
+         ]
+ 
+     async def get_tool(
+@@ -111,7 +141,9 @@ async def get_tool(
+             return None
+         tool = await call_next(original, version=version)
+         if tool:
+-            return tool.model_copy(update={"name": name})
++            return tool.model_copy(update={"name": name})._with_result_transform(
++                self._transform_tool_result
++            )
+         return None
+ 
+     # -------------------------------------------------------------------------
+diff --git a/fastmcp_slim/fastmcp/tools/base.py b/fastmcp_slim/fastmcp/tools/base.py
+index 1f23e931f3..5436bc831d 100644
+--- a/fastmcp_slim/fastmcp/tools/base.py
++++ b/fastmcp_slim/fastmcp/tools/base.py
+@@ -336,6 +336,9 @@ class Tool(FastMCPComponent):
+     """Internal tool registration info."""
+ 
+     KEY_PREFIX: ClassVar[str] = "tool"
++    _result_transforms: tuple[Callable[[ToolResult], ToolResult], ...] = PrivateAttr(
++        default=()
++    )
+ 
+     return_type: Annotated[SkipJsonSchema[Any], Field(exclude=True)] = None
+     parameters: Annotated[
+@@ -579,6 +582,20 @@ def _mark_non_object_result(self, result: ToolResult) -> ToolResult:
+             is_error=result.is_error,
+         )
+ 
++    def _with_result_transform(
++        self, transform: Callable[[ToolResult], ToolResult]
++    ) -> Tool:
++        """Copy this tool and append a result transform."""
++        tool = self.model_copy()
++        tool._result_transforms = (*self._result_transforms, transform)
++        return tool
++
++    def _apply_result_transforms(self, result: ToolResult) -> ToolResult:
++        """Apply result transforms in the same order as component transforms."""
++        for transform in self._result_transforms:
++            result = transform(result)
++        return result
++
+     @classmethod
+     def from_tool(
+         cls,
+diff --git a/fastmcp_slim/fastmcp/tools/tool_transform.py b/fastmcp_slim/fastmcp/tools/tool_transform.py
+index bbcb7b41f2..66c3169380 100644
+--- a/fastmcp_slim/fastmcp/tools/tool_transform.py
++++ b/fastmcp_slim/fastmcp/tools/tool_transform.py
+@@ -773,6 +773,7 @@ async def custom_output(**kwargs) -> ToolResult:
+             task_config=tool.task_config,
+             execution=tool.execution,
+         )
++        transformed_tool._result_transforms = tool._result_transforms
+ 
+         return transformed_tool
+ 
+diff --git a/fastmcp_tasks/fastmcp_tasks/handlers.py b/fastmcp_tasks/fastmcp_tasks/handlers.py
+index 1029a4a43e..d6a92a99fb 100644
+--- a/fastmcp_tasks/fastmcp_tasks/handlers.py
++++ b/fastmcp_tasks/fastmcp_tasks/handlers.py
+@@ -208,7 +208,38 @@ async def _resolve_tool(server: FastMCP, task_key: str) -> Tool:
+     return tool
+ 
+ 
+-def _inline_result(tool: Tool, raw_value: Any) -> dict[str, Any]:
++async def _delegation_chain(tool: Tool) -> list[Tool]:
++    """The tool and each mounted child tool it delegates to, outermost first.
++
++    A foreground call applies each mount level's result transforms as the result
++    unwinds through the child servers' ``call_tool``. A task's raw value comes
++    from the innermost function and skips that unwinding, so the levels are
++    recovered here to apply the same transforms.
++    """
++    from fastmcp.server.providers.fastmcp_provider import FastMCPProviderTool
++    from fastmcp.tools.tool_transform import TransformedTool
++
++    chain = [tool]
++    while True:
++        # A TransformedTool already carries its parent's result transforms, so
++        # walk through it to the delegating tool without adding a level.
++        while isinstance(tool, TransformedTool):
++            tool = tool.parent_tool
++        if not (isinstance(tool, FastMCPProviderTool) and tool._original_name):
++            break
++        version = VersionSpec(eq=tool.version) if tool.version else None
++        try:
++            inner = await tool._server.get_tool(tool._original_name, version)
++        except NotFoundError:
++            break
++        if inner is None:
++            break
++        chain.append(inner)
++        tool = inner
++    return chain
++
++
++def _inline_result(chain: list[Tool], raw_value: Any) -> dict[str, Any]:
+     """Convert a completed task's raw return into an inlined CallToolResult dict.
+ 
+     A completed task should never carry an ``InputRequiredResult``: a function
+@@ -219,6 +250,7 @@ def _inline_result(tool: Tool, raw_value: Any) -> dict[str, Any]:
+     wrapper does not wrap (e.g. a base ``Tool``) returned one, which the task
+     path cannot drive — a safety net, not an expected path.
+     """
++    tool = chain[0]
+     if isinstance(raw_value, mcp_types.InputRequiredResult | InputRequiredToolResult):
+         raise MCPError(
+             code=mcp_types.INTERNAL_ERROR,
+@@ -232,9 +264,12 @@ def _inline_result(tool: Tool, raw_value: Any) -> dict[str, Any]:
+     # (end-and-reenter G2); use it directly so isError round-trips. A normal
+     # return is converted through the tool's own result coercion.
+     if isinstance(raw_value, ToolResult):
+-        mcp_result = raw_value.to_mcp_result()
++        tool_result = raw_value
+     else:
+-        mcp_result = tool.convert_result(raw_value).to_mcp_result()
++        tool_result = tool.convert_result(raw_value)
++    for level in reversed(chain):
++        tool_result = level._apply_result_transforms(tool_result)
++    mcp_result = tool_result.to_mcp_result()
+     if isinstance(mcp_result, mcp_types.CallToolResult):
+         call_tool_result = mcp_result
+     elif isinstance(mcp_result, tuple):
+@@ -300,7 +335,8 @@ def build(
+             return build("input_required", input_requests=outstanding)
+         raw_value = await execution.get_result(timeout=timedelta(seconds=0))
+         tool = await _resolve_tool(server, base_task_key)
+-        return build("completed", result=_inline_result(tool, raw_value))
++        chain = await _delegation_chain(tool)
++        return build("completed", result=_inline_result(chain, raw_value))
+ 
+     if execution.state == ExecutionState.FAILED:
+         message = "Task failed"
+diff --git a/tests/server/providers/test_transforming_provider.py b/tests/server/providers/test_transforming_provider.py
+index 4d6aa96b81..fd11f89eb6 100644
+--- a/tests/server/providers/test_transforming_provider.py
++++ b/tests/server/providers/test_transforming_provider.py
+@@ -1,11 +1,14 @@
+ """Tests for Namespace and ToolTransform."""
+ 
++import mcp_types
+ import pytest
+ 
+ from fastmcp import FastMCP
+ from fastmcp.client import Client
++from fastmcp.server import create_proxy
+ from fastmcp.server.providers import FastMCPProvider
+ from fastmcp.server.transforms import Namespace, ToolTransform
++from fastmcp.tools.base import RawStructuredToolResult, ToolResult
+ from fastmcp.tools.tool_transform import ToolTransformConfig
+ 
+ 
+@@ -81,6 +84,65 @@ def my_template(name: str) -> str:
+         assert len(transformed_templates) == 1
+         assert transformed_templates[0].uri_template == "resource://ns/{name}/data"
+ 
++    async def test_namespace_rewrites_resource_links_in_tool_results(self):
++        """Resource links returned by namespaced tools use the public URI."""
++        upstream = FastMCP("Upstream")
++
++        @upstream.resource("resource://data")
++        def data() -> str:
++            return "resource"
++
++        @upstream.tool
++        def get_link() -> ToolResult:
++            return ToolResult(
++                content=[
++                    mcp_types.TextContent(type="text", text="resource"),
++                    mcp_types.ResourceLink(
++                        name="data",
++                        uri="resource://data",
++                        mime_type="text/plain",
++                    ),
++                ],
++                structured_content={"source": "upstream"},
++                meta={"request_id": "123"},
++                is_error=True,
++            )
++
++        proxy = create_proxy(upstream)
++        proxy.add_transform(Namespace("ns"))
++
++        result = await proxy.call_tool("ns_get_link")
++        resources = await proxy.list_resources()
++
++        assert str(resources[0].uri) == "resource://ns/data"
++        assert result.content[0] == mcp_types.TextContent(type="text", text="resource")
++        resource_link = result.content[1]
++        assert resource_link == mcp_types.ResourceLink(
++            name="data",
++            uri="resource://ns/data",
++            mime_type="text/plain",
++        )
++        assert isinstance(resource_link, mcp_types.ResourceLink)
++        assert isinstance(resource_link.uri, str)
++        assert result.structured_content == {"source": "upstream"}
++        assert result.meta == {"request_id": "123"}
++        assert result.is_error
++
++    def test_namespace_resource_link_rewrite_keeps_raw_structured_result(self):
++        """A proxied non-object structured result keeps its type and value."""
++        result = RawStructuredToolResult(
++            content=[mcp_types.ResourceLink(name="data", uri="resource://data")],
++            structured_content=["a", "b"],
++        )
++
++        transformed = Namespace("ns")._transform_tool_result(result)
++
++        assert isinstance(transformed, RawStructuredToolResult)
++        assert transformed.structured_content == ["a", "b"]
++        assert transformed.content == [
++            mcp_types.ResourceLink(name="data", uri="resource://ns/data")
++        ]
++
+ 
+ class TestToolTransformRenames:
+     """Test ToolTransform renaming functionality."""
+@@ -290,8 +352,8 @@ async def test_stacked_transforms_are_callable(self):
+         sub = FastMCP("Sub")
+ 
+         @sub.tool
+-        def my_tool() -> str:
+-            return "success"
++        def my_tool() -> mcp_types.ResourceLink:
++            return mcp_types.ResourceLink(name="data", uri="resource://data")
+ 
+         main = FastMCP("Main")
+         provider = FastMCPProvider(sub)
+@@ -304,7 +366,9 @@ def my_tool() -> str:
+ 
+         async with Client(main) as client:
+             result = await client.call_tool("short", {})
+-            assert result.data == "success"
++            assert result.content[0] == mcp_types.ResourceLink(
++                name="data", uri="resource://ns/data"
++            )
+ 
+ 
+ class TestNoTransformation:
+diff --git a/tests/tasks/server/test_task_mount.py b/tests/tasks/server/test_task_mount.py
+index 8b8f4dae52..18891cc661 100644
+--- a/tests/tasks/server/test_task_mount.py
++++ b/tests/tasks/server/test_task_mount.py
+@@ -33,7 +33,9 @@
+ from fastmcp.server.dependencies import CurrentFastMCP
+ from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
+ from fastmcp.server.providers.proxy import ClientFactoryT, ProxyTool
++from fastmcp.server.transforms import ToolTransform
+ from fastmcp.tools.base import ToolResult
++from fastmcp.tools.tool_transform import ToolTransformConfig
+ from fastmcp.utilities.tasks import TaskConfig
+ from fastmcp_tasks import TasksExtension
+ from tests.tasks.task_helpers import (
+@@ -112,6 +114,76 @@ async def test_sync_only_mounted_tool_runs_synchronously(self, parent_server):
+             assert not hasattr(result, "task_id")
+             assert "child sync: hi" in result.content[0].text
+ 
++    async def test_namespaced_task_rewrites_resource_link_results(self):
++        child = FastMCP("child")
++
++        @child.tool(task=True)
++        async def linked_resource() -> mt.ResourceLink:
++            return mt.ResourceLink(name="data", uri="resource://data")
++
++        parent = FastMCP("parent")
++        parent.add_extension(TasksExtension())
++        parent.mount(child, namespace="child")
++
++        async with running_task_server(parent):
++            final = await wait_for_task(
++                parent,
++                (await submit_task(parent, "child_linked_resource", {})).task_id,
++            )
++
++        assert final.result is not None
++        assert final.result["content"][0]["uri"] == "resource://child/data"
++
++    async def test_nested_namespaced_task_rewrites_resource_link_results(self):
++        grandchild = FastMCP("grandchild")
++
++        @grandchild.tool(task=True)
++        async def linked_resource() -> mt.ResourceLink:
++            return mt.ResourceLink(name="data", uri="resource://data")
++
++        child = FastMCP("child")
++        child.mount(grandchild, namespace="gc")
++        parent = FastMCP("parent")
++        parent.add_extension(TasksExtension())
++        parent.mount(child, namespace="child")
++
++        async with running_task_server(parent):
++            final = await wait_for_task(
++                parent,
++                (await submit_task(parent, "child_gc_linked_resource", {})).task_id,
++            )
++
++        assert final.result is not None
++        assert final.result["content"][0]["uri"] == "resource://child/gc/data"
++
++    async def test_renamed_nested_namespaced_task_rewrites_resource_link_results(
++        self,
++    ):
++        grandchild = FastMCP("grandchild")
++
++        @grandchild.tool(task=True)
++        async def linked_resource() -> mt.ResourceLink:
++            return mt.ResourceLink(name="data", uri="resource://data")
++
++        child = FastMCP("child")
++        child.mount(grandchild, namespace="gc")
++        parent = FastMCP("parent")
++        parent.add_extension(TasksExtension())
++        parent.mount(child, namespace="child")
++        parent.add_transform(
++            ToolTransform(
++                {"child_gc_linked_resource": ToolTransformConfig(name="short")}
++            )
++        )
++
++        async with running_task_server(parent):
++            final = await wait_for_task(
++                parent, (await submit_task(parent, "short", {})).task_id
++            )
++
++        assert final.result is not None
++        assert final.result["content"][0]["uri"] == "resource://child/gc/data"
++
+ 
+ class TestRemoteWorkerServerResolution:
+     """A separate worker process re-resolves the owning child from the root.

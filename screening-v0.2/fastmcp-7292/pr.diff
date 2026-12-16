@@ -1,0 +1,162 @@
+diff --git a/fastmcp_slim/fastmcp/tools/tool_transform.py b/fastmcp_slim/fastmcp/tools/tool_transform.py
+index 66c3169380..c1fa583f17 100644
+--- a/fastmcp_slim/fastmcp/tools/tool_transform.py
++++ b/fastmcp_slim/fastmcp/tools/tool_transform.py
+@@ -1,6 +1,7 @@
+ from __future__ import annotations
+ 
+ import inspect
++import logging
+ from collections.abc import Callable
+ from contextvars import ContextVar
+ from copy import deepcopy
+@@ -178,7 +179,7 @@ async def forward(**kwargs: Any) -> ToolResult:
+ 
+     Raises:
+         RuntimeError: If called outside a transformed tool context.
+-        TypeError: If provided arguments don't match the transformed schema.
++        ValidationError: If provided arguments don't match the transformed schema.
+     """
+     tool = _current_tool.get()
+     if tool is None:
+@@ -889,15 +890,17 @@ async def _forward(**kwargs: Any):
+             unknown_args = provided_args - valid_args
+ 
+             if unknown_args:
+-                raise TypeError(
+-                    f"Got unexpected keyword argument(s): {', '.join(sorted(unknown_args))}"
++                raise ValidationError(
++                    f"Got unexpected keyword argument(s): {', '.join(sorted(unknown_args))}",
++                    log_level=logging.WARNING,
+                 )
+ 
+             # Check required arguments
+             missing_args = new_required - provided_args
+             if missing_args:
+-                raise TypeError(
+-                    f"Missing required argument(s): {', '.join(sorted(missing_args))}"
++                raise ValidationError(
++                    f"Missing required argument(s): {', '.join(sorted(missing_args))}",
++                    log_level=logging.WARNING,
+                 )
+ 
+             # Map arguments to parent names
+diff --git a/tests/tasks/server/test_task_transformed_tools.py b/tests/tasks/server/test_task_transformed_tools.py
+index c047f2fbcc..487010732d 100644
+--- a/tests/tasks/server/test_task_transformed_tools.py
++++ b/tests/tasks/server/test_task_transformed_tools.py
+@@ -12,7 +12,7 @@
+ import pytest
+ 
+ from fastmcp import FastMCP
+-from fastmcp.exceptions import ToolError, ValidationError
++from fastmcp.exceptions import ValidationError
+ from fastmcp.server.transforms import ToolTransform
+ from fastmcp.tools import Tool
+ from fastmcp.tools.tool_transform import ArgTransform, ToolTransformConfig
+@@ -42,7 +42,7 @@ async def test_transformed_submission_rejects_missing_required():
+     """A call missing a required argument raises instead of creating a task."""
+     mcp = _server()
+     async with running_task_server(mcp):
+-        with pytest.raises(ToolError):
++        with pytest.raises(ValidationError):
+             await call_tool_without_optin(mcp, "add_v2", {"b": 2})
+         with pytest.raises(ValidationError, match="missing required argument"):
+             await submit_task(mcp, "add_v2", {"b": 2})
+@@ -52,7 +52,7 @@ async def test_transformed_submission_rejects_unknown_argument():
+     """An argument the transform does not expose raises instead of queueing."""
+     mcp = _server()
+     async with running_task_server(mcp):
+-        with pytest.raises(ToolError):
++        with pytest.raises(ValidationError):
+             await call_tool_without_optin(mcp, "add_v2", {"a": 1, "c": 3})
+         with pytest.raises(ValidationError, match="unexpected argument"):
+             await submit_task(mcp, "add_v2", {"a": 1, "c": 3})
+diff --git a/tests/tools/tool_transform/test_args.py b/tests/tools/tool_transform/test_args.py
+index 047ac655df..a495847c98 100644
+--- a/tests/tools/tool_transform/test_args.py
++++ b/tests/tools/tool_transform/test_args.py
+@@ -1,5 +1,6 @@
+ """Tests for argument transformation in tool transforms."""
+ 
++import re
+ from dataclasses import dataclass
+ from typing import Annotated, Any
+ 
+@@ -10,7 +11,7 @@
+ 
+ from fastmcp import FastMCP
+ from fastmcp.client.client import Client
+-from fastmcp.exceptions import ToolError
++from fastmcp.exceptions import ToolError, ValidationError
+ from fastmcp.tools import Tool, forward, forward_raw
+ from fastmcp.tools.function_tool import FunctionTool
+ from fastmcp.tools.tool_transform import (
+@@ -597,3 +598,36 @@ async def test_error_unchanged_without_renames(self):
+         assert await call_tool_error(find_tool, arguments) == await call_tool_error(
+             search_tool, arguments
+         )
++
++
++class TestInvalidArgumentErrors:
++    """A missing or unknown argument is the caller's mistake, not a server fault."""
++
++    @pytest.fixture
++    def find_tool(self) -> Tool:
++        return Tool.from_tool(
++            Tool.from_function(search),
++            name="find",
++            transform_args={"q": ArgTransform(name="query")},
++        )
++
++    @pytest.mark.parametrize(
++        ("arguments", "message"),
++        [
++            ({}, "Missing required argument(s): query"),
++            ({"query": "x", "zz": 1}, "Got unexpected keyword argument(s): zz"),
++        ],
++    )
++    async def test_reported_as_validation_error(
++        self, find_tool: Tool, arguments: dict[str, Any], message: str
++    ):
++        with pytest.raises(ValidationError, match=re.escape(message)):
++            await find_tool.run(arguments)
++
++    async def test_not_masked(self, find_tool: Tool):
++        mcp = FastMCP(mask_error_details=True)
++        mcp.add_tool(find_tool)
++        async with Client(mcp) as client:
++            result = await client.call_tool("find", {}, raise_on_error=False)
++        assert isinstance(result.content[0], TextContent)
++        assert result.content[0].text == "Missing required argument(s): query"
+diff --git a/tests/tools/tool_transform/test_tool_transform.py b/tests/tools/tool_transform/test_tool_transform.py
+index aaf8920250..c48920b48c 100644
+--- a/tests/tools/tool_transform/test_tool_transform.py
++++ b/tests/tools/tool_transform/test_tool_transform.py
+@@ -15,6 +15,7 @@
+ from fastmcp import FastMCP
+ from fastmcp.client.client import Client
+ from fastmcp.dependencies import CurrentContext, Depends
++from fastmcp.exceptions import ValidationError
+ from fastmcp.server.context import Context
+ from fastmcp.tools import Tool, forward, forward_raw, tool
+ from fastmcp.tools.base import ToolResult
+@@ -190,7 +191,7 @@ async def test_dropped_args_error_if_provided(add_tool):
+         add_tool, transform_args={"old_y": ArgTransform(hide=True)}
+     )
+     with pytest.raises(
+-        TypeError, match="Got unexpected keyword argument\\(s\\): old_y"
++        ValidationError, match="Got unexpected keyword argument\\(s\\): old_y"
+     ):
+         await new_tool.run(arguments={"old_x": 1, "old_y": 2})
+ 
+@@ -515,7 +516,8 @@ async def custom_fn(new_x: int, new_y: int = 5) -> ToolResult:
+         },
+     )
+     with pytest.raises(
+-        TypeError, match=re.escape("Got unexpected keyword argument(s): old_x, old_y")
++        ValidationError,
++        match=re.escape("Got unexpected keyword argument(s): old_x, old_y"),
+     ):
+         await new_tool.run(arguments={"new_x": 2, "new_y": 3})
+ 

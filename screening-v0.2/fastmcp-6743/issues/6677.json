@@ -1,0 +1,20 @@
+{
+ "number": 6677,
+ "title": "proxy_mcp leaks its HTTP client on non-connect send failures",
+ "body": "# `proxy_mcp` leaks its HTTP client on non-connect send failures\n\n## Summary\n\n`proxy_mcp` creates an `httpx2.AsyncClient` and closes it only on the normal streaming path or on `ConnectError`/`ConnectTimeout`. Any other exception from request building or `client.send` escapes without `aclose`, leaving the client's connection pool open.\n\n## Location\n\n- Repository: `PrefectHQ/fastmcp`\n- File: `fastmcp_slim/fastmcp/cli/apps_dev.py`\n- Line: 1523 (`proxy_mcp`; cleanup branch at 1572)\n- Revision: `e35a74f00421`\n\n## Affected code\n\n```python\nclient = httpx2.AsyncClient(\n    timeout=httpx2.Timeout(60.0, read=None), trust_env=False\n)\n\ntry:\n    ...\n    resp = await client.send(req, stream=True)\n    ...\n    return StreamingResponse(_stream_and_cleanup(resp), ...)\nexcept (httpx2.ConnectError, httpx2.ConnectTimeout):\n    await client.aclose()\n    return Response(...)\n```\n\nOnly the two connect exceptions close the client.\n\n## Expected behavior\n\nWhatever exception `client.send` or request construction raises, the client created by `proxy_mcp` must be closed before the exception leaves.\n\n## Actual behavior\n\nRunning the real `proxy_mcp` route with an `AsyncClient` whose `send` raises `RuntimeError`:\n\n```text\nraised: non-connect send failure\naclose called: False\n```\n\nThe exception propagates and `aclose` is never called.\n\n## Root cause\n\nThe `try` has only a narrow `except` for connect errors and no `finally`. A non-connect failure bypasses both the streaming cleanup and the connect-error close.\n\n## Suggested fix\n\nClose on every exit path, for example:\n\n```python\ntry:\n    ...\nexcept (httpx2.ConnectError, httpx2.ConnectTimeout):\n    ...\nfinally:\n    if not streaming:\n        await client.aclose()\n```\n\nor use `async with httpx2.AsyncClient(...) as client` and keep the streaming response's own cleanup separate. Add a test where `send` raises a non-connect exception and assert `aclose` was called.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6677",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-22T14:18:16Z"
+}

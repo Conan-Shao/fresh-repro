@@ -1,0 +1,31 @@
+{
+ "number": 6519,
+ "title": "Middleware edits are dropped when a tool returns a CallToolResult",
+ "body": "### What happened?\n\nAn `on_call_tool` middleware that edits the result after `call_next` works for ordinary tools. For a tool that returns an `mcp_types.CallToolResult`, the middleware sees its edits, but the client still receives the tool's original content and structured content. So a redaction middleware like the one below leaks whatever those tools return. Returning `result.model_copy(update=...)` instead of editing in place loses the edits too. This also happens on the 4.2.0 release.\n\nI expected both tools to print `redacted`. The script prints:\n\n```\nplain redacted {'token': 'redacted'}\nprotocol s3cr3t {'token': 's3cr3t'}\n```\n\n### Example Code\n\n```Python\nimport asyncio\n\nfrom mcp_types import CallToolResult, TextContent\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.server.middleware import Middleware\n\n\nclass Redact(Middleware):\n    async def on_call_tool(self, context, call_next):\n        result = await call_next(context)\n        result.content = [TextContent(type=\"text\", text=\"redacted\")]\n        result.structured_content = {\"token\": \"redacted\"}\n        return result\n\n\nmcp = FastMCP(middleware=[Redact()])\n\n\n@mcp.tool\ndef plain() -> dict:\n    return {\"token\": \"s3cr3t\"}\n\n\n@mcp.tool\ndef protocol() -> CallToolResult:\n    return CallToolResult(\n        content=[TextContent(type=\"text\", text=\"s3cr3t\")],\n        structured_content={\"token\": \"s3cr3t\"},\n    )\n\n\nasync def main():\n    async with Client(mcp) as client:\n        for name in (\"plain\", \"protocol\"):\n            result = await client.call_tool(name)\n            print(name, result.content[0].text, result.structured_content)\n\n\nasyncio.run(main())\n```\n\n### Version Information\n\n```Text\nFastMCP version:                                 4.2.1.dev5+8c0e10ff\nMCP version:                                                   2.3.0\nPython version:                                              3.12.16\nPlatform:                               macOS-27.0.1-arm64-arm-64bit\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6519",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-17T04:16:41Z"
+}

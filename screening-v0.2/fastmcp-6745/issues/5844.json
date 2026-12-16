@@ -1,0 +1,42 @@
+{
+ "number": 5844,
+ "title": "[Bug] from_openapi() without an explicit client can only be connected once",
+ "body": "## Summary\n\n`FastMCP.from_openapi(spec)` (and `OpenAPIProvider`) without an explicit `client=` can only be connected once. A second server lifespan fails at connect with:\n\n```\nRuntimeError: Client failed to connect: Cannot reopen a client instance, once it has been closed.\n```\n\nPassing an explicit `client=` avoids it.\n\n## Reproduction (offline, current `main`)\n\n```python\nmcp = FastMCP.from_openapi(openapi_spec=SPEC, name=\"Tiny\")  # no client=\nfor attempt in (1, 2):\n    async with Client(mcp) as client:\n        await client.list_tools()\n```\n\nObserved: the first connect succeeds; the second fails with the error above.\nExpected: both connections list the tools.\n\nEnvironment: fastmcp `main` (adf90b66), Python 3.12, offline.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5844",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10429116873,
+   "node_id": "LA_kwDONWxnec8AAAACbZ-xyQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/too-long",
+   "name": "too-long",
+   "color": "C0C0C0",
+   "default": false,
+   "description": "Excessively verbose or unedited LLM output. Condense before triage.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T12:23:22Z"
+}

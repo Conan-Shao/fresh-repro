@@ -1,0 +1,42 @@
+{
+ "number": 6776,
+ "title": "Parameter descriptions under Keyword Args and Other Parameters are missing from the tool schema",
+ "body": "### What happened?\n\nNoticed that parameter descriptions written under _Keyword Args:_ in Google-style docstrings are not included in the generated tool schema.\n\nAs an example, I created a tool with two parameters, _query_ and _limit_, with their descriptions defined under _Args:_ and _Keyword Args:_ respectively.\n<img width=\"352\" height=\"165\" alt=\"fastmcp issue code\" src=\"https://github.com/user-attachments/assets/39b53c2e-ea47-4978-9d3b-05017a6c085a\" />\n\nWhen listing the tools through an MCP client, the description for `query` is included, but the description for `limit` is missing.\n<img width=\"546\" height=\"249\" alt=\"image\" src=\"https://github.com/user-attachments/assets/6ecaa14d-cc9a-4d60-9b98-8e79d2940179\" />\n\nAlso noticed the same behavior with the _Other Parameters_ section in NumPy-style docstrings.\nI expected the descriptions from both sections to be included in the generated tool schema.\n\n### Example Code\n\n```Python\nimport asyncio\nimport json\n\nfrom fastmcp import FastMCP, Client\n\nmcp = FastMCP(\"Test Server\")\n\n\n@mcp.tool\ndef search(query: str, *, limit: int = 10) -> list[str]:\n    \"\"\"Search the catalog.\n\n    Args:\n        query: Text to search for.\n\n    Keyword Args:\n        limit: Maximum number of results.\n    \"\"\"\n    return [query] * limit\n\n\nasync def main():\n    async with Client(mcp) as client:\n        tools = await client.list_tools()\n\n        for tool in tools:\n            print(json.dumps(tool.input_schema, indent=2))\n\n\nif __name__ == \"__main__\":\n    asyncio.run(main())\n```\n\n### Version Information\n\n```Text\nFastMCP version:                 4.2.6.dev52+e9f5037e1\nMCP version:                                     2.3.0\nPython version:                                3.12.12\nPlatform:                    Windows-11-10.0.26200-SP0\nFastMCP root path: D:\\proj_1\\OPEN\\fastmcp\\fastmcp_slim\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6776",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-24T07:40:23Z"
+}

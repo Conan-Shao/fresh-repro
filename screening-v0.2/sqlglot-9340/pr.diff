@@ -1,0 +1,52 @@
+diff --git a/sqlglot/expressions/core.py b/sqlglot/expressions/core.py
+index ea86736598..214a86b31f 100644
+--- a/sqlglot/expressions/core.py
++++ b/sqlglot/expressions/core.py
+@@ -1479,6 +1479,10 @@ def between(
+         return between
+ 
+     def is_(self, other: ExpOrStr) -> Is:
++        if isinstance(other, Not) and isinstance(other.this, (Null, Boolean)):
++            predicate = self._binop(Is, other.this)
++            predicate.set("negate", True)
++            return predicate
+         return self._binop(Is, other)
+ 
+     def like(self, other: ExpOrStr) -> Like:
+diff --git a/tests/test_build.py b/tests/test_build.py
+index 436851b546..4f026cf785 100644
+--- a/tests/test_build.py
++++ b/tests/test_build.py
+@@ -56,6 +56,9 @@ def test_build(self):
+             (lambda: x.eq(1), "x = 1"),
+             (lambda: x.neq(1), "x <> 1"),
+             (lambda: x.is_(exp.Null()), "x IS NULL"),
++            (lambda: x.is_(not_(exp.null())), "x IS NOT NULL"),
++            (lambda: x.is_(not_(exp.true())), "x IS NOT TRUE"),
++            (lambda: x.is_(not_(exp.column("y"))), "x IS (NOT y)", "sqlite"),
+             (lambda: x.eq(1).is_(exp.null()), "(x = 1) IS NULL"),
+             (lambda: x.is_(exp.null()).eq(False), "(x IS NULL) = FALSE"),
+             (lambda: x.eq(1).eq(True), "(x = 1) = TRUE"),
+diff --git a/tests/test_optimizer.py b/tests/test_optimizer.py
+index 0f571d3b55..50ec81b63a 100644
+--- a/tests/test_optimizer.py
++++ b/tests/test_optimizer.py
+@@ -305,6 +305,18 @@ def test_optimize(self, logger):
+             schema=schema,
+         )
+ 
++    def test_optimize_built_is_not(self):
++        query = exp.select("x").from_("(VALUES (TRUE), (FALSE), (NULL)) AS t(x)")
++        for operand, expected in (
++            (exp.null(), [(True,), (False,)]),
++            (exp.true(), [(False,), (None,)]),
++            (exp.false(), [(True,), (None,)]),
++        ):
++            with self.subTest(operand=operand):
++                filtered = query.where(exp.column("x").is_(exp.not_(operand)))
++                optimized = optimizer.optimize(filtered, dialect="duckdb").sql("duckdb")
++                self.assertCountEqual(self.conn.execute(optimized).fetchall(), expected)
++
+     def test_optimize_copy(self):
+         sql = "SELECT a + 1 + 1 AS b FROM x"
+         expression = parse_one(sql)

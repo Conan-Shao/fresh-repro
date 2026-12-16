@@ -1,0 +1,169 @@
+diff --git a/sqlglot/dialects/teradata.py b/sqlglot/dialects/teradata.py
+index 607e1f63bc..abc93c3467 100644
+--- a/sqlglot/dialects/teradata.py
++++ b/sqlglot/dialects/teradata.py
+@@ -54,6 +54,7 @@ class Tokenizer(tokens.Tokenizer):
+             "COLLECT": TokenType.COMMAND,
+             "DEL": TokenType.DELETE,
+             "EQ": TokenType.EQ,
++            "EXEC": TokenType.EXECUTE,
+             "GE": TokenType.GTE,
+             "GT": TokenType.GT,
+             "HELP": TokenType.COMMAND,
+@@ -73,6 +74,8 @@ class Tokenizer(tokens.Tokenizer):
+         }
+         KEYWORDS.pop("/*+")
+ 
++        COMMANDS = tokens.Tokenizer.COMMANDS - {TokenType.EXECUTE}
++
+         # Teradata does not support % as a modulo operator
+         SINGLE_TOKENS = {**tokens.Tokenizer.SINGLE_TOKENS}
+         SINGLE_TOKENS.pop("%")
+diff --git a/sqlglot/generators/teradata.py b/sqlglot/generators/teradata.py
+index 02ce329557..3fa474727d 100644
+--- a/sqlglot/generators/teradata.py
++++ b/sqlglot/generators/teradata.py
+@@ -98,6 +98,13 @@ class TeradataGenerator(generator.Generator):
+         exp.Quarter: lambda self, e: self.sql(exp.Extract(this="QUARTER", expression=e.this)),
+     }
+ 
++    def execute_sql(self, expression: exp.Execute) -> str:
++        if expression.args.get("return_status"):
++            self.unsupported("Teradata EXECUTE does not support a return status")
++        this = self.sql(expression, "this")
++        arguments = f"({self.expressions(expression, flat=True)})" if expression.expressions else ""
++        return f"EXECUTE {this}{arguments}"
++
+     def currenttimestamp_sql(self, expression: exp.CurrentTimestamp) -> str:
+         prefix, suffix = ("(", ")") if expression.this else ("", "")
+         return self.func("CURRENT_TIMESTAMP", expression.this, prefix=prefix, suffix=suffix)
+diff --git a/sqlglot/parsers/teradata.py b/sqlglot/parsers/teradata.py
+index 8713f6ba77..07bff514fe 100644
+--- a/sqlglot/parsers/teradata.py
++++ b/sqlglot/parsers/teradata.py
+@@ -79,10 +79,33 @@ class TeradataParser(parser.Parser):
+         TokenType.DATABASE: lambda self: self.expression(
+             exp.Use(this=self._parse_table(schema=False))
+         ),
++        TokenType.EXECUTE: lambda self: self._parse_execute(),
+         TokenType.REPLACE: lambda self: self._parse_create(),
+         TokenType.LOCK: lambda self: self._parse_locking_statement(),
+     }
+ 
++    def _parse_execute(self) -> exp.Execute | exp.Command:
++        start = self._prev
++        this = self._parse_table_parts(schema=True)
++        expressions = []
++
++        if self._match(TokenType.L_PAREN) and not self._match(TokenType.R_PAREN):
++            while True:
++                argument = self._parse_assignment()
++                if argument is None:
++                    # Do not discard omitted arguments or replace them with NULL.
++                    return self._parse_as_command(start)
++                expressions.append(argument)
++                if not self._match(TokenType.COMMA):
++                    break
++            self._match_r_paren()
++
++        if self._curr:
++            # Preserve other EXECUTE forms, such as EXECUTE IMMEDIATE.
++            return self._parse_as_command(start)
++
++        return self.expression(exp.Execute(this=this, expressions=expressions))
++
+     def _parse_locking_statement(self) -> exp.LockingStatement:
+         # Reuse exp.LockingProperty parsing for the lock kind, type etc
+         locking_property = self._parse_locking()
+diff --git a/tests/dialects/test_teradata.py b/tests/dialects/test_teradata.py
+index 3894bfe09a..f6b80c1294 100644
+--- a/tests/dialects/test_teradata.py
++++ b/tests/dialects/test_teradata.py
+@@ -1,10 +1,86 @@
+-from sqlglot import ErrorLevel, UnsupportedError, exp
++from sqlglot import ErrorLevel, ParseError, UnsupportedError, exp, parse
+ from tests.dialects.test_dialect import Validator
+ 
+ 
+ class TestTeradata(Validator):
+     dialect = "teradata"
+ 
++    def test_execute(self):
++        for sql, expected in (
++            ("EXEC example_macro", "EXECUTE example_macro"),
++            ("EXEC example_macro()", "EXECUTE example_macro"),
++            ("EXECUTE example_macro()", "EXECUTE example_macro"),
++            ("EXECUTE example_macro", "EXECUTE example_macro"),
++            ("EXEC example_db.example_macro(1)", "EXECUTE example_db.example_macro(1)"),
++            ("EXECUTE example_macro(1, 'value')", "EXECUTE example_macro(1, 'value')"),
++            ("EXECUTE example_macro(NULL, -2)", "EXECUTE example_macro(NULL, -2)"),
++            (
++                "EXECUTE example_macro(arg_a=1, arg_b='value')",
++                "EXECUTE example_macro(arg_a = 1, arg_b = 'value')",
++            ),
++            (
++                "EXECUTE example_macro(DATE '2024-01-02', COALESCE(NULL, 3), 'a;b')",
++                "EXECUTE example_macro(CAST('2024-01-02' AS DATE), COALESCE(NULL, 3), 'a;b')",
++            ),
++            (
++                'EXECUTE "example db"."example macro"(1)',
++                'EXECUTE "example db"."example macro"(1)',
++            ),
++        ):
++            with self.subTest(sql=sql):
++                expression = self.validate_identity(sql, expected).assert_is(exp.Execute)
++                self.assertEqual(expression, self.parse_one(expected, error_level=ErrorLevel.RAISE))
++                self.assertEqual(expression, exp.Expr.load(expression.dump()))
++                self.assertIsNone(expression.find(exp.Anonymous))
++
++        expression = self.parse_one("EXEC example_db.example_macro(1, arg_b = 'value')")
++        self.assertEqual(expression.name, "example_macro")
++        self.assertEqual(expression.this.db, "example_db")
++        self.assertEqual(len(expression.expressions), 2)
++        self.assertIsInstance(expression.expressions[1], exp.EQ)
++        self.assertEqual(expression.expressions[1].this.name, "arg_b")
++
++        expressions = parse(
++            "EXEC example_macro('a;b'); SELECT 1; EXECUTE example_db.example_macro(2)",
++            read=self.dialect,
++            error_level=ErrorLevel.RAISE,
++        )
++        self.assertEqual(
++            [type(expression) for expression in expressions],
++            [exp.Execute, exp.Select, exp.Execute],
++        )
++        self.assertEqual(expressions[0].expressions, [exp.Literal.string("a;b")])
++
++    def test_execute_command_fallback(self):
++        for sql in (
++            "EXECUTE example_macro(, 2)",
++            "EXECUTE example_macro(1,)",
++            "EXECUTE example_macro(,)",
++            "EXEC example_macro(1,, 3)",
++            "EXECUTE IMMEDIATE 'SELECT 1'",
++            "EXECUTE example_statement USING value_a",
++        ):
++            with self.subTest(sql=sql):
++                self.validate_identity(sql, check_command_warning=True).assert_is(exp.Command)
++
++    def test_execute_return_status(self):
++        expression = exp.Execute(
++            this=exp.to_table("example_macro"),
++            return_status=exp.Parameter(this=exp.Var(this="status")),
++        )
++        with self.assertRaises(UnsupportedError):
++            expression.sql("teradata", unsupported_level=ErrorLevel.RAISE)
++
++    def test_execute_parse_errors(self):
++        for sql in (
++            "EXECUTE",
++            "EXECUTE example_macro(1",
++            "EXECUTE example_macro(arg_a =)",
++        ):
++            with self.subTest(sql=sql):
++                with self.assertRaises(ParseError):
++                    self.parse_one(sql, error_level=ErrorLevel.RAISE)
++
+     def test_teradata(self):
+         self.validate_all(
+             "RANDOM(l, u)",

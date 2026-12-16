@@ -1,0 +1,42 @@
+{
+ "number": 5864,
+ "title": "[Bug] Proxy components lose version metadata, breaking VersionFilter on proxies",
+ "body": "## Summary\n\nProxy components lose their `version` metadata. A proxy in front of a versioned backend reports every proxied tool/resource/template/prompt as unversioned, so the documented `VersionFilter` transform behaves incorrectly on proxies:\n\n- `VersionFilter(version_gte=\"2.0\", include_unversioned=False)` exposes **no** proxied components — `tools/list` is empty and `tools/call` raises `ToolError: Unknown tool: 'calc'` even though the backend version is in range.\n- With the default `include_unversioned=True`, ranges cannot exclude out-of-range proxied versions either: `version_lt=\"1.0\"` cannot hide a proxied v2 tool, because it looks unversioned.\n\nThe backend control with the same filter lists `[('calc', '2.0')]` and executes correctly.\n\n## Reproduction (current `main` adf90b66, offline)\n\n```python\nbackend = FastMCP(\"backend\")\n@backend.tool(name=\"calc\", version=\"2.0\")\nasync def calc_v2() -> str: return \"v2\"\n\nproxy = FastMCP(\"proxy\")\nproxy.add_provider(ProxyProvider(lambda: ProxyClient(backend)))\nproxy.add_transform(VersionFilter(version_gte=\"2.0\", include_unversioned=False))\n\nawait proxy.list_tools()                    # []  (expected [calc])\nawait Client(proxy).call_tool(\"calc\", {})   # ToolError: Unknown tool: 'calc'\n```\n\nThe wire metadata carries the value (`meta.fastmcp.version == \"2.0\"`), but `ProxyTool.version is None`; same for resources, templates and prompts (each individually verified).\n\n## Root cause\n\n`fastmcp_slim/fastmcp/server/providers/proxy.py`: `ProxyTool.from_mcp_tool` (~363), `ProxyResource.from_mcp_resource` (~509), `ProxyTemplate.from_mcp_template` (~615), and `ProxyPrompt.from_mcp_prompt` (~752) deserialize `tags` from `get_fastmcp_metadata(meta)` but never pass `version=metadata.get(\"version\")`, so the Pydantic `version` field defaults to `None`. `ProxyTemplate.create_resource` (~635) also constructs `ProxyResource` without `version=self.version`.\n\n## Suggested fix\n\nIn each `from_mcp_*` factory, compute the FastMCP metadata once and pass `version=fastmcp_meta.get(\"version\")` alongside tags; in `ProxyTemplate.create_resource`, propagate `version=self.version` to both returned resources (normal and guard-ask). Namespacing via `model_copy` already preserves the field.\n\n## Tests\n\nA fix with 12 tests is ready: unit coverage for all four factories and `create_resource`, plus end-to-end `VersionFilter` listing/calling through a proxy and negative-range hiding for tools, resources, templates and prompts. I'll open the linked PR with red/green evidence.\n\n\n<!-- oss-candidate:0c4a45a852087876f5ee0daf -->",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5864",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T16:42:01Z"
+}

@@ -1,0 +1,42 @@
+{
+ "number": 7282,
+ "title": "Transformed tool reports a missing or unknown argument as an internal error",
+ "body": "### What happened?\n\nWhen a client calls a tool made with `Tool.from_tool` and leaves out a required argument (or sends one the tool doesn't have), the server treats it as an internal error: it logs a traceback at ERROR, and with `mask_error_details=True` the client only gets `Error calling tool 'add2'`. The same mistake on the parent tool is reported as a validation error (`Missing required argument`, logged at WARNING), so the model can fix its call.\n\nI expected the transformed tool to report it the same way, as was done for OpenAPI tools (#6529) and prompts (#6022). I'm happy to send a PR.\n\n### Example Code\n\n```python\nimport asyncio\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.tools import Tool\nfrom fastmcp.tools.tool_transform import ArgTransform\n\n\ndef add(a: int, b: int) -> int:\n    return a + b\n\n\nmcp = FastMCP(mask_error_details=True)\nparent = Tool.from_function(add)\nmcp.add_tool(parent)\nmcp.add_tool(\n    Tool.from_tool(parent, name=\"add2\", transform_args={\"a\": ArgTransform(name=\"x\")})\n)\n\n\nasync def main():\n    async with Client(mcp) as client:\n        for name, args in [(\"add\", {\"a\": 1}), (\"add2\", {\"x\": 1})]:\n            result = await client.call_tool(name, args, raise_on_error=False)\n            print(name, \"->\", result.content[0].text.splitlines()[0])\n\n\nasyncio.run(main())\n```\n\nOutput:\n\n```\nadd -> 1 validation error for call[add]\nadd2 -> Error calling tool 'add2'\n```\n\nThe server log shows `TypeError: Missing required argument(s): b` with a full traceback for `add2`. Sending `{\"x\": 1, \"b\": 2, \"zz\": 3}` gives the same result (`Got unexpected keyword argument(s): zz`).\n\n### Version Information\n\n```\nFastMCP version: 4.2.9 (main @ dbb5f4cfc)\nMCP version: 2.3.0\nPython version: 3.12.15\nPlatform: macOS-26.0.1-arm64-arm-64bit\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/7282",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-13T02:32:25Z"
+}

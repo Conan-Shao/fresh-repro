@@ -1,0 +1,42 @@
+{
+ "number": 6390,
+ "title": "LocalProvider: registration is quadratic and lookups scan every component",
+ "body": "LocalProvider finds a component by name by walking every registered component, and `_check_version_mixing` does the same walk on every `add_*`. Registering N components is therefore quadratic, and every `tools/call`, `prompts/get` and `resources/read` pays a scan that grows with the server. Servers that generate tools from an API spec or a database hit this: 1000 tools plus 1000 prompts take 1.7 s to register, 3000 take 14 s.\n\n| N tools + N prompts | Register all, now | with an index | `call_tool`, now | with an index |\n| --- | --- | --- | --- | --- |\n| 200 | 30.8 ms | 1.6 ms | 1.52 ms | 1.52 ms |\n| 1000 | 1733 ms | 13.7 ms | 1.93 ms | 1.39 ms |\n| 3000 | 14.2 s | 84 ms | 3.19 ms | 1.12 ms |\n\nProposed design: keep a second dict that groups the same components by type and name (or URI), updated in `_add_component` and `_remove_component`, with templates in their own insertion-ordered dict so a templated read walks only the templates. `_components` stays the source of truth, and version selection, error messages and listing order stay the same. A working branch with tests is here: https://github.com/deadstrobe5/fastmcp/compare/main...perf/local-provider-index\n\nIf this design works for you, could you assign me so I can open the PR? (Made with Claude Code, Claude Opus 5.5: the agent profiled, wrote the branch and ran the benchmarks.)\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6390",
+ "labels": [
+  {
+   "id": 7818657029,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc9BQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/enhancement",
+   "name": "enhancement",
+   "color": "C2E0C6",
+   "default": true,
+   "description": "Improvement to existing functionality. For issues and smaller PR improvements.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 9858876044,
+   "node_id": "LA_kwDONWxnec8AAAACS6KCjA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/provider",
+   "name": "provider",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP Provider class",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-10T03:50:50Z"
+}

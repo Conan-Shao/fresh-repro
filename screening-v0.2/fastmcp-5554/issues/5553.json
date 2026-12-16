@@ -1,0 +1,31 @@
+{
+ "number": 5553,
+ "title": "Sampling handlers mishandle images embedded in tool results",
+ "body": "### What happened?\n\nFastMCP's built-in sampling handlers do not preserve `ImageContent` nested inside `ToolResultContent.content`:\n\n- Anthropic and OpenAI retain nested text only. An image-only result becomes empty content; a text-plus-image result retains the text and drops the image.\n- Google GenAI raises `ValueError: Unsupported tool result content type: ImageContent`, so conversion stops.\n\nThe direct user-image path succeeds for Anthropic and Google GenAI, so the same nested MCP result is changed or rejected during provider conversion. Anthropic supports image blocks inside `tool_result`, and Gemini 3 supports multimodal function-response parts ([Anthropic tool-result images](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls), [Gemini multimodal function responses](https://ai.google.dev/gemini-api/docs/generate-content/function-calling#multimodal)). Please preserve nested images for supported provider/model combinations and report unsupported combinations explicitly instead of silently dropping image data. Sampling was deprecated in protocol version `2026-07-28`; this affects users of the existing FastMCP sampling handlers.\n\n### Example Code\n\n```Python\n\n```\n\n### Version Information\n\n```Text\n- FastMCP main: `5baeacfe20eca735cb949564b4915f93a622b916`\n- Python: 3.12.15\n- OS: macOS 15.0.1 arm64\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5553",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-06T07:35:00Z"
+}

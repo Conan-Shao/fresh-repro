@@ -1,0 +1,803 @@
+diff --git a/docs/integrations/openapi.mdx b/docs/integrations/openapi.mdx
+index 3533df382c..098662fd12 100644
+--- a/docs/integrations/openapi.mdx
++++ b/docs/integrations/openapi.mdx
+@@ -589,3 +589,14 @@ await client.call_tool("create_pet", {
+ The discriminator stays required; every variant field is optional, because only one variant applies to any given call.
+ 
+ This trades local strictness for a schema models complete accurately. The generated schema permits any combination of variant fields, so sending `packSize` with `petType: "cat"` passes FastMCP's validation and is rejected by the API itself, exactly as it would be for any other HTTP client. Where two variants declare the same field differently, the declarations are combined with `anyOf` so that neither variant's constraints are advertised as applying to both.
++
++## Response Handling
++
++A tool returns a successful response according to its body. JSON bodies become structured content, validated against the output schema derived from the operation's success response. Text bodies (`text/*`, XML, YAML) are returned as text. Images and audio are returned as image and audio content, and any other binary body, such as a ZIP archive or PDF, as an embedded resource with base64 data and the response's media type. A body served as `application/octet-stream` or without a `Content-Type` is returned as text when it is valid UTF-8, and as binary otherwise.
++
++Only operations whose success responses all declare a JSON document get an output schema. Operations that can return a file or text, whether as an alternative media type or under another success status, don't, and neither do operations that describe a JSON response as `type: string, format: binary`, since that describes file content rather than a JSON document.
++
++```python
++result = await client.call_tool("download_report", {"report_id": "q3"})
++# result.content[0] is an EmbeddedResource whose blob holds the base64-encoded file
++```
+diff --git a/fastmcp_slim/fastmcp/server/providers/openapi/components.py b/fastmcp_slim/fastmcp/server/providers/openapi/components.py
+index 396df75062..40f49d53aa 100644
+--- a/fastmcp_slim/fastmcp/server/providers/openapi/components.py
++++ b/fastmcp_slim/fastmcp/server/providers/openapi/components.py
+@@ -2,6 +2,7 @@
+ 
+ from __future__ import annotations
+ 
++import base64
+ import json
+ import logging
+ import re
+@@ -9,7 +10,13 @@
+ from typing import TYPE_CHECKING, Any
+ 
+ import httpx2
+-from mcp_types import ToolAnnotations
++from mcp_types import (
++    AudioContent,
++    BlobResourceContents,
++    EmbeddedResource,
++    ImageContent,
++    ToolAnnotations,
++)
+ from pydantic.networks import AnyUrl
+ 
+ from fastmcp.exceptions import ValidationError
+@@ -334,35 +341,122 @@ async def run(self, arguments: dict[str, Any]) -> ToolResult:
+         response = await _send_request(self._client, request)
+         _raise_for_status(response)
+ 
+-        # Try to parse as JSON first
++        return self._build_result(response)
++
++    def _build_result(self, response: httpx2.Response) -> ToolResult:
++        """Convert a successful response into a tool result.
++
++        JSON bodies become structured content. Other bodies are returned as text
++        when they are text, and as base64 image, audio, or blob content otherwise.
++        """
++        wrap_result = bool(
++            self.output_schema and self.output_schema.get("x-fastmcp-wrap-result")
++        )
+         try:
+             result = response.json()
++        except ValueError:
++            # Not JSON: JSONDecodeError, or UnicodeDecodeError for binary bodies.
++            pass
++        else:
++            structured_output, wrapped = self._structure_json(result)
++            return ToolResult(
++                structured_content=structured_output,
++                meta={"fastmcp": {"wrap_result": True}} if wrapped else None,
++            )
+ 
+-            # Handle structured content based on output schema
+-            wrap_result = False
+-            if self.output_schema is not None:
+-                if self.output_schema.get("x-fastmcp-wrap-result"):
+-                    structured_output = {"result": result}
+-                else:
+-                    structured_output = result
+-            elif not isinstance(result, dict):
++        media_type = _response_media_type(response)
++        text = _decode_text_body(response, media_type)
++        if text is not None:
++            return ToolResult(
++                content=text,
++                structured_content={"result": text} if wrap_result else None,
++            )
++
++        data = base64.b64encode(response.content).decode("ascii")
++        mime_type = media_type or "application/octet-stream"
++        return ToolResult(
++            content=[_binary_content(response, data, mime_type)],
++            structured_content={"result": data} if wrap_result else None,
++        )
++
++    def _structure_json(self, result: Any) -> tuple[dict[str, Any], bool]:
++        """Return structured content and whether the client must unwrap it."""
++        wrapped = False
++        # Handle structured content based on output schema
++        if self.output_schema is not None:
++            if self.output_schema.get("x-fastmcp-wrap-result"):
+                 structured_output = {"result": result}
+-                wrap_result = True
+             else:
+                 structured_output = result
++        elif not isinstance(result, dict):
++            structured_output = {"result": result}
++            wrapped = True
++        else:
++            structured_output = result
+ 
+-            # Structured content must be a dict for the MCP protocol.
+-            # Wrap non-dict values that slipped through (e.g. a backend
+-            # returning an array when the schema declared an object).
+-            if not isinstance(structured_output, dict):
+-                structured_output = {"result": structured_output}
++        # Structured content must be a dict for the MCP protocol.
++        # Wrap non-dict values that slipped through (e.g. a backend
++        # returning an array when the schema declared an object).
++        if not isinstance(structured_output, dict):
++            structured_output = {"result": structured_output}
++        return structured_output, wrapped
+ 
+-            return ToolResult(
+-                structured_content=structured_output,
+-                meta={"fastmcp": {"wrap_result": True}} if wrap_result else None,
+-            )
+-        except json.JSONDecodeError:
+-            return ToolResult(content=response.text)
++
++# Media types that say nothing about the body; such bodies are checked for text.
++_UNTYPED_MEDIA_TYPES = frozenset({"", "application/octet-stream"})
++
++_TEXT_MEDIA_TYPES = frozenset(
++    {
++        "application/xml",
++        "application/yaml",
++        "application/x-yaml",
++        "application/javascript",
++        "application/x-ndjson",
++    }
++)
++
++
++def _response_media_type(response: httpx2.Response) -> str:
++    return response.headers.get("content-type", "").split(";")[0].strip().lower()
++
++
++def _decode_text_body(response: httpx2.Response, media_type: str) -> str | None:
++    """Return the body as text when it is text, or None when it is binary."""
++    if (
++        media_type.startswith("text/")
++        or media_type in _TEXT_MEDIA_TYPES
++        or media_type.endswith(("+xml", "+yaml"))
++    ):
++        try:
++            return response.content.decode(response.encoding or "utf-8")
++        except (UnicodeDecodeError, LookupError):
++            return None
++    if media_type in _UNTYPED_MEDIA_TYPES:
++        # Files are often served untyped; strict UTF-8 without NUL bytes is text.
++        try:
++            text = response.content.decode("utf-8")
++        except UnicodeDecodeError:
++            return None
++        return None if "\x00" in text else text
++    return None
++
++
++def _binary_content(
++    response: httpx2.Response, data: str, mime_type: str
++) -> ImageContent | AudioContent | EmbeddedResource:
++    if mime_type.startswith("image/"):
++        return ImageContent(type="image", data=data, mime_type=mime_type)
++    if mime_type.startswith("audio/"):
++        return AudioContent(type="audio", data=data, mime_type=mime_type)
++    # Credentials and the query string are dropped: they should not be echoed.
++    url = response.request.url.copy_with(
++        username=None, password=None, query=None, fragment=None
++    )
++    uri = str(url)
++    return EmbeddedResource(
++        type="resource",
++        resource=BlobResourceContents(uri=uri, mime_type=mime_type, blob=data),
++    )
+ 
+ 
+ class OpenAPIResource(Resource):
+diff --git a/fastmcp_slim/fastmcp/utilities/openapi/parser.py b/fastmcp_slim/fastmcp/utilities/openapi/parser.py
+index 5730b000a3..c764f72ab2 100644
+--- a/fastmcp_slim/fastmcp/utilities/openapi/parser.py
++++ b/fastmcp_slim/fastmcp/utilities/openapi/parser.py
+@@ -37,6 +37,7 @@
+ from .schemas import (
+     _combine_schemas_and_map_params,
+     _discriminator_target_name,
++    _is_json_media_type,
+     _ref_component_name,
+     _replace_ref_with_defs,
+     _with_implicit_discriminator_mappings,
+@@ -473,12 +474,17 @@ def _get_primary_success_response(
+         return None
+ 
+     def _extract_responses(
+-        self, operation_responses: dict[str, Any] | None, *, json_only: bool = False
++        self,
++        operation_responses: dict[str, Any] | None,
++        *,
++        json_schemas_only: bool = False,
+     ) -> dict[str, ResponseInfo]:
+         """Extract and resolve response information.
+ 
+-        Keeps the primary response and other JSON or bodiless successes,
+-        without importing error schemas into the tool's output schema.
++        Keeps the primary response and every other success, without importing
++        error schemas into the tool's output schema. Other successes record
++        non-JSON media types without their schemas, which only need to show the
++        operation can answer without structured content.
+         """
+         extracted_responses: dict[str, ResponseInfo] = {}
+ 
+@@ -511,13 +517,9 @@ def _extract_responses(
+             # Extract content schemas
+             if hasattr(response, "content") and response.content:
+                 for media_type_str, media_type_obj in response.content.items():
+-                    if json_only:
+-                        media_type = media_type_str.split(";", 1)[0].strip().lower()
+-                        if media_type not in {
+-                            "application/json",
+-                            "text/json",
+-                        } and not media_type.endswith("+json"):
+-                            continue
++                    if json_schemas_only and not _is_json_media_type(media_type_str):
++                        resp_info.content_schema.setdefault(media_type_str, {})
++                        continue
+                     if (
+                         media_type_obj
+                         and hasattr(media_type_obj, "media_type_schema")
+@@ -567,9 +569,6 @@ def _extract_responses(
+                         # type inference can still use the declared content type.
+                         resp_info.content_schema.setdefault(media_type_str, {})
+ 
+-                if json_only and not resp_info.content_schema:
+-                    return extracted_responses
+-
+             extracted_responses[str(status_code)] = resp_info
+         except ValueError as e:
+             # Re-raise ValueError for external reference errors
+@@ -593,7 +592,7 @@ def _extract_responses(
+             if other_status != status_code and str(other_status).startswith("2"):
+                 extracted_responses.update(
+                     self._extract_responses(
+-                        {other_status: other_response}, json_only=True
++                        {other_status: other_response}, json_schemas_only=True
+                     )
+                 )
+         return extracted_responses
+diff --git a/fastmcp_slim/fastmcp/utilities/openapi/schemas.py b/fastmcp_slim/fastmcp/utilities/openapi/schemas.py
+index c26379907d..60f3a50239 100644
+--- a/fastmcp_slim/fastmcp/utilities/openapi/schemas.py
++++ b/fastmcp_slim/fastmcp/utilities/openapi/schemas.py
+@@ -1050,6 +1050,37 @@ def _combine_schemas(route: HTTPRoute) -> dict[str, Any]:
+     return schema
+ 
+ 
++def _is_binary_string_schema(schema: dict[str, Any]) -> bool:
++    """Raw file content, declared with `format: binary`.
++
++    `contentMediaType` and `contentEncoding` describe data inside a JSON string,
++    which is still an ordinary JSON string with its own output schema.
++    """
++    return schema.get("type") == "string" and schema.get("format") == "binary"
++
++
++# JSON-compatible media types, in order of preference for the output schema
++_JSON_COMPATIBLE_TYPES = (
++    "application/json",
++    "application/vnd.api+json",
++    "application/hal+json",
++    "application/ld+json",
++    "text/json",
++)
++
++
++def _is_json_media_type(content_type: str) -> bool:
++    bare = content_type.split(";")[0].strip().lower()
++    return bare in _JSON_COMPATIBLE_TYPES or bare.endswith("+json")
++
++
++def _declares_json_document(content_type: str, schema: Any) -> bool:
++    """Whether a response media type carries a JSON document rather than a file."""
++    if not _is_json_media_type(content_type):
++        return False
++    return not (isinstance(schema, dict) and _is_binary_string_schema(schema))
++
++
+ def extract_output_schema_from_responses(
+     responses: dict[str, ResponseInfo],
+     schema_definitions: dict[str, Any] | None = None,
+@@ -1058,11 +1089,12 @@ def extract_output_schema_from_responses(
+     """
+     Extract output schema from OpenAPI responses for use as MCP tool output schema.
+ 
+-    The primary success response keeps its existing schema. Distinct JSON
+-    schemas from other declared successes form a union, since any of them can
+-    be returned by the operation. Non-object results are wrapped to comply
+-    with MCP requirements. If any successful response has no content, there
+-    is no output schema, since the operation may answer without a body.
++    The primary success response keeps its schema, and distinct JSON schemas
++    from other declared successes form a union, since any of them can be
++    returned. Non-object results are wrapped to comply with MCP requirements.
++    When any successful response has no content, or can return a non-JSON body
++    (files, text) through any of its media types, there is no output schema,
++    since the operation may answer without structured content.
+ 
+     Args:
+         responses: Dictionary of ResponseInfo objects keyed by status code
+@@ -1076,9 +1108,17 @@ def extract_output_schema_from_responses(
+         return None
+ 
+     # MCP requires structured content from a tool that advertises an output
+-    # schema, which a bodiless success response (e.g. 204) cannot provide.
++    # schema, which a bodiless success response (e.g. 204) or a non-JSON body
++    # (a file or text, returned as content blocks) cannot provide.
+     if any(
+-        status_code.startswith("2") and not resp_info.content_schema
++        status_code.startswith("2")
++        and (
++            not resp_info.content_schema
++            or not all(
++                _declares_json_document(content_type, content_schema)
++                for content_type, content_schema in resp_info.content_schema.items()
++            )
++        )
+         for status_code, resp_info in responses.items()
+     ):
+         return None
+@@ -1109,25 +1149,13 @@ def extract_output_schema_from_responses(
+     if primary_schema is None:
+         return None
+ 
++    # Every success response is JSON by now, so each one joins the union.
+     output_schemas = [primary_schema]
+     for status_code, alternative in responses.items():
+         if alternative is response_info or not status_code.startswith("2"):
+             continue
+-        # Other media types retain their existing handling. This union covers
+-        # JSON successes, whose structured content is validated by MCP clients.
+-        json_content = {
+-            media_type: schema
+-            for media_type, schema in alternative.content_schema.items()
+-            if (normalized := media_type.split(";", 1)[0].strip().lower())
+-            in {"application/json", "text/json"}
+-            or normalized.endswith("+json")
+-        }
+-        if not json_content:
+-            continue
+         schema = _extract_response_output_schema(
+-            ResponseInfo(content_schema=json_content),
+-            schema_definitions,
+-            openapi_version,
++            alternative, schema_definitions, openapi_version
+         )
+         if schema is None:
+             return None
+@@ -1145,28 +1173,28 @@ def _extract_response_output_schema(
+     openapi_version: str | None,
+ ) -> dict[str, Any] | None:
+     """Convert one response using the established media-type and wrapping rules."""
+-    # Prefer application/json, then fall back to other JSON-compatible types
+-    json_compatible_types = [
+-        "application/json",
+-        "application/vnd.api+json",
+-        "application/hal+json",
+-        "application/ld+json",
+-        "text/json",
+-    ]
++    # Declared types may carry parameters or odd casing (`Application/JSON;
++    # charset=utf-8`), so compare on the bare lowercase media type.
++    bare_types = {
++        content_type.split(";")[0].strip().lower(): content_schema
++        for content_type, content_schema in reversed(
++            list(response_info.content_schema.items())
++        )
++    }
+ 
+     schema = None
+-    for content_type in json_compatible_types:
+-        if content_type in response_info.content_schema:
+-            schema = response_info.content_schema[content_type]
++    # Prefer application/json, then fall back to other JSON-compatible types
++    for content_type in _JSON_COMPATIBLE_TYPES:
++        if content_type in bare_types:
++            schema = bare_types[content_type]
+             break
+ 
+-    # If no JSON-compatible type found, try the first available content type
+-    if schema is None and response_info.content_schema:
+-        first_content_type = next(iter(response_info.content_schema))
+-        schema = response_info.content_schema[first_content_type]
+-        logger.debug(
+-            f"Using non-JSON content type for output schema: {first_content_type}"
+-        )
++    # Any other structured-syntax JSON type (e.g. application/vnd.acme+json)
++    if schema is None:
++        for content_type, content_schema in bare_types.items():
++            if content_type.endswith("+json"):
++                schema = content_schema
++                break
+ 
+     if not schema or not isinstance(schema, dict):
+         return None
+diff --git a/tests/server/providers/openapi/test_non_json_responses.py b/tests/server/providers/openapi/test_non_json_responses.py
+new file mode 100644
+index 0000000000..0bdd12a93b
+--- /dev/null
++++ b/tests/server/providers/openapi/test_non_json_responses.py
+@@ -0,0 +1,275 @@
++"""OpenAPI tools return non-JSON success bodies as text or binary content."""
++
++import base64
++from typing import Any
++
++import httpx2
++import pytest
++from fastapi import FastAPI, Response
++from mcp_types import EmbeddedResource, ImageContent, TextContent
++
++from fastmcp import Client, FastMCP
++from fastmcp.exceptions import ToolError
++
++ZIP_BYTES = b"PK\x03\x04\x14\x00\x00\x00\xff\xfe"
++PNG_BYTES = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff"
++MARKDOWN = "# Title\n\nSome *text*.\n"
++
++
++def _binary(media_type: str) -> dict[str, Any]:
++    return {media_type: {"schema": {"type": "string", "format": "binary"}}}
++
++
++def _spec(openapi_version: str) -> dict[str, Any]:
++    def op(operation_id: str, content: dict[str, Any] | None) -> dict[str, Any]:
++        response: dict[str, Any] = {"description": "OK"}
++        if content is not None:
++            response["content"] = content
++        return {"get": {"operationId": operation_id, "responses": {"200": response}}}
++
++    return {
++        "openapi": openapi_version,
++        "info": {"title": "Files", "version": "1"},
++        "paths": {
++            "/archive": op("get_archive", _binary("application/zip")),
++            "/image": op("get_image", _binary("image/png")),
++            "/readme": op(
++                "get_readme", {"text/markdown": {"schema": {"type": "string"}}}
++            ),
++            # A common mismatch: the file is declared as a JSON binary string but
++            # served with its own media type.
++            "/document": op("get_document", _binary("application/json")),
++            "/blob": op("get_blob", _binary("application/octet-stream")),
++            "/item": op(
++                "get_item",
++                {
++                    "application/json": {
++                        "schema": {
++                            "type": "object",
++                            "properties": {"name": {"type": "string"}},
++                        }
++                    }
++                },
++            ),
++            "/missing": op("get_missing", None),
++        },
++    }
++
++
++def _app(blob: bytes) -> FastAPI:
++    app = FastAPI()
++
++    @app.get("/archive")
++    async def archive():
++        return Response(ZIP_BYTES, media_type="application/zip")
++
++    @app.get("/image")
++    async def image():
++        return Response(PNG_BYTES, media_type="image/png")
++
++    @app.get("/readme")
++    async def readme():
++        return Response(MARKDOWN, media_type="text/markdown")
++
++    @app.get("/document")
++    async def document():
++        return Response(MARKDOWN, media_type="text/markdown")
++
++    @app.get("/blob")
++    async def blob_route():
++        return Response(blob, media_type="application/octet-stream")
++
++    @app.get("/item")
++    async def item():
++        return {"name": "a"}
++
++    @app.get("/missing")
++    async def missing():
++        return Response(
++            '{"detail": "gone"}', status_code=404, media_type="application/json"
++        )
++
++    return app
++
++
++async def _call(
++    openapi_version: str,
++    tool: str,
++    blob: bytes = b"",
++    base_url: str = "http://test",
++) -> tuple[Any, dict[str, Any]]:
++    async with httpx2.AsyncClient(
++        base_url=base_url, transport=httpx2.ASGITransport(app=_app(blob))
++    ) as http:
++        server = FastMCP.from_openapi(openapi_spec=_spec(openapi_version), client=http)
++        async with Client(server) as client:
++            tools = {t.name: t for t in await client.list_tools()}
++            result = await client.call_tool(tool, {})
++    return result, tools
++
++
++@pytest.mark.parametrize("openapi_version", ["3.0.3", "3.1.0"])
++async def test_binary_body_is_returned_as_blob_resource(openapi_version: str):
++    result, tools = await _call(openapi_version, "get_archive")
++
++    (resource,) = [c for c in result.content if isinstance(c, EmbeddedResource)]
++    assert resource.resource.mime_type == "application/zip"
++    assert base64.b64decode(resource.resource.blob) == ZIP_BYTES
++    assert str(resource.resource.uri) == "http://test/archive"
++    assert tools["get_archive"].output_schema is None
++
++
++async def test_blob_resource_uri_omits_credentials():
++    result, _ = await _call("3.1.0", "get_archive", base_url="http://user:secret@test")
++
++    (resource,) = [c for c in result.content if isinstance(c, EmbeddedResource)]
++    assert str(resource.resource.uri) == "http://test/archive"
++
++
++@pytest.mark.parametrize("openapi_version", ["3.0.3", "3.1.0"])
++async def test_image_body_is_returned_as_image_content(openapi_version: str):
++    result, _ = await _call(openapi_version, "get_image")
++
++    (image,) = [c for c in result.content if isinstance(c, ImageContent)]
++    assert image.mime_type == "image/png"
++    assert base64.b64decode(image.data) == PNG_BYTES
++
++
++@pytest.mark.parametrize("openapi_version", ["3.0.3", "3.1.0"])
++@pytest.mark.parametrize("tool", ["get_readme", "get_document"])
++async def test_text_body_is_returned_as_text(openapi_version: str, tool: str):
++    result, tools = await _call(openapi_version, tool)
++
++    assert [c.text for c in result.content if isinstance(c, TextContent)] == [MARKDOWN]
++    assert tools[tool].output_schema is None
++
++
++@pytest.mark.parametrize("openapi_version", ["3.0.3", "3.1.0"])
++async def test_untyped_utf8_body_is_returned_as_text(openapi_version: str):
++    result, _ = await _call(openapi_version, "get_blob", blob=MARKDOWN.encode())
++
++    assert [c.text for c in result.content if isinstance(c, TextContent)] == [MARKDOWN]
++
++
++@pytest.mark.parametrize("openapi_version", ["3.0.3", "3.1.0"])
++async def test_untyped_binary_body_stays_binary(openapi_version: str):
++    data = b"\x00\x01\xffbinary"
++    result, _ = await _call(openapi_version, "get_blob", blob=data)
++
++    (resource,) = [c for c in result.content if isinstance(c, EmbeddedResource)]
++    assert resource.resource.mime_type == "application/octet-stream"
++    assert base64.b64decode(resource.resource.blob) == data
++
++
++@pytest.mark.parametrize("openapi_version", ["3.0.3", "3.1.0"])
++async def test_json_body_keeps_structured_content(openapi_version: str):
++    result, tools = await _call(openapi_version, "get_item")
++
++    assert result.structured_content == {"name": "a"}
++    assert tools["get_item"].output_schema is not None
++
++
++@pytest.mark.parametrize("openapi_version", ["3.0.3", "3.1.0"])
++async def test_http_errors_still_raise(openapi_version: str):
++    with pytest.raises(ToolError, match="404"):
++        await _call(openapi_version, "get_missing")
++
++
++ITEM_SCHEMA = {"type": "object", "properties": {"name": {"type": "string"}}}
++
++
++def _alternatives_spec(responses: dict[str, Any]) -> dict[str, Any]:
++    return {
++        "openapi": "3.1.0",
++        "info": {"title": "Exports", "version": "1"},
++        "paths": {
++            "/export": {
++                "get": {
++                    "operationId": "export",
++                    "parameters": [
++                        {
++                            "name": "format",
++                            "in": "query",
++                            "required": True,
++                            "schema": {"type": "string"},
++                        }
++                    ],
++                    "responses": responses,
++                }
++            }
++        },
++    }
++
++
++def _alternatives_app(file_status: int) -> FastAPI:
++    app = FastAPI()
++
++    @app.get("/export")
++    async def export(format: str):
++        if format == "zip":
++            return Response(
++                ZIP_BYTES, status_code=file_status, media_type="application/zip"
++            )
++        return {"name": "a"}
++
++    return app
++
++
++@pytest.mark.parametrize(
++    "responses, file_status",
++    [
++        pytest.param(
++            {
++                "200": {
++                    "description": "OK",
++                    "content": {
++                        "application/json": {"schema": ITEM_SCHEMA},
++                        **_binary("application/zip"),
++                    },
++                }
++            },
++            200,
++            id="same-status",
++        ),
++        pytest.param(
++            {
++                "200": {
++                    "description": "OK",
++                    "content": {"application/json": {"schema": ITEM_SCHEMA}},
++                },
++                "201": {"description": "File", "content": _binary("application/zip")},
++            },
++            201,
++            id="201-file",
++        ),
++        pytest.param(
++            {
++                "200": {
++                    "description": "OK",
++                    "content": {"application/json": {"schema": ITEM_SCHEMA}},
++                },
++                "206": {"description": "Part", "content": _binary("application/zip")},
++            },
++            206,
++            id="206-file",
++        ),
++    ],
++)
++async def test_json_or_file_alternatives_both_return(
++    responses: dict[str, Any], file_status: int
++):
++    async with httpx2.AsyncClient(
++        base_url="http://test",
++        transport=httpx2.ASGITransport(app=_alternatives_app(file_status)),
++    ) as http:
++        server = FastMCP.from_openapi(
++            openapi_spec=_alternatives_spec(responses), client=http
++        )
++        async with Client(server) as client:
++            json_result = await client.call_tool("export", {"format": "json"})
++            file_result = await client.call_tool("export", {"format": "zip"})
++
++    assert json_result.structured_content == {"name": "a"}
++    (resource,) = [c for c in file_result.content if isinstance(c, EmbeddedResource)]
++    assert resource.resource.mime_type == "application/zip"
++    assert base64.b64decode(resource.resource.blob) == ZIP_BYTES
+diff --git a/tests/utilities/openapi/test_output_schema_media_types.py b/tests/utilities/openapi/test_output_schema_media_types.py
+new file mode 100644
+index 0000000000..05054eaeba
+--- /dev/null
++++ b/tests/utilities/openapi/test_output_schema_media_types.py
+@@ -0,0 +1,81 @@
++"""Output schemas are only derived from success responses that declare JSON documents."""
++
++from typing import Any
++
++import pytest
++
++from fastmcp.utilities.openapi.models import ResponseInfo
++from fastmcp.utilities.openapi.schemas import extract_output_schema_from_responses
++
++BINARY = {"type": "string", "format": "binary"}
++ITEM = {"type": "object", "properties": {"name": {"type": "string"}}}
++
++
++def _output_schema(content: dict[str, Any]) -> dict[str, Any] | None:
++    return extract_output_schema_from_responses(
++        {"200": ResponseInfo(description="OK", content_schema=content)},
++        openapi_version="3.0.3",
++    )
++
++
++@pytest.mark.parametrize(
++    "content",
++    [
++        pytest.param({"application/zip": BINARY}, id="zip"),
++        pytest.param({"image/png": BINARY}, id="image"),
++        pytest.param({"text/markdown": {"type": "string"}}, id="text"),
++        pytest.param({"application/octet-stream": BINARY}, id="octet-stream"),
++        pytest.param({"application/json": BINARY}, id="json-declared-binary"),
++        pytest.param({"application/zip": BINARY, "application/json": ITEM}, id="mixed"),
++    ],
++)
++def test_non_json_success_response_has_no_output_schema(content: dict[str, Any]):
++    assert _output_schema(content) is None
++
++
++@pytest.mark.parametrize(
++    "content",
++    [
++        pytest.param({"application/json": ITEM}, id="json"),
++        pytest.param({"application/hal+json": ITEM}, id="json-compatible"),
++        pytest.param({"application/vnd.acme+json": ITEM}, id="vendor-json"),
++        pytest.param({"application/json; charset=utf-8": ITEM}, id="json-parameter"),
++        pytest.param({"Application/JSON": ITEM}, id="json-mixed-case"),
++        pytest.param({"Application/Vnd.Acme+JSON": ITEM}, id="vendor-json-mixed-case"),
++    ],
++)
++def test_json_success_response_keeps_output_schema(content: dict[str, Any]):
++    schema = _output_schema(content)
++
++    assert schema is not None
++    assert schema["properties"]["name"] == {"type": "string"}
++
++
++@pytest.mark.parametrize(
++    "annotations",
++    [
++        pytest.param({"contentMediaType": "text/html"}, id="media-type"),
++        pytest.param(
++            {"contentEncoding": "base64", "contentMediaType": "application/pdf"},
++            id="encoded-media-type",
++        ),
++    ],
++)
++def test_json_string_with_content_annotations_keeps_output_schema(
++    annotations: dict[str, str],
++):
++    schema = _output_schema(
++        {"application/json": {"type": "string", "minLength": 8, **annotations}}
++    )
++
++    assert schema is not None
++    assert schema["x-fastmcp-wrap-result"] is True
++    assert schema["properties"]["result"]["minLength"] == 8
++
++
++def test_json_string_response_is_still_wrapped():
++    schema = _output_schema({"application/json": {"type": "string"}})
++
++    assert schema is not None
++    assert schema["x-fastmcp-wrap-result"] is True
++    assert schema["properties"]["result"] == {"type": "string"}
+diff --git a/tests/utilities/openapi/test_parser.py b/tests/utilities/openapi/test_parser.py
+index 46e4358768..3b78982056 100644
+--- a/tests/utilities/openapi/test_parser.py
++++ b/tests/utilities/openapi/test_parser.py
+@@ -584,13 +584,15 @@ def test_json_and_bodiless_success_responses_are_extracted(self):
+ 
+         (route,) = parse_openapi_to_http_routes(spec)
+ 
+-        assert list(route.responses) == ["201", "202", "204", "206"]
++        assert list(route.responses) == ["201", "202", "204", "206", "207"]
+         assert route.responses["201"].content_schema == {
+             "application/json": {"type": "object"}
+         }
+         assert route.responses["202"].content_schema == {}
+         assert route.responses["204"].description == "No content"
+         assert route.responses["204"].content_schema == {}
++        # Other non-JSON successes keep only their media types.
++        assert route.responses["207"].content_schema == {"application/pdf": {}}
+ 
+ 
+ class TestEscapedSchemaNameReferences:

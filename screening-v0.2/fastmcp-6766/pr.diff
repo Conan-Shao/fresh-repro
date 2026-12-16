@@ -1,0 +1,545 @@
+diff --git a/docs/servers/telemetry.mdx b/docs/servers/telemetry.mdx
+index 36c612c204..e73e674c49 100644
+--- a/docs/servers/telemetry.mdx
++++ b/docs/servers/telemetry.mdx
+@@ -163,6 +163,10 @@ tools/call remote_search (CLIENT)
+         └── [remote server spans via trace context propagation]
+ ```
+ 
++### Behind an instrumented HTTP framework
++
++When the MCP client sends valid trace context in `_meta`, FastMCP uses it as the `SERVER` span's parent. If a different span is active when the HTTP request reaches FastMCP, FastMCP keeps it as a [span link](https://opentelemetry.io/docs/specs/otel/trace/api/#link) with `fastmcp.link.kind = "http_ambient"`. This can be the HTTP server span or a span opened by nested ASGI middleware. Without valid `_meta` trace context, FastMCP inherits the active span as its parent.
++
+ ### Background tasks
+ 
+ Background task traces have two parts:
+@@ -544,6 +548,7 @@ All custom attributes use the `fastmcp.` prefix for features unique to FastMCP:
+ | `fastmcp.component.type` | `tool`, `resource`, `prompt`, or `resource_template` |
+ | `fastmcp.component.key` | Full component key, including type and version delimiter (e.g., `tool:greet@` or `tool:greet@v2`) |
+ | `fastmcp.provider.type` | Provider class (`LocalProvider`, `FastMCPProvider`, `ProxyProvider`) |
++| `fastmcp.link.kind` | On a span link: `http_ambient` for the span active at HTTP dispatch |
+ 
+ Provider-specific attributes for delegation context:
+ 
+diff --git a/fastmcp_slim/fastmcp/server/telemetry.py b/fastmcp_slim/fastmcp/server/telemetry.py
+index 82adec39ee..ab53423ee8 100644
+--- a/fastmcp_slim/fastmcp/server/telemetry.py
++++ b/fastmcp_slim/fastmcp/server/telemetry.py
+@@ -5,10 +5,12 @@
+ from contextvars import ContextVar
+ from dataclasses import dataclass
+ 
++from mcp.server.context import ServerRequestContext
+ from opentelemetry import context as otel_context
+ from opentelemetry.context import Context
+ from opentelemetry.trace import (
+     INVALID_SPAN,
++    Link,
+     Span,
+     SpanKind,
+     Status,
+@@ -17,8 +19,8 @@
+ )
+ 
+ from fastmcp.telemetry import (
++    _extract_meta_trace_context,
+     error_span_attributes,
+-    extract_trace_context,
+     get_tracer,
+     restore_dropped_attributes,
+     telemetry_mode,
+@@ -32,6 +34,10 @@
+ # below (the API `Span` type does not expose readable attributes).
+ SEAM_SPAN_MARKER = "fastmcp.span.seam"
+ 
++# Set on the link to the span active during an HTTP request that `_meta` displaced as parent.
++LINK_KIND_ATTRIBUTE = "fastmcp.link.kind"
++HTTP_AMBIENT_LINK_KIND = "http_ambient"
++
+ 
+ # Tracks the SERVER span opened at the current request's seam. When the
+ # high-level path reaches `server_span` and this span is still the active span,
+@@ -55,6 +61,10 @@ class _SeamSpan:
+     "fastmcp_server_span_open", default=False
+ )
+ 
++_propagated_request: ContextVar[ServerRequestContext | None] = ContextVar(
++    "fastmcp_propagated_request", default=None
++)
++
+ 
+ def get_auth_span_attributes() -> dict[str, str]:
+     """Get auth attributes for the current request, if authenticated."""
+@@ -131,14 +141,35 @@ def get_network_span_attributes() -> dict[str, str]:
+     return attrs
+ 
+ 
+-def _get_parent_trace_context() -> Context | None:
+-    """Get parent trace context from request meta for distributed tracing."""
++def _get_parent_trace_context() -> tuple[Context | None, list[Link]]:
++    """Return the SERVER span's parent and links.
++
++    `_meta` trace context is the parent when present; a different current span
++    (e.g. an HTTP request span) is kept as a link. Otherwise the parent is
++    `None`, so the current context applies.
++    """
+     from fastmcp.server.dependencies import fastmcp_request_ctx
+ 
+     req_ctx = fastmcp_request_ctx.get()
+-    if req_ctx is not None and req_ctx.meta:
+-        return extract_trace_context(req_ctx.meta)
+-    return None
++    if req_ctx is None:
++        return None, []
++    parent_context = _extract_meta_trace_context(req_ctx.meta)
++    if parent_context is None:
++        return None, []
++
++    ambient = get_current_span().get_span_context()
++    parent = get_current_span(parent_context).get_span_context()
++    if not ambient.is_valid or (
++        ambient.trace_id == parent.trace_id and ambient.span_id == parent.span_id
++    ):
++        return parent_context, []
++
++    attributes = (
++        {LINK_KIND_ATTRIBUTE: HTTP_AMBIENT_LINK_KIND}
++        if req_ctx.request is not None
++        else None
++    )
++    return parent_context, [Link(ambient, attributes=attributes)]
+ 
+ 
+ @contextmanager
+@@ -156,14 +187,25 @@ def _propagation_only_span() -> Generator[Span, None, None]:
+     Yields `INVALID_SPAN`, which is non-recording, so callers' `is_recording()`
+     guards skip attribute and error bookkeeping on it.
+     """
+-    parent_context = _get_parent_trace_context()
++    from fastmcp.server.dependencies import fastmcp_request_ctx
++
++    request = fastmcp_request_ctx.get()
++    # The dispatcher and handler each wrap the same SDK request. Preserve any
++    # middleware spans created after its trace context was already attached.
++    if request is None or _propagated_request.get() is request._srctx:
++        yield INVALID_SPAN
++        return
++
++    parent_context = _extract_meta_trace_context(request.meta)
+     if parent_context is None:
+         yield INVALID_SPAN
+         return
+     token = otel_context.attach(parent_context)
++    request_token = _propagated_request.set(request._srctx)
+     try:
+         yield INVALID_SPAN
+     finally:
++        _propagated_request.reset(request_token)
+         otel_context.detach(token)
+ 
+ 
+@@ -223,6 +265,8 @@ def seam_span(method: str, server_name: str) -> Generator[Span, None, None]:
+     that has to know the difference, because the seam is where the incoming
+     `_meta` parent context is applied for the whole request.
+     """
++    from fastmcp.server.dependencies import fastmcp_request_ctx
++
+     if telemetry_mode() == "propagation_only":
+         with _propagation_only_span() as span:
+             yield span
+@@ -236,12 +280,14 @@ def seam_span(method: str, server_name: str) -> Generator[Span, None, None]:
+         **get_auth_span_attributes(),
+         **get_session_span_attributes(),
+     }
++    parent_context, links = _get_parent_trace_context()
+     tracer = get_tracer()
+     with tracer.start_as_current_span(
+         method,
+-        context=_get_parent_trace_context(),
++        context=parent_context,
+         kind=SpanKind.SERVER,
+         attributes=attrs,
++        links=links or None,
+         record_exception=False,
+         set_status_on_exception=False,
+     ) as span:
+@@ -259,6 +305,10 @@ def seam_span(method: str, server_name: str) -> Generator[Span, None, None]:
+             restore_dropped_attributes(span, attrs)
+         seam = _SeamSpan(span)
+         token = _active_seam_span.set(seam)
++        # Middleware can enter scoped suppression after this native span has
++        # already applied the incoming parent.
++        request = fastmcp_request_ctx.get()
++        request_token = _propagated_request.set(request._srctx if request else None)
+         # A seam is a new inbound request, even one an in-process proxy sends
+         # from inside another server's tool call.
+         open_token = _server_span_open.set(False)
+@@ -271,6 +321,7 @@ def seam_span(method: str, server_name: str) -> Generator[Span, None, None]:
+             if seam.error is not None:
+                 record_span_exception(span, seam.error)
+             _server_span_open.reset(open_token)
++            _propagated_request.reset(request_token)
+             _active_seam_span.reset(token)
+ 
+ 
+@@ -302,9 +353,9 @@ def server_span(
+     Automatically records any exception on the span and sets error status.
+ 
+     In `propagation_only` mode no span is opened or enriched. The seam has
+-    normally already attached the incoming parent context for this request;
+-    doing it again here is a no-op, and covers the in-process callers that
+-    bypass the dispatcher and so never reach the seam at all.
++    normally already attached the incoming parent context for this request,
++    so the active context (including middleware spans) is preserved. Calls
++    that bypass the dispatcher can still attach incoming context here.
+     """
+     if telemetry_mode() == "propagation_only":
+         with _propagation_only_span() as span:
+@@ -361,12 +412,16 @@ def server_span(
+             _server_span_open.reset(token)
+         return
+ 
++    # When the seam is already open, a fallback span stays under the active
++    # context. The seam already resolved the remote parent and transport link.
++    parent_context, links = _get_parent_trace_context() if seam is None else (None, [])
+     tracer = get_tracer()
+     with tracer.start_as_current_span(
+         name,
+-        context=_get_parent_trace_context(),
++        context=parent_context,
+         kind=SpanKind.SERVER,
+         attributes=attrs,
++        links=links or None,
+         record_exception=False,
+         set_status_on_exception=False,
+     ) as span:
+diff --git a/fastmcp_slim/fastmcp/telemetry.py b/fastmcp_slim/fastmcp/telemetry.py
+index ea936078c0..03d94de386 100644
+--- a/fastmcp_slim/fastmcp/telemetry.py
++++ b/fastmcp_slim/fastmcp/telemetry.py
+@@ -277,6 +277,32 @@ def restore_dropped_attributes(
+         span.set_attributes(attrs)
+ 
+ 
++def _extract_meta_trace_context(meta: Mapping[str, Any] | None) -> Context | None:
++    """Return the valid trace context sent in `_meta`, ignoring the current span."""
++    if telemetry_mode() == "off" or not meta:
++        return None
++
++    carrier: dict[str, str] = {}
++    if TRACE_PARENT_KEY in meta:
++        carrier["traceparent"] = str(meta[TRACE_PARENT_KEY])
++    if TRACE_STATE_KEY in meta:
++        carrier["tracestate"] = str(meta[TRACE_STATE_KEY])
++    if (
++        not carrier
++        or not trace.get_current_span(propagate.extract(carrier))
++        .get_span_context()
++        .is_valid
++    ):
++        return None
++
++    # Extract *onto the current context* rather than a fresh root, so the
++    # incoming parent is added without discarding context values the
++    # caller already established — active baggage, and FastMCP's own
++    # suppression marker, which would otherwise be dropped the moment the
++    # extracted context is attached.
++    return propagate.extract(carrier, context=otel_context.get_current())
++
++
+ def extract_trace_context(meta: dict[str, Any] | None) -> Context:
+     """Extract trace context from an MCP request meta dict.
+ 
+@@ -299,23 +325,8 @@ def extract_trace_context(meta: dict[str, Any] | None) -> Context:
+     if current_span.get_span_context().is_valid:
+         return otel_context.get_current()
+ 
+-    if not meta:
+-        return otel_context.get_current()
+-
+-    carrier: dict[str, str] = {}
+-    if TRACE_PARENT_KEY in meta:
+-        carrier["traceparent"] = str(meta[TRACE_PARENT_KEY])
+-    if TRACE_STATE_KEY in meta:
+-        carrier["tracestate"] = str(meta[TRACE_STATE_KEY])
+-
+-    if carrier:
+-        # Extract *onto the current context* rather than a fresh root, so the
+-        # incoming parent is added without discarding context values the
+-        # caller already established — active baggage, and FastMCP's own
+-        # suppression marker, which would otherwise be dropped the moment the
+-        # extracted context is attached.
+-        return propagate.extract(carrier, context=otel_context.get_current())
+-    return otel_context.get_current()
++    extracted = _extract_meta_trace_context(meta)
++    return extracted if extracted is not None else otel_context.get_current()
+ 
+ 
+ __all__ = [
+diff --git a/tests/server/telemetry/test_span_links.py b/tests/server/telemetry/test_span_links.py
+new file mode 100644
+index 0000000000..f5ea9cb8ce
+--- /dev/null
++++ b/tests/server/telemetry/test_span_links.py
+@@ -0,0 +1,261 @@
++"""`_meta` trace context parents the SERVER span; an ambient HTTP span is linked."""
++
++from __future__ import annotations
++
++from typing import Any
++from unittest.mock import MagicMock
++
++import pytest
++from mcp.shared import jsonrpc_dispatcher
++from opentelemetry import propagate, trace
++from opentelemetry.sdk.trace import ReadableSpan
++from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
++from opentelemetry.trace import SpanKind
++from starlette.middleware import Middleware
++from starlette.types import ASGIApp, Receive, Scope, Send
++
++import fastmcp
++from fastmcp import Client, FastMCP
++from fastmcp.client.mixins import tools as client_tools
++from fastmcp.server.dependencies import FastMCPRequestContext, fastmcp_request_ctx
++from fastmcp.server.middleware.middleware import CallNext, MiddlewareContext
++from fastmcp.server.middleware.middleware import Middleware as FastMCPMiddleware
++from fastmcp.server.telemetry import _get_parent_trace_context
++from fastmcp.telemetry import suppress_fastmcp_telemetry
++from fastmcp.utilities.tests import asgi_server
++
++TRACEPARENT = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
++
++
++class AsgiSpanMiddleware:
++    """Opens an HTTP span from request headers, like OTel ASGI instrumentation."""
++
++    def __init__(self, app: ASGIApp) -> None:
++        self.app = app
++
++    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
++        if scope["type"] != "http":
++            await self.app(scope, receive, send)
++            return
++        headers = {k.decode(): v.decode() for k, v in scope["headers"]}
++        with trace.get_tracer("test").start_as_current_span(
++            "HTTP POST", context=propagate.extract(headers), kind=SpanKind.SERVER
++        ):
++            await self.app(scope, receive, send)
++
++
++class ToolSpanMiddleware(FastMCPMiddleware):
++    async def on_call_tool(self, context: MiddlewareContext, call_next: CallNext):
++        with trace.get_tracer("test").start_as_current_span("tool-middleware"):
++            return await call_next(context)
++
++
++def _server() -> FastMCP:
++    mcp = FastMCP("test-server")
++
++    @mcp.tool()
++    def greet(name: str) -> str:
++        with trace.get_tracer("test").start_as_current_span("user-work"):
++            return f"Hello, {name}!"
++
++    return mcp
++
++
++def _span(spans: tuple[ReadableSpan, ...], name: str) -> ReadableSpan:
++    return next(s for s in spans if s.name == name)
++
++
++def _span_ids(spans: tuple[ReadableSpan, ...], name: str) -> set[int]:
++    return {s.context.span_id for s in spans if s.name == name and s.context}
++
++
++async def _call_over_http(mcp: FastMCP | None = None, **http_app_kwargs: Any) -> None:
++    async with (
++        asgi_server(
++            mcp or _server(),
++            middleware=[Middleware(AsgiSpanMiddleware)],
++            **http_app_kwargs,
++        ) as server,
++        server.client() as client,
++    ):
++        await client.call_tool("greet", {"name": "World"})
++
++
++@pytest.mark.parametrize("stateless_http", [False, True])
++@pytest.mark.parametrize("method", ["tools/call greet", "tools/list"])
++async def test_meta_is_parent_and_http_span_is_linked(
++    trace_exporter: InMemorySpanExporter, stateless_http: bool, method: str
++):
++    await _call_over_http(stateless_http=stateless_http)
++
++    spans = trace_exporter.get_finished_spans()
++    server = next(s for s in spans if s.name == method and s.kind == SpanKind.SERVER)
++    client_send = _span(spans, f"MCP send {method}")
++    assert server.parent is not None and client_send.context is not None
++    assert server.parent.span_id == client_send.context.span_id
++    assert len(server.links) == 1
++    assert server.links[0].context.span_id in _span_ids(spans, "HTTP POST")
++    assert server.links[0].attributes == {"fastmcp.link.kind": "http_ambient"}
++
++
++async def test_http_span_is_parent_without_meta(
++    trace_exporter: InMemorySpanExporter, monkeypatch: pytest.MonkeyPatch
++):
++    monkeypatch.setattr(client_tools, "inject_trace_context", lambda meta: meta)
++    monkeypatch.setattr(jsonrpc_dispatcher, "inject_trace_context", lambda meta: None)
++    await _call_over_http()
++
++    spans = trace_exporter.get_finished_spans()
++    server = _span(spans, "tools/call greet")
++    assert server.parent is not None
++    assert server.parent.span_id in _span_ids(spans, "HTTP POST")
++    assert server.links == ()
++
++
++async def test_propagation_only_parents_user_spans_under_meta(
++    trace_exporter: InMemorySpanExporter, monkeypatch: pytest.MonkeyPatch
++):
++    monkeypatch.setattr(fastmcp.settings, "telemetry_mode", "propagation_only")
++    with trace.get_tracer("test").start_as_current_span("caller") as caller:
++        await _call_over_http()
++
++    user_work = _span(trace_exporter.get_finished_spans(), "user-work")
++    assert user_work.context is not None
++    assert user_work.context.trace_id == caller.get_span_context().trace_id
++
++
++async def test_propagation_only_preserves_tool_middleware_parent(
++    trace_exporter: InMemorySpanExporter, monkeypatch: pytest.MonkeyPatch
++):
++    monkeypatch.setattr(fastmcp.settings, "telemetry_mode", "propagation_only")
++    mcp = _server()
++    mcp.add_middleware(ToolSpanMiddleware())
++    with trace.get_tracer("test").start_as_current_span("caller") as caller:
++        await _call_over_http(mcp)
++
++    spans = trace_exporter.get_finished_spans()
++    middleware = _span(spans, "tool-middleware")
++    user_work = _span(spans, "user-work")
++    assert middleware.parent is not None
++    assert middleware.parent.is_remote
++    assert middleware.parent.trace_id == caller.get_span_context().trace_id
++    assert middleware.context is not None and user_work.parent is not None
++    assert user_work.parent.span_id == middleware.context.span_id
++
++
++async def test_native_preserves_tool_middleware_parent(
++    trace_exporter: InMemorySpanExporter,
++):
++    mcp = _server()
++    mcp.add_middleware(ToolSpanMiddleware())
++    await _call_over_http(mcp)
++
++    spans = trace_exporter.get_finished_spans()
++    middleware = _span(spans, "tool-middleware")
++    tool = _span(spans, "tools/call greet")
++    assert middleware.context is not None and tool.parent is not None
++    assert tool.parent.span_id == middleware.context.span_id
++    assert tool.links == ()
++
++
++async def test_no_link_in_memory(trace_exporter: InMemorySpanExporter):
++    async with Client(_server()) as client:
++        await client.call_tool("greet", {"name": "World"})
++
++    assert _span(trace_exporter.get_finished_spans(), "tools/call greet").links == ()
++
++
++def _resolve(meta: dict[str, Any]):
++    ctx = FastMCPRequestContext(
++        session=MagicMock(),
++        request_id="0",
++        meta=meta,
++        request=MagicMock(),
++        protocol_version="2025-06-18",
++        close_sse_stream=None,
++        lifespan_context=MagicMock(),
++        _srctx=MagicMock(meta=None),
++    )
++    token = fastmcp_request_ctx.set(ctx)
++    try:
++        return _get_parent_trace_context()
++    finally:
++        fastmcp_request_ctx.reset(token)
++
++
++def test_meta_wins_when_both_are_visible(trace_exporter: InMemorySpanExporter):
++    """Holds however the transport carries the ambient span into the handler."""
++    with trace.get_tracer("test").start_as_current_span("ambient") as ambient:
++        parent_context, links = _resolve({"traceparent": TRACEPARENT})
++
++    assert parent_context is not None
++    parent = trace.get_current_span(parent_context).get_span_context()
++    assert format(parent.span_id, "016x") == "00f067aa0ba902b7"
++    assert [link.context for link in links] == [ambient.get_span_context()]
++
++
++def test_malformed_meta_is_ignored(trace_exporter: InMemorySpanExporter):
++    with trace.get_tracer("test").start_as_current_span("ambient"):
++        assert _resolve({"traceparent": "not-a-traceparent"}) == (None, [])
++
++
++class ScopedSuppressionMiddleware(FastMCPMiddleware):
++    async def on_call_tool(self, context: MiddlewareContext, call_next: CallNext):
++        with (
++            trace.get_tracer("review").start_as_current_span("tool-middleware"),
++            suppress_fastmcp_telemetry(),
++        ):
++            return await call_next(context)
++
++
++@pytest.mark.parametrize("stateless_http", [False, True])
++async def test_suppress_inside_native_request_preserves_parent(
++    trace_exporter, stateless_http
++):
++    mcp = _server()
++    mcp.add_middleware(ScopedSuppressionMiddleware())
++    await _call_over_http(mcp, stateless_http=stateless_http)
++    spans = trace_exporter.get_finished_spans()
++    request = next(
++        span
++        for span in spans
++        if span.name == "tools/call" and span.kind == SpanKind.SERVER
++    )
++    middleware = _span(spans, "tool-middleware")
++    tool = _span(spans, "user-work")
++    assert middleware.parent is not None and request.context is not None
++    assert tool.parent is not None and middleware.context is not None
++    assert middleware.parent.span_id == request.context.span_id
++    assert tool.parent.span_id == middleware.context.span_id
++
++
++class AsgiRoutingSpan:
++    def __init__(self, app):
++        self.app = app
++
++    async def __call__(self, scope, receive, send):
++        with trace.get_tracer("review").start_as_current_span("tenant-routing"):
++            await self.app(scope, receive, send)
++
++
++async def test_http_ambient_link_points_to_active_routing_span(trace_exporter):
++    async with (
++        asgi_server(
++            _server(),
++            middleware=[Middleware(AsgiSpanMiddleware), Middleware(AsgiRoutingSpan)],
++        ) as server,
++        server.client() as client,
++    ):
++        await client.call_tool("greet", {"name": "World"})
++    spans = trace_exporter.get_finished_spans()
++    request = _span(spans, "tools/call greet")
++    (link,) = request.links
++    assert link.attributes == {"fastmcp.link.kind": "http_ambient"}
++    routing = next(
++        span
++        for span in spans
++        if span.context and span.context.span_id == link.context.span_id
++    )
++    assert routing.name == "tenant-routing"
++    assert routing.parent is not None
++    assert routing.parent.span_id in _span_ids(spans, "HTTP POST")

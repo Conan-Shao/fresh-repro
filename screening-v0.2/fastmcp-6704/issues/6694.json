@@ -1,0 +1,31 @@
+{
+ "number": 6694,
+ "title": "OpenAPI cookie parameters are sent unencoded, so `;` in a value adds cookies",
+ "body": "Scalar cookie parameters, and the items of exploded (default) array and object cookies, go into the `Cookie` header without encoding. A `;` in a tool argument splits the header into cookies the call never named. A non-ASCII value fails the call, because httpx refuses the header. The non-exploded forms already percent-encode `%`, `,`, `;` and `=`.\n\n```python\nimport asyncio\nimport httpx2\nfrom fastmcp import Client, FastMCP\n\nspec = {\n    \"openapi\": \"3.1.0\",\n    \"info\": {\"title\": \"t\", \"version\": \"1\"},\n    \"paths\": {\"/items\": {\"get\": {\n        \"operationId\": \"op\",\n        \"parameters\": [{\"name\": \"session\", \"in\": \"cookie\", \"required\": True, \"schema\": {\"type\": \"string\"}}],\n        \"responses\": {\"200\": {\"description\": \"ok\"}},\n    }}},\n}\n\ndef handler(request):\n    print(request.headers[\"cookie\"])  # session=abc; role=admin\n    return httpx2.Response(200, json={})\n\nasync def main():\n    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler), base_url=\"http://api\") as http:\n        async with Client(FastMCP.from_openapi(openapi_spec=spec, client=http)) as client:\n            await client.call_tool(\"op\", {\"session\": \"abc; role=admin\"})\n\nasyncio.run(main())\n```\n\nRFC 6265 cookie values exclude `;`, `,`, whitespace and non-ASCII, and OpenAPI 3.1 `form` style (RFC 6570) percent-encodes them. Tool arguments come from a model, so text the model was shown can choose them.\n\nFound by property-based testing (`tests/pbt/test_openapi_params.py::test_each_parameter_reaches_the_backend_as_sent`).",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6694",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-23T00:23:19Z"
+}

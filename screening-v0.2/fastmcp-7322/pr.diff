@@ -1,0 +1,115 @@
+diff --git a/fastmcp_slim/fastmcp/client/client.py b/fastmcp_slim/fastmcp/client/client.py
+index af5ef5e7a6..9ae0c28b63 100644
+--- a/fastmcp_slim/fastmcp/client/client.py
++++ b/fastmcp_slim/fastmcp/client/client.py
+@@ -825,8 +825,13 @@ def _late_bound_session_kwargs(self) -> SessionKwargs:
+         `set_sampling_callback`, and `set_elicitation_callback` then reach a
+         live session. A callback absent at connect stays absent: the session's
+         negotiated capabilities do not change until the next connection.
++
++        The trampolines close over the `_session_kwargs` dict, not the client:
++        a kept-alive session outlives the client, and a reference back to it
++        would keep the client and its transport from ever being collected.
+         """
+-        kwargs: SessionKwargs = {**self._session_kwargs}
++        live = self._session_kwargs
++        kwargs: SessionKwargs = {**live}
+ 
+         if (sampling := kwargs.get("sampling_callback")) is not None:
+ 
+@@ -838,7 +843,7 @@ async def sampling_callback(
+                 | mcp_types.CreateMessageResultWithTools
+                 | mcp_types.ErrorData
+             ):
+-                callback = self._session_kwargs.get("sampling_callback") or sampling
++                callback = live.get("sampling_callback") or sampling
+                 return await callback(context, params)
+ 
+             kwargs["sampling_callback"] = sampling_callback
+@@ -849,9 +854,7 @@ async def elicitation_callback(
+                 context: ClientRequestContext,
+                 params: mcp_types.ElicitRequestParams,
+             ) -> mcp_types.ElicitResult | mcp_types.ErrorData:
+-                callback = (
+-                    self._session_kwargs.get("elicitation_callback") or elicitation
+-                )
++                callback = live.get("elicitation_callback") or elicitation
+                 return await callback(context, params)
+ 
+             kwargs["elicitation_callback"] = elicitation_callback
+@@ -861,7 +864,7 @@ async def elicitation_callback(
+             async def list_roots_callback(
+                 context: ClientRequestContext,
+             ) -> mcp_types.ListRootsResult | mcp_types.ErrorData:
+-                callback = self._session_kwargs.get("list_roots_callback") or roots
++                callback = live.get("list_roots_callback") or roots
+                 return await callback(context)
+ 
+             kwargs["list_roots_callback"] = list_roots_callback
+diff --git a/tests/client/test_stdio.py b/tests/client/test_stdio.py
+index b045c3d372..5a066ded4b 100644
+--- a/tests/client/test_stdio.py
++++ b/tests/client/test_stdio.py
+@@ -7,6 +7,7 @@
+ import time
+ import weakref
+ from pathlib import Path
++from typing import Any
+ 
+ import anyio
+ import psutil
+@@ -28,6 +29,14 @@
+ MINIMAL_STDIO_SERVER = Path(__file__).parent / "minimal_stdio_server.py"
+ 
+ 
++async def _sampling_handler(*args: Any) -> str:
++    return "response"
++
++
++async def _elicitation_handler(*args: Any) -> dict[str, Any]:
++    return {}
++
++
+ def running_under_debugger():
+     return os.environ.get("DEBUGPY_RUNNING") == "true"
+ 
+@@ -398,6 +407,39 @@ async def test_server():
+ 
+         await wait_for_process_exit(pid)
+ 
++    @pytest.mark.parametrize(
++        "client_kwargs",
++        [
++            pytest.param(
++                {"sampling_handler": _sampling_handler}, id="sampling-handler"
++            ),
++            pytest.param(
++                {"elicitation_handler": _elicitation_handler},
++                id="elicitation-handler",
++            ),
++            pytest.param({"roots": ["file:///tmp"]}, id="roots"),
++        ],
++    )
++    async def test_keep_alive_true_exit_scope_kills_client_with_callback(
++        self, stdio_script, client_kwargs
++    ):
++        """Configured request callbacks must not keep a dropped client alive."""
++        pid: int | None = None
++
++        async def test_server():
++            transport = PythonStdioTransport(script_path=stdio_script, keep_alive=True)
++            client = Client(transport=transport, **client_kwargs)
++
++            async with client:
++                result = await client.call_tool("pid")
++                nonlocal pid
++                pid = result.data
++
++        await test_server()
++
++        gc_collect_harder()
++        await wait_for_process_exit(pid)
++
+     async def test_keep_alive_false_exit_scope_kills_server(self, stdio_script):
+         pid: int | None = None
+ 

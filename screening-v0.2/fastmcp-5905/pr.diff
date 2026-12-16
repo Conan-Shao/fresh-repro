@@ -1,0 +1,55 @@
+diff --git a/fastmcp_slim/fastmcp/server/context.py b/fastmcp_slim/fastmcp/server/context.py
+index e689c2580f..f7555c955d 100644
+--- a/fastmcp_slim/fastmcp/server/context.py
++++ b/fastmcp_slim/fastmcp/server/context.py
+@@ -510,7 +510,9 @@ async def report_progress(
+             # Update progress in Redis using Docket's progress API.
+             # Docket only exposes increment() (relative), so we compute
+             # the delta from the last reported value stored on this execution.
+-            if total is not None:
++            # Docket rejects a total below 1, e.g. an empty batch reporting
++            # total=0, so leave the default total in place in that case.
++            if total is not None and int(total) >= 1:
+                 await execution.progress.set_total(int(total))
+ 
+             current = int(progress)
+diff --git a/tests/tasks/server/test_context_background_task.py b/tests/tasks/server/test_context_background_task.py
+index 64972ad6af..f397b2639e 100644
+--- a/tests/tasks/server/test_context_background_task.py
++++ b/tests/tasks/server/test_context_background_task.py
+@@ -355,6 +355,35 @@ async def progress_tool(ctx: Context) -> str:
+         assert final.result is not None
+         assert final.result["structuredContent"] == {"result": "done"}
+ 
++    @pytest.mark.parametrize(
++        "items", [[], ["a", "b"]], ids=["empty-batch", "two-items"]
++    )
++    async def test_report_progress_with_item_count_total_in_background_task(
++        self, items: list[str]
++    ):
++        """The documented `total=len(items)` pattern completes in a background
++        task even when the batch is empty and the total is 0."""
++        mcp = FastMCP("progress-zero-total")
++        mcp.add_extension(TasksExtension())
++
++        @mcp.tool(task=True)
++        async def process(items: list[str], ctx: Context) -> str:
++            total = len(items)
++            for i, item in enumerate(items):
++                await ctx.report_progress(progress=i, total=total, message=item)
++            await ctx.report_progress(progress=total, total=total)
++            return f"processed {total}"
++
++        async with running_task_server(mcp):
++            created = await submit_task(mcp, "process", {"items": items})
++            final = await wait_for_task(mcp, created.task_id)
++
++        assert final.status == "completed"
++        assert final.result is not None
++        assert final.result["structuredContent"] == {
++            "result": f"processed {len(items)}"
++        }
++
+     async def test_context_wiring_in_background_task(self):
+         """A worker Context is wired as a background task with no live session."""
+         mcp = FastMCP("wiring-test")

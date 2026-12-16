@@ -1,0 +1,110 @@
+diff --git a/fastmcp_slim/fastmcp/server/auth/handlers/authorize.py b/fastmcp_slim/fastmcp/server/auth/handlers/authorize.py
+index b442cc65ac..7a8e9969cb 100644
+--- a/fastmcp_slim/fastmcp/server/auth/handlers/authorize.py
++++ b/fastmcp_slim/fastmcp/server/auth/handlers/authorize.py
+@@ -27,8 +27,11 @@
+ from fastmcp.server.auth.redirect_validation import build_client_redirect
+ from fastmcp.utilities.logging import get_logger
+ from fastmcp.utilities.ui import (
++    DETAIL_BOX_STYLES,
++    DETAILS_STYLES,
+     INFO_BOX_STYLES,
+     TOOLTIP_STYLES,
++    create_detail_box,
+     create_logo,
+     create_page,
+     create_secure_html_response,
+@@ -104,6 +107,23 @@ def create_unregistered_client_html(
+         </div>
+     """
+ 
++    # Endpoint details for anyone debugging the failure by hand. The JSON branch
++    # of the same handler returns these values in its body and the response
++    # carries the registration endpoint in a `Link` header, so the HTML branch
++    # should not be the one representation that discards them.
++    endpoints_box = create_detail_box(
++        [
++            ("Registration endpoint", registration_endpoint),
++            ("Authorization server metadata", discovery_endpoint),
++        ]
++    )
++    endpoints_section = f"""
++        <details>
++            <summary>Server endpoints</summary>
++            {endpoints_box}
++        </details>
++    """
++
+     # Build page content
+     content = f"""
+         <div class="container">
+@@ -111,6 +131,7 @@ def create_unregistered_client_html(
+             <h1>{title}</h1>
+             {error_box}
+             {warning_box}
++            {endpoints_section}
+         </div>
+         {help_link}
+     """
+@@ -119,6 +140,8 @@ def create_unregistered_client_html(
+     additional_styles = (
+         INFO_BOX_STYLES
+         + TOOLTIP_STYLES
++        + DETAILS_STYLES
++        + DETAIL_BOX_STYLES
+         + """
+         /* Error variant for info-box */
+         .info-box.error {
+diff --git a/tests/server/auth/test_enhanced_error_responses.py b/tests/server/auth/test_enhanced_error_responses.py
+index b0184d9c59..4cfef4af2a 100644
+--- a/tests/server/auth/test_enhanced_error_responses.py
++++ b/tests/server/auth/test_enhanced_error_responses.py
+@@ -20,6 +20,7 @@
+ from fastmcp import FastMCP
+ from fastmcp.server.auth import RemoteAuthProvider, TokenVerifier
+ from fastmcp.server.auth.auth import AccessToken
++from fastmcp.server.auth.handlers.authorize import create_unregistered_client_html
+ from fastmcp.server.auth.oauth_proxy import OAuthProxy
+ from fastmcp.server.auth.providers.jwt import JWTVerifier
+ from fastmcp.server.http import create_streamable_http_app
+@@ -144,6 +145,10 @@ def test_unregistered_client_returns_html_for_browser(self, oauth_proxy):
+             assert "Link" in response.headers
+             assert "/register" in response.headers["Link"]
+ 
++            # The page should surface the same endpoints the JSON branch returns
++            assert "https://myserver.com/register" in html
++            assert "https://myserver.com/.well-known/oauth-authorization-server" in html
++
+     def test_unregistered_client_returns_json_for_api(self, oauth_proxy):
+         """Test that unregistered client returns enhanced JSON for API clients."""
+         app = Starlette(routes=oauth_proxy.get_routes())
+@@ -664,6 +669,29 @@ def test_html_error_includes_server_branding(self, oauth_proxy):
+             # Should include custom server icon
+             assert "https://example.com/icon.png" in html
+ 
++    def test_unregistered_client_html_renders_both_endpoints(self):
++        """The HTML page must render the endpoints the handler passes to it."""
++        page = create_unregistered_client_html(
++            client_id="client-123",
++            registration_endpoint="https://myserver.com/register",
++            discovery_endpoint="https://myserver.com/.well-known/oauth-authorization-server",
++        )
++
++        assert "https://myserver.com/register" in page
++        assert "https://myserver.com/.well-known/oauth-authorization-server" in page
++
++    def test_unregistered_client_html_escapes_endpoints(self):
++        """Endpoint URLs are rendered as text, so they must stay escaped."""
++        endpoint = 'https://myserver.com/register"><script>alert(1)</script>'
++        page = create_unregistered_client_html(
++            client_id="client-123",
++            registration_endpoint=endpoint,
++            discovery_endpoint="https://myserver.com/.well-known/oauth-authorization-server",
++        )
++
++        assert "<script>" not in page
++        assert "&lt;script&gt;" in page
++
+ 
+ class TestEnhancedRequireAuthMiddleware:
+     """Tests for enhanced authentication middleware error messages."""

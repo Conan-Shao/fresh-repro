@@ -1,0 +1,279 @@
+diff --git a/docs/errors/validation_errors.md b/docs/errors/validation_errors.md
+index 52e319b9a1a..265e7fc39a4 100644
+--- a/docs/errors/validation_errors.md
++++ b/docs/errors/validation_errors.md
+@@ -1784,6 +1784,31 @@ except ValidationError as exc:
+     #> 'ordered_dict_type'
+ ```
+ 
++## `recursion_depth_exceeded`
++
++This error is raised when the input is nested deeper than the maximum depth allowed by Pydantic:
++
++```python
++from pydantic import BaseModel, ValidationError
++
++
++class Model(BaseModel):
++    x: 'Model | None' = None
++
++
++data = {}
++for _ in range(1_000):
++    data = {'x': data}
++
++try:
++    Model.model_validate(data)
++except ValidationError as exc:
++    print(repr(exc.errors()[0]['type']))
++    #> 'recursion_depth_exceeded'
++```
++
++The maximum allowed depth varies between platform, and may change between releases.
++
+ ## `recursion_loop`
+ 
+ This error is raised when a cyclic reference is detected:
+diff --git a/pydantic-core/python/pydantic_core/core_schema.py b/pydantic-core/python/pydantic_core/core_schema.py
+index 41cd9836c3b..bc8dc7ae85c 100644
+--- a/pydantic-core/python/pydantic_core/core_schema.py
++++ b/pydantic-core/python/pydantic_core/core_schema.py
+@@ -4616,6 +4616,7 @@ def definition_reference_schema(
+     'json_type',
+     'needs_python_object',
+     'recursion_loop',
++    'recursion_depth_exceeded',
+     'missing',
+     'frozen_field',
+     'frozen_instance',
+diff --git a/pydantic-core/src/errors/types.rs b/pydantic-core/src/errors/types.rs
+index f296b004e90..0441d9f7ac5 100644
+--- a/pydantic-core/src/errors/types.rs
++++ b/pydantic-core/src/errors/types.rs
+@@ -173,6 +173,7 @@ error_types! {
+     // ---------------------
+     // recursion error
+     RecursionLoop {},
++    RecursionDepthExceeded {},
+     // ---------------------
+     // typed dict specific errors
+     Missing {},
+@@ -504,6 +505,7 @@ impl ErrorType {
+                 "Cannot check `{method_name}` when validating from json, use a JsonOrPython validator instead"
+             }
+             Self::RecursionLoop { .. } => "Recursion error - cyclic reference detected",
++            Self::RecursionDepthExceeded { .. } => "Recursion error - maximum validation depth exceeded",
+             Self::Missing { .. } => "Field required",
+             Self::FrozenField { .. } => "Field is frozen",
+             Self::FrozenInstance { .. } => "Instance is frozen",
+diff --git a/pydantic-core/src/serializers/extra.rs b/pydantic-core/src/serializers/extra.rs
+index 8cc7b16e003..63d144e1a25 100644
+--- a/pydantic-core/src/serializers/extra.rs
++++ b/pydantic-core/src/serializers/extra.rs
+@@ -90,7 +90,7 @@ impl SerializationState<'_> {
+         def_ref_id: usize,
+     ) -> PyResult<RecursionGuard<'_, Self>> {
+         RecursionGuard::new(self, value.as_ptr() as usize, def_ref_id).map_err(|e| match e {
+-            RecursionError::Depth => PyValueError::new_err("Circular reference detected (depth exceeded)"),
++            RecursionError::Depth => PyValueError::new_err("Maximum serialization depth exceeded"),
+             RecursionError::Cyclic => PyValueError::new_err("Circular reference detected (id repeated)"),
+         })
+     }
+diff --git a/pydantic-core/src/validators/definitions.rs b/pydantic-core/src/validators/definitions.rs
+index 23485fc2f86..86ba946eb34 100644
+--- a/pydantic-core/src/validators/definitions.rs
++++ b/pydantic-core/src/validators/definitions.rs
+@@ -7,10 +7,10 @@ use pyo3::types::PyString;
+ use pyo3::types::{PyDict, PyList};
+ 
+ use crate::definitions::DefinitionRef;
+-use crate::errors::{ErrorTypeDefaults, ValError, ValResult};
++use crate::errors::{ErrorType, ErrorTypeDefaults, ValError, ValResult};
+ use crate::input::Input;
+ 
+-use crate::recursion_guard::RecursionGuard;
++use crate::recursion_guard::{RecursionError, RecursionGuard};
+ use crate::tools::SchemaDict;
+ 
+ use super::{BuildValidator, CombinedValidator, DefinitionsBuilder, ValidationState, Validator, build_validator};
+@@ -71,6 +71,13 @@ impl BuildValidator for DefinitionRefValidator {
+ 
+ impl_py_gc_traverse!(DefinitionRefValidator {});
+ 
++fn recursion_error_type(error: RecursionError) -> ErrorType {
++    match error {
++        RecursionError::Cyclic => ErrorTypeDefaults::RecursionLoop,
++        RecursionError::Depth => ErrorTypeDefaults::RecursionDepthExceeded,
++    }
++}
++
+ impl Validator for DefinitionRefValidator {
+     fn validate<'py>(
+         &self,
+@@ -85,9 +92,8 @@ impl Validator for DefinitionRefValidator {
+             let validator = validator.unwrap();
+             if let Some(id) = input.identity() {
+                 // Python objects can be cyclic, so need recursion guard
+-                let Ok(mut guard) = RecursionGuard::new(state, id, self.definition.id()) else {
+-                    return Err(ValError::new(ErrorTypeDefaults::RecursionLoop, input));
+-                };
++                let mut guard = RecursionGuard::new(state, id, self.definition.id())
++                    .map_err(|e| ValError::new(recursion_error_type(e), input))?;
+                 validator.validate(py, input, guard.state())
+             } else {
+                 validator.validate(py, input, state)
+@@ -117,9 +123,8 @@ impl Validator for DefinitionRefValidator {
+     ) -> ValResult<Py<PyAny>> {
+         self.definition.read(|validator| {
+             let validator = validator.unwrap();
+-            let Ok(mut guard) = RecursionGuard::new(state, py_identity(obj), self.definition.id()) else {
+-                return Err(ValError::new(ErrorTypeDefaults::RecursionLoop, obj));
+-            };
++            let mut guard = RecursionGuard::new(state, py_identity(obj), self.definition.id())
++                .map_err(|e| ValError::new(recursion_error_type(e), obj))?;
+             validator.validate_assignment(py, obj, field_name, field_value, guard.state())
+         })
+     }
+diff --git a/pydantic-core/tests/serializers/test_any.py b/pydantic-core/tests/serializers/test_any.py
+index e6cf0aa7290..a7ef2f34016 100644
+--- a/pydantic-core/tests/serializers/test_any.py
++++ b/pydantic-core/tests/serializers/test_any.py
+@@ -376,7 +376,7 @@ def fallback_func(obj):
+     f = FoobarCount(0)
+     assert any_serializer.to_python(f) == f
+ 
+-    with pytest.raises(ValueError, match=r'Circular reference detected \(depth exceeded\)'):
++    with pytest.raises(ValueError, match='Maximum serialization depth exceeded'):
+         any_serializer.to_python(f, mode='json', fallback=fallback_func)
+ 
+     f = FoobarCount(0)
+@@ -385,7 +385,7 @@ def fallback_func(obj):
+     expected_visits = pydantic_core._pydantic_core._recursion_limit
+     assert any_serializer.to_python(f, fallback=fallback_func) == HasRepr(f'<FoobarCount {expected_visits} repr>')
+ 
+-    with pytest.raises(ValueError, match=r'Circular reference detected \(depth exceeded\)'):
++    with pytest.raises(ValueError, match='Maximum serialization depth exceeded'):
+         any_serializer.to_json(f, fallback=fallback_func)
+ 
+ 
+diff --git a/pydantic-core/tests/test_errors.py b/pydantic-core/tests/test_errors.py
+index 78ced3e971e..c5749d18ce4 100644
+--- a/pydantic-core/tests/test_errors.py
++++ b/pydantic-core/tests/test_errors.py
+@@ -263,6 +263,7 @@ def f(input_value, info):
+         {'method_name': 'isinstance'},
+     ),
+     ('recursion_loop', 'Recursion error - cyclic reference detected', None),
++    ('recursion_depth_exceeded', 'Recursion error - maximum validation depth exceeded', None),
+     ('model_type', 'Input should be a valid dictionary or instance of Foobar', {'class_name': 'Foobar'}),
+     ('model_attributes_type', 'Input should be a valid dictionary or object to extract fields from', None),
+     ('dataclass_exact_type', 'Input should be an instance of Foobar', {'class_name': 'Foobar'}),
+diff --git a/pydantic-core/tests/test_json.py b/pydantic-core/tests/test_json.py
+index 310de5131a9..422a357ef05 100644
+--- a/pydantic-core/tests/test_json.py
++++ b/pydantic-core/tests/test_json.py
+@@ -126,10 +126,10 @@ def fallback_func_change_id(obj):
+ 
+     f = Foobar()
+ 
+-    with pytest.raises(ValueError, match=r'Circular reference detected \(depth exceeded\)'):
++    with pytest.raises(ValueError, match='Maximum serialization depth exceeded'):
+         to_jsonable_python(f, fallback=fallback_func_change_id)
+ 
+-    with pytest.raises(ValueError, match=r'Circular reference detected \(depth exceeded\)'):
++    with pytest.raises(ValueError, match='Maximum serialization depth exceeded'):
+         to_json(f, fallback=fallback_func_change_id)
+ 
+ 
+diff --git a/pydantic-core/tests/validators/test_definitions_recursive.py b/pydantic-core/tests/validators/test_definitions_recursive.py
+index 34b8ca445b9..5776dddbdb7 100644
+--- a/pydantic-core/tests/validators/test_definitions_recursive.py
++++ b/pydantic-core/tests/validators/test_definitions_recursive.py
+@@ -712,9 +712,9 @@ def f(input_value, info):
+ 
+     assert exc_info.value.errors(include_url=False) == [
+         {
+-            'type': 'recursion_loop',
++            'type': 'recursion_depth_exceeded',
+             'loc': IsTuple(length=(1, 255)),
+-            'msg': 'Recursion error - cyclic reference detected',
++            'msg': 'Recursion error - maximum validation depth exceeded',
+             'input': IsStr(regex=r'f-\d+'),
+         }
+     ]
+diff --git a/tests/test_main.py b/tests/test_main.py
+index 73757932608..d0c2a027472 100644
+--- a/tests/test_main.py
++++ b/tests/test_main.py
+@@ -3190,9 +3190,12 @@ class Model(BaseModel):
+     platform.python_implementation() == 'PyPy' and pydantic_core._pydantic_core.build_profile == 'debug',
+     reason='PyPy does not have enough stack space for Rust debug builds to recurse very deep',
+ )
+-def test_recursion_loop_error_validate_strings_deep() -> None:
++@pytest.mark.parametrize('method', ['model_validate', 'model_validate_strings'])
++def test_recursion_depth_exceeded_error(method: str) -> None:
++    """Deeply nested but acyclic input should not be reported as a cyclic reference."""
++
+     class Model(BaseModel):
+-        x: Optional['Model'] = None
++        x: 'Model | None' = None
+ 
+     # deeper than the recursion guard limit (at most 255), but not too deep as freeing
+     # deeply nested dicts can exhaust the stack on Pyodide:
+@@ -3200,8 +3203,54 @@ class Model(BaseModel):
+     for _ in range(1_000):
+         data = {'x': data}
+ 
+-    with pytest.raises(ValidationError, check=lambda v: v.errors()[0]['type'] == 'recursion_loop'):
+-        Model.model_validate_strings(data)
++    with pytest.raises(ValidationError) as exc_info:
++        getattr(Model, method)(data)
++
++    errors = exc_info.value.errors(include_url=False)
++    assert len(errors) == 1
++    assert errors[0]['type'] == 'recursion_depth_exceeded'
++    assert errors[0]['msg'] == 'Recursion error - maximum validation depth exceeded'
++
++
++@pytest.mark.skipif(
++    platform.python_implementation() == 'PyPy' and pydantic_core._pydantic_core.build_profile == 'debug',
++    reason='PyPy does not have enough stack space for Rust debug builds to recurse very deep',
++)
++def test_serialization_depth_exceeded_error() -> None:
++    class Model(BaseModel):
++        x: 'Model | None' = None
++
++    m = Model()
++    for _ in range(1_000):
++        m = Model(x=m)
++
++    with pytest.raises(ValueError, match='Maximum serialization depth exceeded'):
++        m.model_dump()
++
++
++@pytest.mark.skipif(
++    platform.python_implementation() == 'PyPy' and pydantic_core._pydantic_core.build_profile == 'debug',
++    reason='PyPy does not have enough stack space for Rust debug builds to recurse very deep',
++)
++def test_serialization_depth_exceeded_error_discriminated_union() -> None:
++    """In Python mode, the union serializer catches the depth error, warns and falls back to inferring the type."""
++
++    class Leaf(BaseModel):
++        type: Literal['leaf'] = 'leaf'
++
++    class Node(BaseModel):
++        type: Literal['node'] = 'node'
++        child: Annotated['Node | Leaf', Field(discriminator='type')]
++
++    m = Leaf()
++    for _ in range(1_000):
++        m = Node(child=m)
++
++    with pytest.warns(UserWarning, match='Maximum serialization depth exceeded'):
++        m.model_dump()
++
++    with pytest.raises(ValueError, match='Maximum serialization depth exceeded'):
++        m.model_dump(mode='json')
+ 
+ 
+ def test_protected_namespace_default():

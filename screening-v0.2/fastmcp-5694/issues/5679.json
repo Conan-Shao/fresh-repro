@@ -1,0 +1,31 @@
+{
+ "number": 5679,
+ "title": "AzureProvider rejects every token when tenant_id is \"organizations\", \"consumers\" or \"common\"",
+ "body": "The AzureProvider docs list `\"organizations\"` and `\"consumers\"` as valid `tenant_id` values, but a provider configured with either one rejects every token. The constructor pins the token verifier's issuer to `https://{base_authority}/{tenant_id}/v2.0`, so with `tenant_id=\"organizations\"` the expected issuer is the literal `https://login.microsoftonline.com/organizations/v2.0`. Tokens issued through a multi-tenant authority carry the signing-in user's actual tenant GUID in `iss`, never the authority name, so the issuer comparison can never succeed. The log only shows an \"issuer mismatch\" warning, and clients see a 401 for a token that is otherwise valid.\n\n`AzureJWTVerifier` already handles this: it skips issuer validation for `organizations`, `consumers` and `common` and relies on the audience check. `AzureProvider` does not, so the two classes disagree for the same configuration.\n\nReproduction:\n\n```python\nimport asyncio\nfrom key_value.aio.stores.memory import MemoryStore\nfrom fastmcp.server.auth.providers.azure import AzureProvider, AzureJWTVerifier\nfrom fastmcp.server.auth.providers.jwt import RSAKeyPair\n\nTID = \"11111111-2222-3333-4444-555555555555\"\n\nasync def main():\n    kp = RSAKeyPair.generate()\n    token = kp.create_token(\n        subject=\"user\",\n        issuer=f\"https://login.microsoftonline.com/{TID}/v2.0\",\n        audience=\"my-client\",\n        additional_claims={\"scp\": \"read\"},\n    )\n    provider = AzureProvider(\n        client_id=\"my-client\", client_secret=\"s\", tenant_id=\"organizations\",\n        base_url=\"https://myserver.com\", required_scopes=[\"read\"],\n        jwt_signing_key=\"test-secret-key-123\", client_storage=MemoryStore(),\n    )\n    v = provider._token_validator\n    v.public_key = kp.public_key\n    v.jwks_uri = None\n    print(\"AzureProvider:\", (await v.load_access_token(token)) is not None)\n\n    jv = AzureJWTVerifier(\n        client_id=\"my-client\", tenant_id=\"organizations\", required_scopes=[\"read\"]\n    )\n    jv.public_key = kp.public_key\n    jv.jwks_uri = None\n    print(\"AzureJWTVerifier:\", (await jv.load_access_token(token)) is not None)\n\nasyncio.run(main())\n```\n\nActual output:\n\n```\nBearer token rejected for client user: issuer mismatch (got 'https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0', expected 'https://login.microsoftonline.com/organizations/v2.0')\nAzureProvider: False\nAzureJWTVerifier: True\n```\n\nExpected: both print `True`. The audience check (`client_id` or the identifier URI) still protects against tokens minted for other applications, and an explicit `token_issuer` should continue to be enforced when given.\n\nThis matters because multi-tenant apps are the main reason to use `organizations` or `consumers`, and for them authentication fails entirely with no obvious cause.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5679",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-12T11:31:06Z"
+}

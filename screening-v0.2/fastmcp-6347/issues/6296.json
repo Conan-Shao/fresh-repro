@@ -1,0 +1,31 @@
+{
+ "number": 6296,
+ "title": "OAuth client redirect turns a registered `myapp://` redirect_uri into `myapp:?...`",
+ "body": "### What happened?\n\nA native client registered the redirect_uri `myapp://` (and, separately, `myapp:///callback`) with a default `OAuthProxy` (DCR accepts and stores both unchanged). When the proxy sent the client back after the upstream IdP returned `error=access_denied`, the Location header was `myapp:?error=access_denied&state=xyz&iss=...` and `myapp:/callback?error=access_denied&state=xyz&iss=...`, so the empty authority (`//`) was dropped. `build_client_redirect` called directly does the same (below). A redirect_uri with a host, such as `myapp://callback`, is not changed.\n\nI expected the registered URI with the parameters added to its query (`myapp://?code=abc&iss=...`, `myapp:///callback?code=abc&iss=...`). RFC 6749 §4.1.2 says the parameters are added \"to the query component of the redirection URI\", and the `build_client_redirect` docstring says it returns \"`url` with `params` appended\".\n\nFound with an automated property-based tester. This report was written with AI assistance.\n\n### Example Code\n\n```Python\nfrom pydantic import AnyUrl\n\nfrom fastmcp.server.auth.redirect_validation import build_client_redirect, validate_redirect_uri\n\nfor uri in [\"myapp://\", \"myapp:///callback\", \"myapp://callback\"]:\n    registered = str(AnyUrl(uri))  # what DCR stores\n    print(f\"registered {registered!r:22} allowed={validate_redirect_uri(AnyUrl(uri), None)}  \"\n          f\"redirect -> {build_client_redirect(registered, {'code': 'abc'}, iss='https://as.example/')}\")\n```\n\nOutput:\n\n```\nregistered 'myapp://'             allowed=True  redirect -> myapp:?code=abc&iss=https%3A%2F%2Fas.example%2F\nregistered 'myapp:///callback'    allowed=True  redirect -> myapp:/callback?code=abc&iss=https%3A%2F%2Fas.example%2F\nregistered 'myapp://callback'     allowed=True  redirect -> myapp://callback?code=abc&iss=https%3A%2F%2Fas.example%2F\n```\n\n### Version Information\n\n```Text\nFastMCP version:   4.1.6 (also reproduces on main at f32d524c)\nMCP version:       2.3.0\nPython version:    3.12.15\nPlatform:          macOS-26.7-arm64\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6296",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-03T20:28:11Z"
+}

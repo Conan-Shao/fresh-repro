@@ -1,0 +1,42 @@
+{
+ "number": 6893,
+ "title": "Events: emit() accepts a naive timestamp, then every poll with maxAgeMs fails",
+ "body": "### What happened?\n\n`events.emit(payload, timestamp=datetime.now())` is accepted, and from then on any `events/poll` or `events/stream` for that type that sends `maxAgeMs` with a cursor from before that event fails with `Internal server error`, while the server logs `TypeError: can't compare offset-naive and offset-aware datetimes`. Polls without `maxAgeMs` still work, but they carry the server's local wall time with no offset (`2026-11-28T15:30:36.162840` here, at 14:30 UTC).\n\nThe `emit()` signature takes any `datetime`, and the [Events spec](https://github.com/modelcontextprotocol/ext-events/blob/c77b84395eff0ae32f53b0516c2214fe276ed050/specification/beta/events/events.mdx#L682-L685) has a server discard older events or reset with `truncated: true`, not fail the poll. One naive timestamp should not stop a client from resuming. Seen on `main` at `a337640` with the in-memory log.\n\n### Example Code\n\n```python\nimport asyncio\nfrom datetime import datetime\n\nfrom pydantic import BaseModel\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp_events import EventsClientExtension, EventsExtension, poll_events_mcp\n\nmcp = FastMCP(\"demo\")\nevents = EventsExtension()\nmcp.add_extension(events)\n\n\n@events.event(\"build.finished\")\nclass BuildFinished(BaseModel):\n    \"\"\"A build finished.\"\"\"\n\n    build_id: str\n\n\nasync def main() -> None:\n    async with Client(mcp, extensions=[EventsClientExtension()]) as client:\n        start = await poll_events_mcp(client, \"build.finished\")\n        await events.emit(BuildFinished(build_id=\"b1\"), timestamp=datetime.now())\n        batch = await poll_events_mcp(client, \"build.finished\", cursor=start.cursor)\n        print(\"no maxAgeMs:\", batch.events[0].timestamp)\n        batch = await poll_events_mcp(\n            client, \"build.finished\", cursor=start.cursor, max_age_ms=300_000\n        )\n        print(\"maxAgeMs:\", batch.events[0].timestamp)\n\n\nasyncio.run(main())\n```\n\n```\nno maxAgeMs: 2026-11-28T15:30:36.162840\nTraceback (most recent call last):\n  ...\nmcp.shared.exceptions.MCPError: Internal server error\n```\n\n### Version Information\n\n```\n$ fastmcp version\nFastMCP version:                                                0.0.0\nMCP version:                                                    2.3.0\nPython version:                                               3.12.14\nPlatform:                  Linux-7.0.0-1018-aws-x86_64-with-glibc2.39\n```\n\nHappy to send the fix if you assign this to me.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6893",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-28T15:34:58Z"
+}

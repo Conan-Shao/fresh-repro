@@ -1,0 +1,42 @@
+{
+ "number": 6866,
+ "title": "skills/list cost grows with every skill file, on every call",
+ "body": "### Enhancement\n\n`skills/list` takes about 0.15 ms per skill file, on every call. With 200 skills of 10 files each it takes ~300 ms per list, against under 1 ms for `tools/list`. Our real catalog is 24 skills and ~320 files ([example](https://github.com/Bigdata-com/bigdata-plugins-marketplace/tree/main/plugins/bigdata-com/skills)) and comes in around 40 ms per call, all CPU on the event loop.\n\nFrom what I can see, the time goes into [`_is_served`](https://github.com/PrefectHQ/fastmcp/blob/a337640e424b98cb452ed58f5af408c3cdb4bbed/fastmcp_slim/fastmcp/skills/provider.py#L164-L176), which resolves and access-checks every file through the server on each list. The check itself makes sense. It's the per-file lookup that costs. One small part: [`_once_per_request`](https://github.com/PrefectHQ/fastmcp/blob/a337640e424b98cb452ed58f5af408c3cdb4bbed/fastmcp_slim/fastmcp/skills/provider.py#L472-L487) takes its lock on every lookup, even after the catalog is loaded, so each file also yields to the event loop.\n\nRepro (fastmcp 4.2.6, mcp 2.3.0, Python 3.13, macOS arm64):\n\n```python\nimport asyncio\nimport tempfile\nimport time\nfrom pathlib import Path\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.skills import SkillsClientExtension\nfrom fastmcp.skills.provider import SkillsDirectoryProvider\n\n\ndef make_skills(root: Path, skills: int, files: int) -> None:\n    for i in range(skills):\n        folder = root / f\"skill-{i}\"\n        folder.mkdir()\n        (folder / \"SKILL.md\").write_text(f\"---\\nname: skill-{i}\\ndescription: Skill {i}\\n---\\n\")\n        for j in range(files - 1):\n            (folder / f\"ref-{j}.md\").write_text(\"ref\\n\")\n\n\nasync def avg_ms(call, n: int = 20) -> float:\n    await call()\n    start = time.perf_counter()\n    for _ in range(n):\n        await call()\n    return (time.perf_counter() - start) / n * 1000\n\n\nasync def main() -> None:\n    for skills in (20, 200):\n        with tempfile.TemporaryDirectory() as tmp:\n            make_skills(Path(tmp), skills, files=10)\n            mcp = FastMCP(\"demo\")\n            mcp.add_provider(SkillsDirectoryProvider(tmp))\n\n            @mcp.tool\n            def echo(text: str) -> str:\n                return text\n\n            async with Client(mcp, extensions=[SkillsClientExtension()]) as client:\n                skills_ms = await avg_ms(client.list_skills_mcp)\n                tools_ms = await avg_ms(client.list_tools_mcp)\n                print(f\"{skills * 10} files: skills/list {skills_ms:.0f} ms, tools/list {tools_ms:.1f} ms\")\n\n\nasyncio.run(main())\n```\n\nOutput:\n\n```\n200 files: skills/list 32 ms, tools/list 0.6 ms\n2000 files: skills/list 300 ms, tools/list 0.6 ms\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6866",
+ "labels": [
+  {
+   "id": 7818657029,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc9BQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/enhancement",
+   "name": "enhancement",
+   "color": "C2E0C6",
+   "default": true,
+   "description": "Improvement to existing functionality. For issues and smaller PR improvements.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-27T11:39:20Z"
+}

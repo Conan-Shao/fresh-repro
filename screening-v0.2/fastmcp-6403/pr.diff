@@ -1,0 +1,109 @@
+diff --git a/fastmcp_slim/fastmcp/cli/generate.py b/fastmcp_slim/fastmcp/cli/generate.py
+index ba7fb5f448..89841f19ec 100644
+--- a/fastmcp_slim/fastmcp/cli/generate.py
++++ b/fastmcp_slim/fastmcp/cli/generate.py
+@@ -489,6 +489,20 @@ def generate_cli_script(
+         # ---------------------------------------------------------------------------
+ 
+ 
++        def _type_label(schema):
++            branches = schema.get("anyOf") or schema.get("oneOf")
++            if (
++                "type" not in schema
++                and isinstance(branches, list)
++                and all(isinstance(branch, dict) for branch in branches)
++            ):
++                return " | ".join(dict.fromkeys(_type_label(b) for b in branches))
++            schema_type = schema.get("type", "string")
++            if isinstance(schema_type, list):
++                return " | ".join(t for t in schema_type if isinstance(t, str)) or "any"
++            return schema_type if isinstance(schema_type, str) else "any"
++
++
+         def _print_tool_result(result):
+             if result.is_error:
+                 for block in result.content:
+@@ -553,7 +567,7 @@ async def list_tools() -> None:
+                     props = tool.input_schema.get("properties", {})
+                     required = set(tool.input_schema.get("required", []))
+                     for pname, pschema in props.items():
+-                        ptype = pschema.get("type", "string")
++                        ptype = _type_label(pschema)
+                         if pname in required:
+                             sig_parts.append(f"{pname}: {ptype}")
+                         else:
+@@ -696,8 +710,14 @@ def _param_to_cli_flag(prop_name: str) -> str:
+ 
+ def _schema_type_label(prop_schema: dict[str, Any]) -> str:
+     """Return a human-readable type label for a property schema."""
+-    if _is_optional_string(prop_schema):
+-        return "string | null"
++    branches = prop_schema.get("anyOf") or prop_schema.get("oneOf")
++    if (
++        "type" not in prop_schema
++        and isinstance(branches, list)
++        and all(isinstance(branch, dict) for branch in branches)
++    ):
++        return " | ".join(dict.fromkeys(_schema_type_label(b) for b in branches))
++
+     schema_type = prop_schema.get("type", "string")
+     if isinstance(schema_type, list):
+         labels = [
+@@ -714,7 +734,7 @@ def _schema_type_label(prop_schema: dict[str, Any]) -> str:
+     # For arrays, include item type if simple
+     if schema_type == "array":
+         items = prop_schema.get("items", {})
+-        item_type = items.get("type", "")
++        item_type = items.get("type", "") if isinstance(items, dict) else ""
+         if isinstance(item_type, str) and item_type in _JSON_SCHEMA_TYPE_LABELS:
+             return f"array[{item_type}]"
+ 
+diff --git a/tests/cli/test_generate_cli_arguments.py b/tests/cli/test_generate_cli_arguments.py
+index c1839ccefc..ad1c288cb3 100644
+--- a/tests/cli/test_generate_cli_arguments.py
++++ b/tests/cli/test_generate_cli_arguments.py
+@@ -1,5 +1,6 @@
+ """Behavioral tests for arguments passed by generated CLI commands."""
+ 
++from datetime import date, datetime
+ from typing import Any
+ from unittest.mock import AsyncMock
+ 
+@@ -380,4 +381,36 @@ def test_skill_documents_optional_strings_as_plain_flags() -> None:
+     content = generate_skill_content("test", "cli.py", [tool])
+ 
+     assert "| `--greeting` | string \\| null | no |  |" in content
+-    assert "| `--count` | string | no | JSON string |" in content
++    assert "| `--count` | integer \\| null | no | JSON string |" in content
++
++
++async def test_skill_and_list_tools_label_unions(
++    capsys: pytest.CaptureFixture[str],
++) -> None:
++    server = FastMCP("Search")
++
++    @server.tool
++    def search(
++        key: str | int,
++        when: date | datetime,
++        limit: int | None = None,
++        ids: list[int] | None = None,
++    ) -> None:
++        pass
++
++    async with Client(server) as client:
++        content = generate_skill_content("search", "cli.py", await client.list_tools())
++    assert "| `--key` | string \\| integer | yes |" in content
++    assert "| `--when` | string | yes |" in content
++    assert "| `--limit` | integer \\| null | no |" in content
++    assert "| `--ids` | array[integer] \\| null | no |" in content
++
++    namespace = await generated_cli(server)
++    await namespace["app"].run_async(["list-tools"], result_action="return_value")
++
++    # Rich wraps long lines, so compare with whitespace collapsed.
++    listed = " ".join(capsys.readouterr().out.split())
++    assert (
++        "search(key: string | integer, when: string, "
++        "limit: integer | null = ..., ids: array | null = ...)"
++    ) in listed

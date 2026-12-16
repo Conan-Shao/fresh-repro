@@ -1,0 +1,42 @@
+{
+ "number": 6463,
+ "title": "OpenAPI tool drops the HTTP client’s session cookie when a declared cookie is supplied",
+ "body": "### What happened?\n\nAn OpenAPI tool drops the HTTP client’s session cookie when the caller supplies an unrelated, declared cookie parameter. Omitting the parameter sends `session=abc`. Passing `lang=en` sends only `lang=en`, so an API that requires the session cookie loses authentication. I expected both cookies, as with `httpx2.AsyncClient.build_request(..., cookies={\"lang\": \"en\"})`.\n\n### Example code\n\n```python\nimport asyncio\nimport httpx2\nfrom fastmcp import Client, FastMCP\n\nasync def main():\n    def echo(request):\n        print(request.headers.get(\"cookie\"))\n        return httpx2.Response(200, json={\"ok\": True})\n\n    spec = {\n        \"openapi\": \"3.1.0\", \"info\": {\"title\": \"demo\", \"version\": \"1\"},\n        \"paths\": {\"/items\": {\"get\": {\n            \"operationId\": \"items\",\n            \"parameters\": [{\"name\": \"lang\", \"in\": \"cookie\", \"schema\": {\"type\": \"string\"}}],\n            \"responses\": {\"200\": {\"description\": \"ok\"}},\n        }}},\n    }\n    async with httpx2.AsyncClient(base_url=\"https://example.test\", cookies={\"session\": \"abc\"},\n                                  transport=httpx2.MockTransport(echo)) as http:\n        async with Client(FastMCP.from_openapi(openapi_spec=spec, client=http)) as mcp:\n            await mcp.call_tool(\"items\", {})\n            await mcp.call_tool(\"items\", {\"lang\": \"en\"})\n\nasyncio.run(main())\n```\n\n### Version information\n\nFastMCP 4.1.8 and main (`7130424`), MCP 2.3.0, httpx2 2.16.0, Python 3.12.13, macOS arm64. Verified with synthetic cookies and a local mock transport.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6463",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-12T17:40:06Z"
+}

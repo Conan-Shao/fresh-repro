@@ -1,0 +1,31 @@
+{
+ "number": 5512,
+ "title": "Validate accepted elicitation content against `requested_schema`",
+ "body": "### What happened?\n\n\n`fastmcp.Client` converts a form request's `requested_schema` to a Python `response_type` for the elicitation handler, but the callback does not validate the handler's accepted content against that schema. It only checks that serialized content is an object.\n\nWith a schema requiring an integer `age`, a handler returning `{\"age\": \"not-an-integer\"}` or `{}` currently produces `ElicitResult(action=\"accept\", content=...)`. A schema-valid `{\"age\": 42}` is also accepted; a non-object result is rejected. The MCP 2026-07-28 specification says clients SHOULD validate form responses against the provided schema.\n\nExpected behavior: validate accepted form content against the original `requested_schema` before returning it to the server, and report invalid content as an elicitation error instead of accepting it. This callback serves both server-initiated requests and 2026-07-28 input-required rounds.\n\n### Example Code\n\n```Python\n\n```\n\n### Version Information\n\n```Text\nFastMCP main at `5baeacfe20eca735cb949564b4915f93a622b916`.\n- Python: 3.12.15\n- OS: macOS 15.0.1 arm64\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5512",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-06T03:44:41Z"
+}

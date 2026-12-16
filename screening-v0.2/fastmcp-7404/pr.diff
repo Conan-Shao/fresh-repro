@@ -1,0 +1,144 @@
+diff --git a/docs/clients/client.mdx b/docs/clients/client.mdx
+index 758a912a54..955a0e0247 100644
+--- a/docs/clients/client.mdx
++++ b/docs/clients/client.mdx
+@@ -304,7 +304,7 @@ config = CacheConfig(store=store, partition="tenant-a", target_id="weather-api")
+ client = Client("https://example.com/mcp", mode="auto", cache=config)
+ ```
+ 
+-The adapter serializes each result through a type-tagged envelope validated against an allowlist of cacheable result models, so a value naming an unknown type is treated as a cache miss rather than deserialized blindly. Each store reads and writes one collection, set with `collection=`, and `clear()` removes only that collection's entries. Stores created without `collection=` share the default collection, so give each tenant its own collection when one tenant's `clear()` must not drop another's entries.
++The adapter serializes each result through a type-tagged envelope validated against an allowlist of cacheable result models, so a value naming an unknown type is treated as a cache miss rather than deserialized blindly. Each store reads and writes one collection, set with `collection=`, and `clear()` removes only that collection's entries. Stores created without `collection=` share the default collection, so give each tenant its own collection when one tenant's `clear()` must not drop another's entries. `clear()` is only as complete as the backend's key listing: on Redis with `py-key-value-aio` older than 0.5.0 it can leave some entries in place, and those expire with their TTL.
+ 
+ ## Client extensions
+ 
+diff --git a/fastmcp_slim/fastmcp/client/caching.py b/fastmcp_slim/fastmcp/client/caching.py
+index f14b908b10..01ed6720e7 100644
+--- a/fastmcp_slim/fastmcp/client/caching.py
++++ b/fastmcp_slim/fastmcp/client/caching.py
+@@ -56,6 +56,9 @@
+ DEFAULT_CACHE_COLLECTION = "fastmcp_response_cache"
+ """Collection namespace owned by one adapter instance; `clear()` never reaches beyond it."""
+ 
++_MAX_CLEAR_PAGES = 1_000
++"""Most key pages one `clear()` deletes, so clients that keep writing can't keep it running."""
++
+ 
+ def _cacheable_result_models() -> dict[str, type[CacheableResult]]:
+     """Allowlist of `{class name: model}` for cacheable result types.
+@@ -189,17 +192,32 @@ async def delete(self, key: CacheKey) -> None:
+     async def clear(self) -> None:
+         """Clear this adapter's collection only.
+ 
+-        Prefers deleting each enumerated key (which leaves the collection
+-        usable), and falls back to whole-collection destruction. Against a
+-        backend that supports neither, this is a no-op (entries age out by TTL)
+-        and a warning is logged once. Either path is scoped to this adapter's
+-        own collection, so a shared store's other tenants are never touched.
++        Prefers deleting enumerated keys page by page until none are listed
++        (which leaves the collection usable), and falls back to whole-collection
++        destruction. Against a backend that supports neither, this is a no-op
++        (entries age out by TTL) and a warning is logged once. Either path is
++        scoped to this adapter's own collection, so a shared store's other
++        tenants are never touched.
++
++        Enumeration is only as complete as the backend's key listing: a backend
++        that can list no keys while entries remain leaves those entries to age
++        out by TTL.
+         """
+         storage = self._storage
+         if isinstance(storage, AsyncEnumerateKeysProtocol):
+-            keys = await storage.keys(collection=self._collection)
+-            for stored_key in keys:
+-                await storage.delete(key=stored_key, collection=self._collection)
++            # Backends list at most one page of keys per call, so keep deleting
++            # until none are left. Stop if a page deletes nothing, so a backend
++            # that keeps listing undeletable keys can't loop forever, and after
++            # a bounded number of pages, so concurrent writers can't either.
++            for _ in range(_MAX_CLEAR_PAGES):
++                keys = await storage.keys(collection=self._collection)
++                if not keys:
++                    break
++                deleted = await storage.delete_many(
++                    keys=keys, collection=self._collection
++                )
++                if not deleted:
++                    break
+             return
+         if isinstance(storage, AsyncDestroyCollectionProtocol):
+             await storage.destroy_collection(collection=self._collection)
+diff --git a/tests/client/client/test_kv_response_cache.py b/tests/client/client/test_kv_response_cache.py
+index 4a0a6df919..48ce90e015 100644
+--- a/tests/client/client/test_kv_response_cache.py
++++ b/tests/client/client/test_kv_response_cache.py
+@@ -25,6 +25,7 @@
+ 
+ from fastmcp import Client, FastMCP
+ from fastmcp.client.caching import (
++    _MAX_CLEAR_PAGES,
+     CACHEABLE_RESULT_MODELS,
+     KeyValueResponseCacheStore,
+     _CacheEnvelope,
+@@ -179,6 +180,63 @@ async def test_clear_scoped_to_own_collection(self):
+         assert await store_a.get(key) is None
+         assert await store_b.get(key) is not None  # untouched
+ 
++    async def test_clear_removes_more_than_one_page_of_keys(self):
++        """Backends list at most one page of keys per call; clear() keeps paging."""
++        backend = MemoryStore()
++        store = KeyValueResponseCacheStore(backend, collection="cache")
++        filler = [f"filler-{i}" for i in range(10_050)]
++        await backend.put_many(
++            filler, [{"v": i} for i in range(len(filler))], collection="cache"
++        )
++        key = _key("p1")
++        await store.set(
++            key, CacheEntry(value=_tools_result(), scope="public", expires_at=None)
++        )
++        first_page = await backend.keys(collection="cache")
++        assert KeyValueResponseCacheStore._string_key(key) not in first_page
++
++        await store.clear()
++
++        assert await store.get(key) is None
++        assert await backend.keys(collection="cache") == []
++
++    async def test_clear_stops_when_backend_deletes_nothing(self):
++        """A backend that keeps listing undeletable keys can't make clear() hang."""
++
++        class UndeletableStore(MemoryStore):
++            async def delete(self, key, *, collection=None) -> bool:
++                return False
++
++            async def delete_many(self, keys, *, collection=None) -> int:
++                return 0
++
++        backend = UndeletableStore()
++        store = KeyValueResponseCacheStore(backend, collection="cache")
++        await backend.put("stuck", {"v": 1}, collection="cache")
++
++        await store.clear()
++
++        assert await backend.keys(collection="cache") == ["stuck"]
++
++    async def test_clear_stops_when_writers_keep_adding_keys(self):
++        """Entries that keep arriving during clear() can't keep it running."""
++
++        class BusyStore(MemoryStore):
++            listings = 0
++
++            async def keys(self, collection=None, *, limit=None) -> list[str]:
++                # Another client writes a new entry before every listing.
++                self.listings += 1
++                await self.put(f"new-{self.listings}", {"v": 1}, collection=collection)
++                return await super().keys(collection=collection, limit=limit)
++
++        backend = BusyStore()
++        store = KeyValueResponseCacheStore(backend, collection="cache")
++
++        await store.clear()
++
++        assert backend.listings == _MAX_CLEAR_PAGES
++
+ 
+ class TestAllowlist:
+     async def test_unknown_type_tag_is_a_miss(self):

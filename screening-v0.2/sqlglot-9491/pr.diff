@@ -1,0 +1,139 @@
+diff --git a/sqlglot/parser.py b/sqlglot/parser.py
+index af7d21cbe2..8da9e9725c 100644
+--- a/sqlglot/parser.py
++++ b/sqlglot/parser.py
+@@ -8525,7 +8525,9 @@ def _parse_primary_key(
+             )
+         )
+ 
+-    def _parse_bracket_key_value(self, is_map: bool = False) -> exp.Expr | None:
++    def _parse_bracket_key_value(
++        self, is_map: bool = False, is_subscript: bool = False
++    ) -> exp.Expr | None:
+         return self._parse_slice(self._parse_alias(self._parse_disjunction(), explicit=True))
+ 
+     def _parse_odbc_datetime_literal(self) -> exp.Expr:
+@@ -8563,8 +8565,16 @@ def _parse_bracket(self, this: exp.Expr | None = None) -> exp.Expr | None:
+         ):
+             return self._parse_odbc_datetime_literal()
+ 
++        constructor_type = self.ARRAY_CONSTRUCTORS.get(this.name.upper()) if this else None
+         expressions = self._parse_csv(
+-            lambda: self._parse_bracket_key_value(is_map=bracket_kind == TokenType.L_BRACE)
++            lambda: self._parse_bracket_key_value(
++                is_map=bracket_kind == TokenType.L_BRACE,
++                is_subscript=(
++                    bracket_kind == TokenType.L_BRACKET
++                    and this is not None
++                    and constructor_type is None
++                ),
++            )
+         )
+ 
+         if bracket_kind == TokenType.L_BRACKET and not self._match(TokenType.R_BRACKET):
+@@ -8584,7 +8594,6 @@ def _parse_bracket(self, this: exp.Expr | None = None) -> exp.Expr | None:
+                 exp.Array, args=expressions, bracket_kind=bracket_kind, dialect=self.dialect
+             )
+         else:
+-            constructor_type = self.ARRAY_CONSTRUCTORS.get(this.name.upper())
+             if constructor_type:
+                 return build_array_constructor(
+                     constructor_type,
+diff --git a/sqlglot/parsers/duckdb.py b/sqlglot/parsers/duckdb.py
+index 2bb6d26953..b9c6a8c046 100644
+--- a/sqlglot/parsers/duckdb.py
++++ b/sqlglot/parsers/duckdb.py
+@@ -516,6 +516,13 @@ def _parse_table_sample(self, as_modifier: bool = False) -> exp.TableSample | No
+ 
+         return sample
+ 
++    def _parse_bracket_key_value(
++        self, is_map: bool = False, is_subscript: bool = False
++    ) -> exp.Expr | None:
++        if is_subscript and self._match(TokenType.COLON, advance=False):
++            return self._parse_slice(None)
++        return super()._parse_bracket_key_value(is_map=is_map, is_subscript=is_subscript)
++
+     def _parse_bracket(self, this: exp.Expr | None = None) -> exp.Expr | None:
+         bracket = super()._parse_bracket(this)
+ 
+diff --git a/sqlglot/parsers/snowflake.py b/sqlglot/parsers/snowflake.py
+index 7a01ac247b..1e3f16b64d 100644
+--- a/sqlglot/parsers/snowflake.py
++++ b/sqlglot/parsers/snowflake.py
+@@ -1154,7 +1154,9 @@ def _parse_date_part(self) -> exp.Expr | None:
+             exp.Extract(this=map_date_part(this, self.dialect), expression=expression)
+         )
+ 
+-    def _parse_bracket_key_value(self, is_map: bool = False) -> exp.Expr | None:
++    def _parse_bracket_key_value(
++        self, is_map: bool = False, is_subscript: bool = False
++    ) -> exp.Expr | None:
+         if is_map:
+             # Keys are strings in Snowflake's objects, see also:
+             # - https://docs.snowflake.com/en/sql-reference/data-types-semistructured
+diff --git a/tests/dialects/test_duckdb.py b/tests/dialects/test_duckdb.py
+index a659517f8d..8864045244 100644
+--- a/tests/dialects/test_duckdb.py
++++ b/tests/dialects/test_duckdb.py
+@@ -2549,6 +2549,60 @@ def test_array_index(self):
+                 ],
+             )
+ 
++    def test_array_slice(self):
++        for sql in (
++            "SELECT arr[:n] FROM t",
++            "SELECT arr[:n - 1] FROM t",
++            'SELECT arr[:"n"] FROM t',
++            "SELECT arr[:t.n] FROM t",
++            "SELECT arr[:n:2] FROM t",
++            "SELECT arr[$n], arr[:$n] FROM t",
++            "SELECT arr[$1], arr[:$1] FROM t",
++            "SELECT arr[?], arr[:?] FROM t",
++        ):
++            with self.subTest(sql=sql):
++                self.validate_identity(sql)
++
++        self.validate_identity(
++            "SELECT arr[:len(arr) - 1] FROM t",
++            "SELECT arr[:LENGTH(arr) - 1] FROM t",
++        )
++        self.validate_identity(
++            "SELECT list_transform(arr, lambda v, i: arr[:i]) FROM t",
++            "SELECT LIST_TRANSFORM(arr, LAMBDA v, i : arr[:i]) FROM t",
++        )
++
++    def test_array_slice_with_placeholders(self):
++        expression = self.validate_identity(
++            "SELECT COALESCE(:n, 0), arr[:n] FROM t",
++            "SELECT COALESCE($n, 0), arr[:n] FROM t",
++        )
++        self.assertEqual(
++            exp.replace_placeholders(expression, n=2).sql("duckdb"),
++            "SELECT COALESCE(2, 0), arr[:n] FROM t",
++        )
++
++    def test_array_constructor_with_placeholders(self):
++        for sql, expected in (
++            ("SELECT [:n]", "SELECT [2]"),
++            ("SELECT [1, :n]", "SELECT [1, 2]"),
++            ("SELECT ARRAY[:n]", "SELECT [2]"),
++            ("SELECT ARRAY[1, :n]", "SELECT [1, 2]"),
++            ("SELECT [[1, :n], [:n]]", "SELECT [[1, 2], [2]]"),
++            ("SELECT [:n][:n] FROM t", "SELECT [2][:n] FROM t"),
++            ("SELECT [arr[:n], [:n]] FROM t", "SELECT [arr[:n], [2]] FROM t"),
++            ("SELECT arr[:LENGTH([:n])] FROM t", "SELECT arr[:LENGTH([2])] FROM t"),
++        ):
++            with self.subTest(sql=sql):
++                expression = self.parse_one(sql)
++                self.assertEqual(exp.replace_placeholders(expression, n=2).sql("duckdb"), expected)
++
++        expression = self.parse_one("SELECT * FROM READ_PARQUET([:path])")
++        self.assertEqual(
++            exp.replace_placeholders(expression, path="f.parquet").sql("duckdb"),
++            "SELECT * FROM READ_PARQUET(['f.parquet'])",
++        )
++
+     def test_spark_array_slice(self):
+         source = "SELECT SLICE(SPLIT('abcdef', ''), 2, 4) AS chars"
+         target = "SELECT ARRAY_SLICE(STR_SPLIT_REGEX('abcdef', ''), 2, 5) AS chars"

@@ -1,0 +1,31 @@
+{
+ "number": 5860,
+ "title": "[Bug] Failures record duplicate OpenTelemetry exception events",
+ "body": "### What happened?\n\nA single failing operation records the same exception multiple times on one FastMCP OpenTelemetry span. On current `main` (`adf90b661038faf2d35f965f7563d0728bd7a7e8`), a direct tool call, resource read, or prompt render emits two exception events. Resource reads and prompt renders through `Client(server)` emit three events on the server span and two on the client span.\n\nExpected: each affected span records the failure once, retaining its error status and exception details. Successful calls should emit no exception events.\n\nThis is a focused follow-up for the duplicate-exception item in the broader telemetry audit #3886; the remaining attribute and instrumentation items are outside this report.\n\n### Minimal reproduction\n\n```python\nimport asyncio\nfrom contextlib import suppress\n\nfrom opentelemetry import trace\nfrom opentelemetry.sdk.trace import TracerProvider\nfrom opentelemetry.sdk.trace.export import SimpleSpanProcessor\nfrom opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter\n\nfrom fastmcp import FastMCP\nfrom fastmcp.exceptions import ToolError\n\nexporter = InMemorySpanExporter()\nprovider = TracerProvider()\nprovider.add_span_processor(SimpleSpanProcessor(exporter))\ntrace.set_tracer_provider(provider)\nserver = FastMCP(\"repro\")\n\n\n@server.tool\nasync def fail() -> str:\n    raise ValueError(\"one failure\")\n\n\nasync def main() -> None:\n    with suppress(ToolError):\n        await server.call_tool(\"fail\", {})\n    (span,) = exporter.get_finished_spans()\n    print(span.status.status_code.name)\n    print([(event.name, event.attributes[\"exception.message\"]) for event in span.events])\n\n\nasyncio.run(main())\n```\n\nThe span is marked `ERROR`, but its events contain the same `Error calling tool 'fail': one failure` exception twice.\n\n### Environment\n\nFastMCP source at `adf90b6`, Python 3.12.13, OpenTelemetry SDK 1.44.0, MCP 2.0.0, macOS. The reproduction uses the repository's locked development dependencies and requires no network or credentials.\n\n🤖 Prepared with Codex; reproduced locally.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5860",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T15:49:07Z"
+}

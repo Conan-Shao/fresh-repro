@@ -1,0 +1,51 @@
+diff --git a/Lib/fontTools/misc/lazyTools.py b/Lib/fontTools/misc/lazyTools.py
+index 91cb80c992..f65e4cdf01 100644
+--- a/Lib/fontTools/misc/lazyTools.py
++++ b/Lib/fontTools/misc/lazyTools.py
+@@ -21,6 +21,11 @@ def __getitem__(self, k):
+         if isinstance(k, slice):
+             indices = range(*k.indices(len(self)))
+             return [self[i] for i in indices]
++        n = len(self)
++        if k < 0:
++            k += n
++        if not 0 <= k < n:
++            raise IndexError("list index out of range")
+         v = self.data[k]
+         if callable(v):
+             v = v(k)
+diff --git a/Tests/ttLib/tables/otConverters_test.py b/Tests/ttLib/tables/otConverters_test.py
+index 79d02c6669..710f2cd093 100644
+--- a/Tests/ttLib/tables/otConverters_test.py
++++ b/Tests/ttLib/tables/otConverters_test.py
+@@ -549,6 +549,30 @@ def test_radd_not_implemented(self):
+         with self.assertRaises(TypeError):
+             tuple() + LazyList()
+ 
++    def test_negative_index(self):
++        loaded = []
++
++        def loader(i):
++            loaded.append(i)
++            return i * 10
++
++        ll = LazyList([loader, loader, loader])
++        self.assertEqual(20, ll[-1])
++        self.assertEqual([2], loaded)
++        self.assertEqual(20, ll[2])
++        self.assertEqual([2], loaded)
++        self.assertEqual(0, ll[-3])
++
++    def test_index_out_of_range(self):
++        def loader(i):
++            raise AssertionError("loader must not be called")
++
++        ll = LazyList([loader, loader])
++        with self.assertRaises(IndexError):
++            ll[2]
++        with self.assertRaises(IndexError):
++            ll[-3]
++
+ 
+ def _readCFF2Index(data, lazy):
+     conv = otConverters.CFF2Index("Item", None, None)

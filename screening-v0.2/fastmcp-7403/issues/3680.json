@@ -1,0 +1,42 @@
+{
+ "number": 3680,
+ "title": "Support not-required-but-non-nullable tool parameters",
+ "body": "## Feature Proposal\n\nPydantic generates `{\"anyOf\": [{\"$type\": \"T\"}, {\"type\": \"null\"}], \"default\": null}` for every `T | None = None` parameter. Both Anthropic and OpenAI recommend the simpler form — plain `{\"type\": \"T\"}` with the parameter absent from `required` — for optimal tool-calling accuracy and minimal token overhead.\n\n**Anthropic:** [Reduce irrelevant options](https://docs.anthropic.com/en/docs/build-with-claude/tool-use/best-practices-for-tool-definitions#reduce-irrelevant-options)  \n**OpenAI:** [Keep optional parameters simple](https://platform.openai.com/docs/guides/function-calling#tips-for-defining-functions)\n\n## Problem\n\nFor a tool like:\n\n```python\n@mcp.tool()\ndef search(query: str, limit: int | None = None, offset: int | None = None) -> list:\n    pass\n```\n\nFastMCP currently exposes:\n\n```json\n{\n  \"properties\": {\n    \"query\": {\"type\": \"string\"},\n    \"limit\": {\"anyOf\": [{\"type\": \"integer\"}, {\"type\": \"null\"}], \"default\": null},\n    \"offset\": {\"anyOf\": [{\"type\": \"integer\"}, {\"type\": \"null\"}], \"default\": null}\n  },\n  \"required\": [\"query\"]\n}\n```\n\nThe `anyOf` wrappers on optional params add noise, consume tokens, and can confuse LLM tool-calling logic.\n\n## Proposed Behaviour\n\nCollapse `{\"anyOf\": [{\"type\": \"T\"}, {\"type\": \"null\"}]}` → `{\"type\": \"T\"}` and remove the parameter from `required`. Runtime validation is unaffected — Python signatures retain the `T | None` annotation.\n\nExpected output:\n\n```json\n{\n  \"properties\": {\n    \"query\": {\"type\": \"string\"},\n    \"limit\": {\"type\": \"integer\"},\n    \"offset\": {\"type\": \"integer\"}\n  },\n  \"required\": [\"query\"]\n}\n```\n\n## Context\n\nThis is related to #1871 and earlier issues (#2040, #2153). We are currently applying this transformation as a post-processing pass on `tool.parameters` in our own MCP server generator and have found it reliably improves LLM tool-calling accuracy across Anthropic and OpenAI models. It would be valuable to have this built into FastMCP natively (perhaps as an opt-in flag like `simplify_optional_schemas=True`).",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/3680",
+ "labels": [
+  {
+   "id": 7818657029,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc9BQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/enhancement",
+   "name": "enhancement",
+   "color": "C2E0C6",
+   "default": true,
+   "description": "Improvement to existing functionality. For issues and smaller PR improvements.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-03-28T18:27:10Z"
+}

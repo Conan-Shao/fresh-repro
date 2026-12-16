@@ -1,0 +1,276 @@
+diff --git a/docs/servers/resources.mdx b/docs/servers/resources.mdx
+index ef26becd79..8d1572a98a 100644
+--- a/docs/servers/resources.mdx
++++ b/docs/servers/resources.mdx
+@@ -785,6 +785,8 @@ Optional function parameters (those with default values) can be:
+ - Omitted from URI template - always uses default value, not exposed to clients
+ - Used in alternative path templates - enables multiple ways to access the same resource
+ 
++A path parameter may appear more than once, as RFC 6570 allows. A template like `data://{tenant}/reports/{tenant}` matches a URI only when every occurrence holds the same value, and the function receives that value once. Occurrences may mix modifiers, as in `data://{tenant*}/{tenant}`, where each one follows its own matching rule.
++
+ **Multiple templates for one function:**
+ 
+ Create multiple resource templates that expose the same function through different URI patterns by manually applying decorators:
+diff --git a/fastmcp_slim/fastmcp/resources/template.py b/fastmcp_slim/fastmcp/resources/template.py
+index 6b6d0fcca2..f81fce41c8 100644
+--- a/fastmcp_slim/fastmcp/resources/template.py
++++ b/fastmcp_slim/fastmcp/resources/template.py
+@@ -218,9 +218,31 @@ def build_regex(template: str) -> re.Pattern[str] | None:
+     `template_param_key` so matched groups are usable and OpenAPI names
+     like `{$top}` or `1id` still match instead of disabling the template.
+ 
++    A variable may appear more than once (RFC 6570 allows it); see
++    `_repeated_groups` for how its later occurrences match.
++
+     Returns None if the template produces an invalid regex (e.g. two
+-    parameter names that normalize to the same group).
++    different parameter names that normalize to the same group).
++    """
++    return _build_path_pattern(template)[0]
++
++
++def _repeated_groups(template: str) -> dict[str, str]:
++    """Extra groups of `build_regex(template)`, mapped to their variable's group.
++
++    A later occurrence of a variable under the same modifier expands to the
++    same text, so it is a backreference. Under the other modifier the text
++    differs (`{t*}` keeps `a/b`, `{t}` encodes `a%2Fb`), so that occurrence
++    gets its own group, matched by its own rule, and `match_uri_template`
++    compares the decoded values.
+     """
++    return _build_path_pattern(template)[1]
++
++
++@functools.lru_cache(maxsize=4096)
++def _build_path_pattern(
++    template: str,
++) -> tuple[re.Pattern[str] | None, dict[str, str]]:
+     # Remove query parameter syntax for path matching
+     template_without_query = re.sub(r"\{[?&][^}]+\}", "", template)
+ 
+@@ -232,15 +254,40 @@ def build_regex(template: str) -> re.Pattern[str] | None:
+     # The literal between this variable and the previous one, if any.
+     preceding = ""
+     after_variable = False
++    # Group -> (variable name, is wildcard) of its first occurrence.
++    seen: dict[str, tuple[str, bool]] = {}
++    # Group names in use, so an extra group for a repeat avoids them.
++    taken = {
++        template_param_key(part[1:-1].removesuffix("*"))
++        for part in parts
++        if part.startswith("{")
++    }
++    repeated: dict[str, str] = {}
+     for part in parts:
+         if part.startswith("{") and part.endswith("}"):
+-            name = part[1:-1]
+-            if in_query:
+-                group = template_param_key(name.removesuffix("*"))
+-                pattern += f"(?P<{group}>[^&]*)"
+-            elif name.endswith("*"):
+-                name = name[:-1]
+-                pattern += f"(?P<{template_param_key(name)}>.+)"
++            name = part[1:-1].removesuffix("*")
++            wildcard = part.endswith("*}")
++            group = template_param_key(name)
++            first = seen.get(group)
++            capture = group
++            if first is None:
++                seen[group] = (name, wildcard)
++            elif first[0] == name and first[1] != wildcard:
++                # A repeat under the other modifier gets its own group.
++                n = 2
++                while capture in taken:
++                    capture = f"{group}_{n}"
++                    n += 1
++                taken.add(capture)
++                repeated[capture] = group
++
++            if first == (name, wildcard):
++                # A repeat under the same modifier: a backreference.
++                pattern += f"(?P={group})"
++            elif in_query:
++                pattern += f"(?P<{capture}>[^&]*)"
++            elif wildcard:
++                pattern += f"(?P<{capture}>.+)"
+             else:
+                 # A value never holds the delimiter between it and the previous
+                 # variable: a greedy match leaves it to the variable on the
+@@ -250,7 +297,7 @@ def build_regex(template: str) -> re.Pattern[str] | None:
+                 if delimiter.isalnum() or delimiter in "/%":
+                     delimiter = ""
+                 excluded = "/" + delimiter
+-                pattern += f"(?P<{template_param_key(name)}>[^{re.escape(excluded)}]+)"
++                pattern += f"(?P<{capture}>[^{re.escape(excluded)}]+)"
+             preceding = ""
+             after_variable = True
+         else:
+@@ -259,9 +306,9 @@ def build_regex(template: str) -> re.Pattern[str] | None:
+             preceding = part if after_variable else ""
+             after_variable = False
+     try:
+-        return re.compile(f"^{pattern}$")
++        return re.compile(f"^{pattern}$"), repeated
+     except re.error:
+-        return None
++        return None, {}
+ 
+ 
+ def match_uri_template(
+@@ -312,6 +359,9 @@ def match_uri_template(
+         return None
+ 
+     params: dict[str, Any] = {k: unquote(v) for k, v in match.groupdict().items()}
++    for extra, group in _repeated_groups(uri_template).items():
++        if params.pop(extra) != params[group]:
++            return None
+ 
+     # Extract query parameters if present in URI and template
+     if query_string:
+diff --git a/tests/pbt/strategies.py b/tests/pbt/strategies.py
+index f454d5fb32..d74268b544 100644
+--- a/tests/pbt/strategies.py
++++ b/tests/pbt/strategies.py
+@@ -55,7 +55,8 @@ def list_params(self) -> set[str]:
+ def uri_templates(draw: st.DrawFn, *, names: st.SearchStrategy[str] | None = None):
+     """A template in fastmcp's RFC 6570 subset, with values for its variables.
+ 
+-    At most one `{name*}` wildcard, since two are ambiguous by construction.
++    At most one `{name*}` wildcard, since two are ambiguous by construction;
++    a path variable may be repeated, under either modifier.
+     A query is either `{?..}`/`{&..}` expressions or a literal `?k={v}` run,
+     never both.
+     """
+@@ -82,6 +83,17 @@ def fresh() -> str:
+             t.text += f"{{{name}}}"
+             t.vars.append(Var(name, "simple", draw(any_value(min_size=1))))
+ 
++    # RFC 6570 lets a variable appear more than once, under either modifier,
++    # and a match must agree on its value. Only one occurrence of anything may
++    # be a fresh wildcard.
++    if draw(st.integers(0, 3)) == 0:
++        repeated = draw(st.sampled_from(t.vars))
++        if repeated.kind == "wildcard" or not wildcard_used:
++            star = draw(st.sampled_from(["", "*"]))
++        else:
++            star = ""
++        t.text += draw(st.sampled_from(SEPARATORS)) + f"{{{repeated.name}{star}}}"
++
+     query = draw(st.sampled_from(["none", "expr", "literal"]))
+     if query == "expr":
+         names_in = []
+diff --git a/tests/resources/test_resource_template.py b/tests/resources/test_resource_template.py
+index 14f262dcd3..c6fa4d8bc0 100644
+--- a/tests/resources/test_resource_template.py
++++ b/tests/resources/test_resource_template.py
+@@ -981,12 +981,12 @@ def counting(text: str) -> str:
+         assert builds == first_build
+ 
+     def test_build_regex_returns_none_for_duplicate_group_names(self):
+-        assert build_regex("test://{a}/{a}/path") is None
++        assert build_regex("test://{a.b}/{a_b}/path") is None
+ 
+     @pytest.mark.parametrize(
+         "template",
+         [
+-            "test://{a}/{a}/path",
++            "test://{a.b}/{a_b}/path",
+         ],
+         ids=[
+             "duplicate_groups",
+diff --git a/tests/resources/test_resource_template_repeated_params.py b/tests/resources/test_resource_template_repeated_params.py
+new file mode 100644
+index 0000000000..2e03f97241
+--- /dev/null
++++ b/tests/resources/test_resource_template_repeated_params.py
+@@ -0,0 +1,90 @@
++"""Resource templates that name a variable more than once (RFC 6570 allows it)."""
++
++import pytest
++from mcp.types import TextResourceContents
++
++from fastmcp import Client, FastMCP
++from fastmcp.exceptions import McpError
++from fastmcp.resources.template import expand_uri_template, match_uri_template
++
++
++@pytest.mark.parametrize(
++    "uri_template, uri, expected",
++    [
++        ("data://{tenant}/{tenant}", "data://acme/acme", {"tenant": "acme"}),
++        ("data://{tenant}/{tenant}", "data://acme/other", None),
++        ("data://{tenant}/x/{tenant}", "data://a%2Fb/x/a%2Fb", {"tenant": "a/b"}),
++        ("data://{tenant*}/{tenant}", "data://acme/acme", {"tenant": "acme"}),
++        ("data://{tenant*}/{tenant}", "data://a/b/a%2Fb", {"tenant": "a/b"}),
++        ("data://{tenant*}/{tenant}", "data://a/b/a/b", None),
++        ("data://{tenant}/{tenant*}", "data://a%2Fb/a/b", {"tenant": "a/b"}),
++        ("data://{tenant}/{tenant*}", "data://a%2Fb/a/c", None),
++        ("data://{path*}/-/{path*}", "data://a/b/-/a/b", {"path": "a/b"}),
++        ("data://{path*}/-/{path*}", "data://a/b/-/a/c", None),
++        ("data://x?a={t}&b={t}", "data://x?a=1&b=1", {"t": "1"}),
++        ("data://x?a={t}&b={t}", "data://x?a=1&b=2", None),
++        ("data://{tenant}{?tenant}", "data://acme", {"tenant": "acme"}),
++    ],
++)
++def test_repeated_variable_must_match_its_first_occurrence(
++    uri_template: str, uri: str, expected: dict[str, str] | None
++):
++    assert match_uri_template(uri, uri_template) == expected
++
++
++def test_distinct_names_sharing_a_group_still_do_not_match():
++    assert match_uri_template("data://1/2", "data://{a.b}/{a_b}") is None
++    assert match_uri_template("data://1/1", "data://{a.b}/{a_b}") is None
++
++
++def test_repeated_variable_round_trips_through_expand():
++    uri = expand_uri_template("data://{tenant}/{tenant}", {"tenant": "a b"})
++    assert uri == "data://a%20b/a%20b"
++    assert match_uri_template(uri, "data://{tenant}/{tenant}") == {"tenant": "a b"}
++
++
++@pytest.mark.parametrize(
++    "uri_template", ["data://{tenant*}/{tenant}", "data://{tenant}/{tenant*}"]
++)
++def test_mixed_modifiers_round_trip_a_value_with_a_slash(uri_template: str):
++    uri = expand_uri_template(uri_template, {"tenant": "a/b"})
++    assert match_uri_template(uri, uri_template) == {"tenant": "a/b"}
++
++
++def test_extra_group_for_a_mixed_repeat_avoids_other_names():
++    uri_template = "data://{t}/{t_2}/{t*}"
++    uri = expand_uri_template(uri_template, {"t": "a/b", "t_2": "z"})
++    assert match_uri_template(uri, uri_template) == {"t": "a/b", "t_2": "z"}
++
++
++async def test_template_with_repeated_variable_is_readable():
++    mcp = FastMCP("repeated")
++
++    @mcp.resource("data://{tenant}/{tenant}")
++    def item(tenant: str) -> str:
++        return f"tenant={tenant}"
++
++    async with Client(mcp) as client:
++        result = await client.read_resource("data://acme/acme")
++        assert isinstance(result[0], TextResourceContents)
++        assert result[0].text == "tenant=acme"
++
++        with pytest.raises(McpError, match="Resource not found"):
++            await client.read_resource("data://acme/other")
++
++
++@pytest.mark.parametrize(
++    "uri_template", ["data://{tenant*}/{tenant}", "data://{tenant}/{tenant*}"]
++)
++async def test_mixed_modifier_template_reads_a_value_with_a_slash(uri_template: str):
++    mcp = FastMCP("repeated")
++
++    @mcp.resource(uri_template)
++    def item(tenant: str) -> str:
++        return f"tenant={tenant}"
++
++    uri = expand_uri_template(uri_template, {"tenant": "a/b"})
++    async with Client(mcp) as client:
++        result = await client.read_resource(uri)
++        assert isinstance(result[0], TextResourceContents)
++        assert result[0].text == "tenant=a/b"

@@ -1,0 +1,48 @@
+diff --git a/sqlglot/generators/postgres.py b/sqlglot/generators/postgres.py
+index 88ca1a73b4..d0b297141d 100644
+--- a/sqlglot/generators/postgres.py
++++ b/sqlglot/generators/postgres.py
+@@ -318,6 +318,12 @@ def lateral_sql(self, expression: exp.Lateral) -> str:
+ 
+         return sql
+ 
++    def star_sql(self, expression: exp.Star) -> str:
++        if expression.args.get("except_"):
++            self.unsupported("PostgreSQL does not support EXCEPT in the SELECT projection")
++
++        return super().star_sql(expression)
++
+     TYPE_MAPPING = {
+         **generator.Generator.TYPE_MAPPING,
+         exp.DType.TINYINT: "SMALLINT",
+diff --git a/tests/dialects/test_postgres.py b/tests/dialects/test_postgres.py
+index 13b5879e19..6e9f95f104 100644
+--- a/tests/dialects/test_postgres.py
++++ b/tests/dialects/test_postgres.py
+@@ -1,4 +1,4 @@
+-from sqlglot import ParseError, UnsupportedError, exp, parse_one, transpile
++from sqlglot import ErrorLevel, ParseError, UnsupportedError, exp, parse_one, transpile
+ from sqlglot.generator import logger as generator_logger
+ from sqlglot.helper import logger as helper_logger
+ from sqlglot.optimizer.annotate_types import annotate_types
+@@ -23,6 +23,20 @@ def test_table_query(self):
+             "SELECT * FROM t ORDER BY x OFFSET 1 FETCH FIRST 1 ROWS ONLY",
+         )
+ 
++    def test_star_except(self):
++        expression = parse_one("SELECT * EXCEPT (a) FROM t", read="bigquery")
++
++        self.assertEqual(expression.sql("duckdb"), "SELECT * EXCLUDE (a) FROM t")
++        self.assertEqual(expression.sql("snowflake"), "SELECT * EXCLUDE (a) FROM t")
++
++        with self.assertLogs(generator_logger, level="WARNING") as cm:
++            self.assertEqual(expression.sql("postgres"), "SELECT * EXCEPT (a) FROM t")
++        self.assertIn("PostgreSQL does not support EXCEPT", cm.output[0])
++
++        for unsupported_level in (ErrorLevel.RAISE, ErrorLevel.IMMEDIATE):
++            with self.assertRaises(UnsupportedError):
++                expression.sql("postgres", unsupported_level=unsupported_level)
++
+     def test_datetime_arithmetic(self):
+         self.validate_all(
+             "SELECT CAST('2024-01-01 12:00:00' AS TIMESTAMP) + INTERVAL '30 SECOND' - (CAST('2024-01-01 12:00:00' AS TIMESTAMP) + INTERVAL '30 SECOND')",

@@ -1,0 +1,221 @@
+diff --git a/sqlglot/generators/bigquery.py b/sqlglot/generators/bigquery.py
+index 09f169be00..eee80ed157 100644
+--- a/sqlglot/generators/bigquery.py
++++ b/sqlglot/generators/bigquery.py
+@@ -118,6 +118,31 @@ def _alias_ordered_group(expression: exp.Expr) -> exp.Expr:
+     return expression
+ 
+ 
++def _is_value_window(window: exp.Window) -> bool:
++    func = window.this
++    if isinstance(func, (exp.IgnoreNulls, exp.RespectNulls)):
++        func = func.this
++    return isinstance(func, (exp.FirstValue, exp.LastValue, exp.NthValue))
++
++
++def _nondefault_null_order(ordered: exp.Expr) -> bool:
++    # BigQuery sorts NULLs first in ascending order and last in descending order.
++    return isinstance(ordered, exp.Ordered) and bool(ordered.args.get("nulls_first")) == bool(
++        ordered.args.get("desc")
++    )
++
++
++def _inline_value_window_order(window: exp.Window, inherited: exp.Window) -> bool:
++    order = inherited.args.get("order") or window.args.get("order")
++    spec = window.args.get("spec") or inherited.args.get("spec")
++    return bool(
++        order
++        and _is_value_window(window)
++        and (not spec or spec.text("kind").upper() == "RANGE")
++        and any(_nondefault_null_order(key) for key in order.expressions)
++    )
++
++
+ def _pushdown_cte_column_names(expression: exp.Expr) -> exp.Expr:
+     """BigQuery doesn't allow column names when defining a CTE, so we try to push them down."""
+     if isinstance(expression, exp.CTE) and expression.alias_column_names:
+@@ -542,6 +567,7 @@ class BigQueryGenerator(generator.Generator):
+                 transforms.unqualify_unnest,
+                 transforms.eliminate_distinct_on,
+                 _alias_ordered_group,
++                lambda e: transforms.eliminate_window_clause(e, _inline_value_window_order),
+                 transforms.eliminate_semi_and_anti_joins,
+             ]
+         ),
+@@ -1002,6 +1028,43 @@ def cast_sql(self, expression: exp.Cast, safe_prefix: str | None = None) -> str:
+ 
+         return super().cast_sql(expression, safe_prefix=safe_prefix)
+ 
++    def ordered_sql(self, expression: exp.Ordered) -> str:
++        order = expression.parent
++        window = order.parent if isinstance(order, exp.Order) else None
++        if not isinstance(window, exp.Window) or not _nondefault_null_order(expression):
++            return super().ordered_sql(expression)
++
++        # A WINDOW definition can be used with different functions and frames.
++        if isinstance(window.this, exp.Identifier):
++            return super().ordered_sql(expression.copy())
++
++        spec = window.args.get("spec")
++        if not _is_value_window(window) or (spec and spec.text("kind").upper() != "RANGE"):
++            return super().ordered_sql(expression)
++
++        key = expression.this
++        needs_null_key = key not in (window.args.get("partition_by") or [])
++        if spec and any(isinstance(spec.args.get(bound), exp.Expr) for bound in ("start", "end")):
++            # An offset RANGE allows only one key. With finite bounds, NULL keys can
++            # only frame other NULLs, so their position relative to non-NULLs is immaterial.
++            if needs_null_key and any(
++                spec.text(bound).upper() == "UNBOUNDED" for bound in ("start", "end")
++            ):
++                return super().ordered_sql(expression)
++            needs_null_key = False
++
++        desc = expression.args.get("desc")
++        expression = expression.copy()
++        expression.set("nulls_first", not desc)
++        sql = super().ordered_sql(expression)
++        if not needs_null_key:
++            return sql
++
++        if isinstance(key, (exp.Not, exp.Predicate)):
++            key = exp.paren(key)
++        is_null = key.is_(exp.null())
++        return f"{self.sql(is_null)}{' DESC' if desc else ''}, {sql}"
++
+     def clusterproperty_sql(self, expression: exp.ClusterProperty) -> str:
+         if expression.this:
+             self.unsupported(f"Unsupported CLUSTER BY {self.sql(expression, 'this')}")
+diff --git a/sqlglot/transforms.py b/sqlglot/transforms.py
+index 030d48d63e..c34675d29a 100644
+--- a/sqlglot/transforms.py
++++ b/sqlglot/transforms.py
+@@ -1056,33 +1056,53 @@ def any_to_exists(expression: exp.Expr) -> exp.Expr:
+     return expression
+ 
+ 
+-def eliminate_window_clause(expression: exp.Expr) -> exp.Expr:
+-    """Eliminates the `WINDOW` query clause by inling each named window."""
+-    windows: list[exp.Expr] | None = expression.args.get("windows")
++def eliminate_window_clause(
++    expression: exp.Expr,
++    should_inline: t.Callable[[exp.Window, exp.Window], bool] | None = None,
++) -> exp.Expr:
++    """Inline named windows. If provided, should_inline takes a use and its resolved definition."""
++    windows: list[exp.Window] | None = expression.args.get("windows")
+     if isinstance(expression, exp.Select) and windows is not None:
+         from sqlglot.optimizer.scope import find_all_in_scope
+ 
+         expression.set("windows", None)
++        definitions: dict[str, exp.Window] = {}
+ 
+-        window_expression: dict[str, exp.Expr] = {}
+-
+-        def _inline_inherited_window(window: exp.Expr) -> None:
+-            inherited_window = window_expression.get(window.alias.lower())
+-            if not inherited_window:
+-                return
+-
++        def _inline(window: exp.Window, inherited: exp.Window) -> None:
+             window.set("alias", None)
+             for key in ("partition_by", "order", "spec"):
+-                arg: exp.Expr | None = inherited_window.args.get(key)
++                arg = inherited.args.get(key)
+                 if arg is not None:
+-                    window.set(key, arg.copy())
++                    window.set(
++                        key, [e.copy() for e in arg] if isinstance(arg, list) else arg.copy()
++                    )
+ 
+         for window in windows:
+-            _inline_inherited_window(window)
+-            window_expression[window.name.lower()] = window
+-
++            if inherited := definitions.get(window.alias.lower()):
++                if should_inline:
++                    window = window.copy()
++                _inline(window, inherited)
++            definitions[window.name.lower()] = window
++
++        keep = set()
++        inlined = set()
+         for window in find_all_in_scope(expression, exp.Window):
+-            _inline_inherited_window(window)
++            if inherited := definitions.get(window.alias.lower()):
++                if should_inline is None or should_inline(window, inherited):
++                    inlined.add(window.alias.lower())
++                    _inline(window, inherited)
++                else:
++                    keep.add(window.alias.lower())
++
++        if should_inline:
++            retained = []
++            for window in reversed(windows):
++                if window.name.lower() in inlined and window.name.lower() not in keep:
++                    inlined.add(window.alias.lower())
++                else:
++                    retained.append(window)
++                    keep.add(window.alias.lower())
++            expression.set("windows", retained[::-1] or None)
+ 
+     return expression
+ 
+diff --git a/tests/dialects/test_bigquery.py b/tests/dialects/test_bigquery.py
+index 7120e60254..bcb5b7ca6a 100644
+--- a/tests/dialects/test_bigquery.py
++++ b/tests/dialects/test_bigquery.py
+@@ -3324,6 +3324,54 @@ def test_null_ordering_in_analytic_functions(self):
+                         f"WITH t AS (SELECT 1 AS id, 2 AS col1) SELECT {func_call} OVER (PARTITION BY id ORDER BY col1 {sort_order} {null_order}) FROM t"
+                     )
+ 
++    def test_null_ordering_in_value_windows(self):
++        for func in (
++            "FIRST_VALUE(a)",
++            "LAST_VALUE(a IGNORE NULLS)",
++            "NTH_VALUE(a, 2 RESPECT NULLS)",
++        ):
++            with self.subTest(func=func):
++                self.validate_all(
++                    f"SELECT {func} OVER (PARTITION BY b ORDER BY b ASC, c IS NULL, c, d IS NULL DESC, d DESC) FROM t ORDER BY c NULLS LAST",
++                    read={
++                        "duckdb": f"SELECT {func} OVER (PARTITION BY b ORDER BY b ASC, c, d DESC NULLS FIRST) FROM t ORDER BY c",
++                    },
++                )
++
++        self.validate_all(
++            "SELECT LAST_VALUE(a) OVER (ORDER BY (b OR c) IS NULL, b OR c RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM t",
++            read={
++                "duckdb": "SELECT LAST_VALUE(a) OVER (ORDER BY b OR c RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM t",
++            },
++        )
++        self.validate_all(
++            "SELECT FIRST_VALUE(a) OVER (ORDER BY b RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t",
++            read={
++                "duckdb": "SELECT FIRST_VALUE(a) OVER (ORDER BY b RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t",
++            },
++        )
++        self.validate_all(
++            "SELECT FIRST_VALUE(a) OVER (PARTITION BY b ORDER BY c IS NULL, c), LAG(a) OVER w FROM t "
++            "WINDOW w AS (PARTITION BY b ORDER BY c NULLS LAST)",
++            read={
++                "duckdb": "SELECT FIRST_VALUE(a) OVER v, LAG(a) OVER w FROM t WINDOW w AS (PARTITION BY b ORDER BY c), v AS (w)",
++            },
++        )
++        self.validate_all(
++            "SELECT FIRST_VALUE(a) OVER (PARTITION BY b ORDER BY b RANGE BETWEEN 1 PRECEDING AND UNBOUNDED FOLLOWING) FROM t",
++            read={
++                "duckdb": "SELECT FIRST_VALUE(a) OVER (w ORDER BY b RANGE BETWEEN 1 PRECEDING AND UNBOUNDED FOLLOWING) FROM t WINDOW w AS (PARTITION BY b)",
++            },
++        )
++        self.validate_identity(
++            "SELECT FIRST_VALUE(a) OVER w FROM t WINDOW w AS (ORDER BY b NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
++        )
++        with self.assertRaisesRegex(UnsupportedError, "NULLS LAST"):
++            parse_one(
++                "SELECT LAST_VALUE(a) OVER (ORDER BY b RANGE BETWEEN UNBOUNDED PRECEDING AND 1 FOLLOWING) FROM t",
++                read="duckdb",
++            ).sql("bigquery", unsupported_level=ErrorLevel.RAISE)
++
+     def test_json_extract(self):
+         self.validate_all(
+             "SELECT JSON_EXTRACT_SCALAR(j, '$.a')",

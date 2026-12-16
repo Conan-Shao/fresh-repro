@@ -1,0 +1,261 @@
+diff --git a/fastmcp_slim/fastmcp/cli/client.py b/fastmcp_slim/fastmcp/cli/client.py
+index a14fcc8e39..a5656f61c6 100644
+--- a/fastmcp_slim/fastmcp/cli/client.py
++++ b/fastmcp_slim/fastmcp/cli/client.py
+@@ -64,6 +64,19 @@
+ }
+ 
+ 
++def _fastmcp_executable() -> str:
++    """Return the ``fastmcp`` entry point installed alongside this interpreter.
++
++    Falls back to a PATH lookup when no sibling exists, e.g. when the
++    interpreter is not inside a venv that installed the console script.
++    """
++    for name in ("fastmcp", "fastmcp.exe"):
++        sibling = Path(sys.executable).with_name(name)
++        if sibling.is_file():
++            return str(sibling)
++    return "fastmcp"
++
++
+ def _split_file_object(spec: str) -> tuple[str, str] | None:
+     """Split ``file.py:object`` into its path and object name.
+ 
+@@ -133,7 +146,7 @@ def resolve_server_spec(
+     if file_object := _split_file_object(spec):
+         file_part, obj = file_object
+         return StdioTransport(
+-            command="fastmcp",
++            command=_fastmcp_executable(),
+             args=["run", f"{Path(file_part).resolve()}:{obj}", "--no-banner"],
+         )
+ 
+@@ -149,7 +162,7 @@ def resolve_server_spec(
+             # Run via `fastmcp run` so scripts don't need mcp.run()
+             resolved_path = path.resolve()
+             return StdioTransport(
+-                command="fastmcp",
++                command=_fastmcp_executable(),
+                 args=["run", str(resolved_path), "--no-banner"],
+             )
+         return NodeStdioTransport(script_path=path.resolve())
+diff --git a/fastmcp_slim/fastmcp/cli/generate.py b/fastmcp_slim/fastmcp/cli/generate.py
+index 4d923588e4..c201b659bc 100644
+--- a/fastmcp_slim/fastmcp/cli/generate.py
++++ b/fastmcp_slim/fastmcp/cli/generate.py
+@@ -17,7 +17,12 @@
+ from mcp import MCPError
+ from rich.console import Console
+ 
+-from fastmcp.cli.client import _build_client, _split_file_object, resolve_server_spec
++from fastmcp.cli.client import (
++    _build_client,
++    _fastmcp_executable,
++    _split_file_object,
++    resolve_server_spec,
++)
+ from fastmcp.client.auth.bearer import BearerAuth
+ from fastmcp.client.auth.oauth import OAuth
+ from fastmcp.client.transports.base import ClientTransport
+@@ -169,6 +174,25 @@ def _serialize_auth(auth: httpx2.Auth) -> str:
+     )
+ 
+ 
++def _portable_transport(
++    server_spec: str, resolved: str | dict[str, Any] | ClientTransport
++) -> str | dict[str, Any] | ClientTransport:
++    """Return the transport to write into a generated CLI.
++
++    A Python-file spec spawns the fastmcp beside this interpreter. The generated
++    script outlives this environment, so it looks fastmcp up on PATH instead.
++    Commands from server configs are written exactly as configured.
++    """
++    python_file = server_spec.endswith(".py") or _split_file_object(server_spec)
++    if (
++        python_file
++        and isinstance(resolved, StdioTransport)
++        and resolved.command == _fastmcp_executable()
++    ):
++        return StdioTransport(command="fastmcp", args=resolved.args)
++    return resolved
++
++
+ def serialize_transport(
+     resolved: str | dict[str, Any] | ClientTransport,
+ ) -> tuple[str, set[str]]:
+@@ -990,7 +1014,9 @@ async def generate_cli_command(
+     resolved = resolve_server_spec(server_spec)
+     # Serialize before _build_client, which may replace the transport's auth.
+     try:
+-        transport_code, extra_imports = serialize_transport(resolved)
++        transport_code, extra_imports = serialize_transport(
++            _portable_transport(server_spec, resolved)
++        )
+     except ValueError as exc:
+         console.print(f"[bold red]Error:[/bold red] {exc}")
+         sys.exit(1)
+diff --git a/tests/cli/test_client_commands.py b/tests/cli/test_client_commands.py
+index e7d7075d36..d2fcaead85 100644
+--- a/tests/cli/test_client_commands.py
++++ b/tests/cli/test_client_commands.py
+@@ -485,7 +485,7 @@ def test_python_file_existing(self, tmp_path: Path):
+         py_file.write_text("# empty")
+         result = resolve_server_spec(str(py_file))
+         assert isinstance(result, StdioTransport)
+-        assert result.command == "fastmcp"
++        assert result.command == client_module._fastmcp_executable()
+         assert result.args == ["run", str(py_file.resolve()), "--no-banner"]
+ 
+     def test_python_file_with_server_object(self, tmp_path: Path):
+@@ -493,7 +493,7 @@ def test_python_file_with_server_object(self, tmp_path: Path):
+         py_file.write_text("# empty")
+         result = resolve_server_spec(f"{py_file}:weather")
+         assert isinstance(result, StdioTransport)
+-        assert result.command == "fastmcp"
++        assert result.command == client_module._fastmcp_executable()
+         assert result.args == ["run", f"{py_file.resolve()}:weather", "--no-banner"]
+ 
+     def test_relative_python_file_with_server_object(
+diff --git a/tests/cli/test_generate_cli.py b/tests/cli/test_generate_cli.py
+index 0c9e80ef4f..936d78f80f 100644
+--- a/tests/cli/test_generate_cli.py
++++ b/tests/cli/test_generate_cli.py
+@@ -1,6 +1,9 @@
+ """Tests for fastmcp generate-cli command."""
+ 
+ import ast
++import json
++import os
++import subprocess
+ import sys
+ from pathlib import Path
+ from typing import Any
+@@ -11,10 +14,11 @@
+ 
+ from fastmcp import FastMCP
+ from fastmcp.cli import generate as generate_module
+-from fastmcp.cli.client import Client
++from fastmcp.cli.client import Client, _fastmcp_executable, resolve_server_spec
+ from fastmcp.cli.generate import (
+     _derive_server_name,
+     _param_to_cli_flag,
++    _portable_transport,
+     _resolve_tool_param_flags,
+     _schema_to_python_type,
+     _schema_type_label,
+@@ -139,6 +143,30 @@ def test_stdio_transport_basic(self):
+         assert "args=['run', 'server.py']" in code
+         assert "from fastmcp.client.transports import StdioTransport" in imports
+ 
++    def test_py_spec_does_not_pin_the_generating_environment(
++        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++    ):
++        venv_bin = tmp_path / "bin"
++        venv_bin.mkdir()
++        (venv_bin / "python").write_text("")
++        (venv_bin / "fastmcp").write_text("")
++        monkeypatch.setattr(sys, "executable", str(venv_bin / "python"))
++        server = tmp_path / "server.py"
++        server.write_text("")
++
++        transport = resolve_server_spec(str(server))
++        assert isinstance(transport, StdioTransport)
++        assert transport.command == str(venv_bin / "fastmcp")
++
++        code, _ = serialize_transport(_portable_transport(str(server), transport))
++        assert "command='fastmcp'" in code
++
++    def test_configured_fastmcp_path_is_preserved(self):
++        transport = StdioTransport(command=_fastmcp_executable(), args=["run"])
++        assert _portable_transport("demo", transport) is transport
++        code, _ = serialize_transport(transport)
++        assert f"command={_fastmcp_executable()!r}" in code
++
+     def test_stdio_transport_with_env(self):
+         transport = StdioTransport(
+             command="python", args=["-m", "myserver"], env={"KEY": "val"}
+@@ -1186,3 +1214,51 @@ def test_non_string_type_does_not_crash(self):
+         rows = self._rows({"z": {"type": {"nested": "string"}}, "w": {"type": [{}]}})
+         assert len(rows) == 2
+         assert all("| any |" in row for row in rows)
++
++
++class TestGenerateCliPreservesConfiguredCommand:
++    @pytest.mark.timeout(30)
++    @pytest.mark.skipif(
++        _fastmcp_executable() == "fastmcp",
++        reason="needs a fastmcp entry point beside the interpreter",
++    )
++    async def test_named_server_keeps_its_absolute_fastmcp_command(
++        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++    ):
++        """A configured command is the user's choice and must not become a PATH lookup."""
++        fastmcp_path = _fastmcp_executable()
++        server = tmp_path / "server.py"
++        server.write_text(
++            "from fastmcp import FastMCP\n"
++            "mcp = FastMCP('demo')\n"
++            "@mcp.tool\n"
++            "def greet(name: str) -> str:\n"
++            "    return name\n"
++        )
++        config = {
++            "mcpServers": {
++                "demo": {
++                    "command": fastmcp_path,
++                    "args": ["run", str(server), "--no-banner"],
++                }
++            }
++        }
++        (tmp_path / "mcp.json").write_text(json.dumps(config))
++        monkeypatch.setenv("HOME", str(tmp_path))
++        monkeypatch.chdir(tmp_path)
++
++        output = tmp_path / "cli.py"
++        await generate_cli_command("demo", str(output), no_skill=True)
++        assert f"command={fastmcp_path!r}" in output.read_text(encoding="utf-8")
++
++        # The generated CLI must start the server without fastmcp on PATH.
++        env = {**os.environ, "PATH": os.defpath}
++        result = subprocess.run(
++            [sys.executable, str(output), "list-tools"],
++            env=env,
++            capture_output=True,
++            text=True,
++            timeout=25,
++        )
++        assert result.returncode == 0, result.stderr
++        assert "greet" in result.stdout
+diff --git a/tests/cli/test_server_spec_executable.py b/tests/cli/test_server_spec_executable.py
+new file mode 100644
+index 0000000000..b9788bb6c0
+--- /dev/null
++++ b/tests/cli/test_server_spec_executable.py
+@@ -0,0 +1,26 @@
++"""Server specs for ``.py`` files spawn the fastmcp installed beside this interpreter."""
++
++import sys
++from pathlib import Path
++
++from fastmcp.cli.client import resolve_server_spec
++from fastmcp.client.transports.stdio import StdioTransport
++
++
++def test_py_spec_uses_fastmcp_next_to_interpreter(tmp_path, monkeypatch):
++    """Spawning must not depend on PATH, so an unactivated venv still works."""
++    venv_bin = tmp_path / "bin"
++    venv_bin.mkdir()
++    fake_python = venv_bin / "python"
++    fake_python.write_text("")
++    fake_fastmcp = venv_bin / "fastmcp"
++    fake_fastmcp.write_text("")
++    monkeypatch.setattr(sys, "executable", str(fake_python))
++
++    server = tmp_path / "server.py"
++    server.write_text("")
++
++    transport = resolve_server_spec(str(server))
++
++    assert isinstance(transport, StdioTransport)
++    assert Path(transport.command) == fake_fastmcp

@@ -1,0 +1,42 @@
+{
+ "number": 6674,
+ "title": "fastmcp call: a non-finite CLI argument silently reaches the server as null",
+ "body": "### What happened?\n\n`fastmcp call` accepts `nan` and `inf` as values for number-typed arguments (`coerce_value` uses `float(raw)` without a finiteness check), and `--input-json '{\"x\": NaN}'` parses too. The JSON-RPC layer then serializes a non-finite float as `null`, so over a real transport the server receives `x: null` and the value the user typed is silently gone — no error anywhere. For a required float argument the call fails with a confusing \"expected float, got None\" error instead.\n\nThe result side is already defended (`tools/base.py` rejects non-finite floats in tool results); the input side has no matching guard.\n\n### Example\n\n```python\n# server.py\n# from fastmcp import FastMCP\n# mcp = FastMCP(\"s\")\n#\n# @mcp.tool\n# def scale(x: float | None = None) -> str:\n#     return f\"server received x={x!r}\"\n```\n\n```text\nfastmcp call server.py scale --x nan\n# server logs: server received x=None  — the typed value silently became null\n```\n\nVerified over a real stdio transport: `x=float(\"nan\")` and `x=float(\"inf\")` both arrive as `None`.\n\n### Environment\n\n- FastMCP `main` (2026-11-22), Windows, Python 3.14\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6674",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-22T07:56:49Z"
+}

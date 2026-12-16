@@ -1,0 +1,8 @@
+{
+ "number": 8714,
+ "title": "Snowflake/T-SQL: ALTER TABLE emits unparseable ADD COLUMNS for grouped column adds",
+ "body": "For a grouped multi-column add, Snowflake and T-SQL output Hive-style `ADD COLUMNS`, which neither dialect's own grammar accepts:\n\n```python\n>>> import sqlglot\n>>> sql = \"ALTER TABLE Payments ADD COLUMNS (Stock DECIMAL(38, 0) NOT NULL, dropid VARCHAR(500) NOT NULL)\"\n>>> sqlglot.parse_one(sql, read=\"hive\").sql(dialect=\"snowflake\")\n'ALTER TABLE Payments ADD COLUMNS (Stock DECIMAL(38, 0) NOT NULL, dropid VARCHAR(500) NOT NULL)'\n>>> sqlglot.parse_one(sqlglot.parse_one(sql, read=\"hive\").sql(dialect=\"snowflake\"), read=\"snowflake\")\nParseError: Invalid expression / Unexpected token.\n```\n\nThe same happens with `dialect=\"tsql\"`. In both dialects the valid form for adding several columns at once is `ADD (a INT, b VARCHAR(5))` with no `COLUMN`/`COLUMNS` keyword, which reparses cleanly. Other dialects that emit `ADD COLUMNS (...)` are unaffected since their grammars accept it.\n\nI have a fix on a branch that adds a generator flag so Snowflake and T-SQL emit `ADD (...)`: https://github.com/tobymao/sqlglot/compare/main...princejain756:sqlglot:fix-add-columns-keyword (tests included for both dialects, full suite green). I could not open a second PR while #8713 is open, so reporting here.\n",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/8714",
+ "labels": [],
+ "created_at": "2026-10-21T11:37:07Z"
+}

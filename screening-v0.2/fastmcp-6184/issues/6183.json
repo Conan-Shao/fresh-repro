@@ -1,0 +1,20 @@
+{
+ "number": 6183,
+ "title": "Transformed tools mutate visible schema defaults across calls",
+ "body": "### What happened?\n\nCalling a transformed tool without an optional argument can change its advertised default. In the example below, the first call appends to a nested list in the default; the second call then starts with that modified list. The changed default is also visible through `tools/list`.\n\nExpected: both omitted-argument calls return `1`, and the schema default remains `{\"events\": []}`.\n\n### Example Code\n\n```python\nimport asyncio\nfrom typing import Any\n\nfrom fastmcp.tools import Tool\nfrom fastmcp.tools.tool_transform import ArgTransform\n\n\ndef append_event(config: dict[str, Any]) -> int:\n    config[\"events\"].append(\"call\")\n    return len(config[\"events\"])\n\n\nasync def main() -> None:\n    tool = Tool.from_tool(\n        Tool.from_function(append_event),\n        transform_args={\"config\": ArgTransform(default={\"events\": []})},\n    )\n    for _ in range(2):\n        result = await tool.run({})\n        print(result.structured_content)\n    print(tool.parameters[\"properties\"][\"config\"][\"default\"])\n\n\nasyncio.run(main())\n```\n\nActual output:\n\n```text\n{'result': 1}\n{'result': 2}\n{'events': ['call', 'call']}\n```\n\n### Version Information\n\nReproduced on main at `ffccd325` (FastMCP `4.2.0a2.dev27+ffccd325`), Python 3.13.7, MCP 2.3.0, Windows.\n\nAI-assisted investigation with OpenAI Codex; the reproducer and regression tests were executed locally.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6183",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-31T06:46:06Z"
+}

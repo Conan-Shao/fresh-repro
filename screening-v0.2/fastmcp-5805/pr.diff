@@ -1,0 +1,53 @@
+diff --git a/fastmcp_slim/fastmcp/server/server.py b/fastmcp_slim/fastmcp/server/server.py
+index e2625897af..c080073144 100644
+--- a/fastmcp_slim/fastmcp/server/server.py
++++ b/fastmcp_slim/fastmcp/server/server.py
+@@ -30,6 +30,7 @@
+ 
+ import httpx2
+ import mcp_types
++import pydantic_core
+ from mcp.server.lowlevel.server import LifespanResultT
+ from mcp.server.request_state import RequestStateSecurity
+ from mcp.shared.exceptions import MCPError
+@@ -1780,10 +1781,19 @@ async def render_prompt(
+         """
+         async with fastmcp.server.context.Context(fastmcp=self) as ctx:
+             if run_middleware:
++                serialized_arguments: dict[str, str] | None = None
++                if arguments:
++                    serialized_arguments = {}
++                    for key, value in arguments.items():
++                        serialized_arguments[key] = (
++                            value
++                            if isinstance(value, str)
++                            else pydantic_core.to_json(value).decode("utf-8")
++                        )
+                 mw_context = MiddlewareContext(
+                     message=mcp_types.GetPromptRequestParams(
+                         name=name,
+-                        arguments=arguments,
++                        arguments=serialized_arguments,
+                         _meta=_version_request_meta(version),
+                     ),
+                     source="client",
+diff --git a/tests/server/test_server.py b/tests/server/test_server.py
+index d1aae6206a..ea6f615790 100644
+--- a/tests/server/test_server.py
++++ b/tests/server/test_server.py
+@@ -402,3 +402,15 @@ async def test_show_banner_explicit_false_overrides_setting(self):
+                 await mcp.run_async(transport="stdio", show_banner=False)
+                 mock_run.assert_called_once()
+                 assert mock_run.call_args.kwargs["show_banner"] is False
++
++
++async def test_render_prompt_serializes_non_string_arguments_for_middleware():
++    mcp = FastMCP()
++
++    @mcp.prompt
++    def greet(name: str, times: int) -> str:
++        return f"hi {name} " * times
++
++    result = await mcp.render_prompt("greet", {"name": "bob", "times": 3})
++    assert isinstance(result.messages[0].content, TextContent)
++    assert result.messages[0].content.text == "hi bob hi bob hi bob "

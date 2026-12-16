@@ -1,0 +1,53 @@
+{
+ "number": 5236,
+ "title": "completion/complete returns suggestions for resource templates hidden by AuthMiddleware or disable()",
+ "body": "### What happened?\n\nA `completion/complete` request for a resource template that the caller cannot see still runs the completion handler and returns its suggestions. In the example, `AuthMiddleware` denies everything: `list_resource_templates()` returns `[]` and reads are rejected, yet completion for `notes://{path}` returns the handler's values. The same happens when the template is hidden with `mcp.disable(...)`.\n\nI expected completion for a hidden or unauthorized reference to behave like an unknown one (an empty completion). The MCP spec's completion page says implementations MUST \"control access to sensitive suggestions\" and \"prevent completion-based information disclosure\" ([2026-07-28, Security](https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/completion)).\n\n### Example Code\n\n```python\nimport asyncio\nfrom fastmcp import FastMCP, Client\nfrom fastmcp.server.middleware import AuthMiddleware\nfrom mcp_types import ResourceTemplateReference\n\nmcp = FastMCP(middleware=[AuthMiddleware(auth=lambda ctx: False)])  # deny everything\n\n@mcp.resource(\"notes://{path}\")\ndef note(path: str) -> str:\n    return path\n\n@mcp.completion\ndef complete(ref, argument, context):\n    return [\"private/salary.md\", \"private/medical.md\"]\n\nasync def demo():\n    async with Client(mcp) as client:\n        print(\"templates:\", await client.list_resource_templates())  # []\n        ref = ResourceTemplateReference(uri=\"notes://{path}\")\n        result = await client.complete(ref, {\"name\": \"path\", \"value\": \"\"})\n        print(\"completion:\", result.values)  # suggestions still returned\n\nasyncio.run(demo())\n```\n\nOutput:\n\n```\ntemplates: []\ncompletion: ['private/salary.md', 'private/medical.md']\n```\n\n### Version Information\n\n```\nFastMCP version: 4.0.5\nMCP version:     2.2.0\nPython version:  3.13.7\nPlatform:        Linux x86_64 (glibc 2.39)\n```\nAlso reproduced on 4.0.0; the relevant code is unchanged on main (c6165d9).\n\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5236",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10434063695,
+   "node_id": "LA_kwDONWxnec8AAAACbestTw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/security",
+   "name": "security",
+   "color": "d73a4a",
+   "default": false,
+   "description": "Security fixes: input validation, SSRF/LFI prevention, auth hardening, injection defenses.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11760309236,
+   "node_id": "LA_kwDONWxnec8AAAACvPgT9A",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/high-priority",
+   "name": "high-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-09-23T14:23:41Z"
+}

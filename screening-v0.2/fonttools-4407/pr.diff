@@ -1,0 +1,101 @@
+diff --git a/Lib/fontTools/merge/__init__.py b/Lib/fontTools/merge/__init__.py
+index c705e6d53e..7c717b1a49 100644
+--- a/Lib/fontTools/merge/__init__.py
++++ b/Lib/fontTools/merge/__init__.py
+@@ -31,6 +31,7 @@
+ import fontTools.merge.tables
+ from fontTools.misc.loggingTools import Timer
+ from functools import reduce
++from io import BytesIO
+ import sys
+ import logging
+ 
+@@ -65,7 +66,7 @@ def _fontHasUpperTables(font):
+ class Merger(object):
+     """Font merger.
+ 
+-    This class merges multiple files into a single OpenType font, taking into
++    This class merges multiple fonts into a single OpenType font, taking into
+     account complexities such as OpenType layout (``GSUB``/``GPOS``) tables and
+     cross-font metrics (for example ``hhea.ascent`` is set to the maximum value
+     across all the fonts).
+@@ -107,14 +108,25 @@ def merge(self, fontfiles):
+         """Merges fonts together.
+ 
+         Args:
+-                fontfiles: A list of file names to be merged
++                fontfiles: A list of file names or :class:`fontTools.ttLib.TTFont`
++                    objects to be merged. The two input types can be mixed.
+ 
+         Returns:
+                 A :class:`fontTools.ttLib.TTFont` object. Call the ``save`` method on
+                 this to write it out to an OTF file.
+ 
++        Font objects are serialized in memory, including any unsaved changes.
++        No temporary font files are created, and the input objects are not closed.
++
+         DMAP overrides are folded into the merged cmap table.
+         """
++        fontfiles = list(fontfiles)
++        for index, font in enumerate(fontfiles):
++            if isinstance(font, ttLib.TTFont):
++                stream = BytesIO()
++                font.save(stream)
++                fontfiles[index] = stream
++
+         #
+         # Settle on a mega glyph order.
+         #
+diff --git a/Tests/merge/merge_test.py b/Tests/merge/merge_test.py
+index eefaa30cc9..c2614f9093 100644
+--- a/Tests/merge/merge_test.py
++++ b/Tests/merge/merge_test.py
+@@ -84,6 +84,15 @@ def test_merge_cff(self):
+         mergedfont = ttLib.TTFont(mergedpath)
+         self.expect_ttx(mergedfont, self.getpath("CFFFont_expected.ttx"))
+ 
++    def test_merge_cff_objects(self):
++        fonts = []
++        for name in ("CFFFont1.ttx", "CFFFont2.ttx"):
++            font = ttLib.TTFont(recalcBBoxes=False, recalcTimestamp=False)
++            font.importXML(self.getpath(name))
++            fonts.append(font)
++        merged = _merge_and_recompile(fonts)
++        self.expect_ttx(merged, self.getpath("CFFFont_expected.ttx"))
++
+ 
+ class gaspMergeUnitTest(unittest.TestCase):
+     def setUp(self):
+@@ -391,6 +400,32 @@ def _merge_and_recompile(fontfiles, options=None):
+     return ttLib.TTFont(buf)
+ 
+ 
++@pytest.mark.parametrize("first_in_memory", [False, True])
++def test_merge_ttfont_inputs(first_in_memory, tmp_path):
++    first = ttLib.TTFont(_make_fontfile_with_glyphs(0xE000, 2))
++    second = ttLib.TTFont(_make_fontfile_with_glyphs(0xE000, 2))
++    first.ensureDecompiled()
++    FontBuilder(font=first).setupPost()
++    second.ensureDecompiled()
++    FontBuilder(font=second).setupPost()
++    glyph_name = second.getBestCmap()[0xE000]
++    for subtable in second["cmap"].tables:
++        if subtable.isUnicode():
++            subtable.cmap = {0xE001: glyph_name}
++    second["hmtx"].metrics[glyph_name] = (777, 11)
++
++    if not first_in_memory:
++        first_path = tmp_path / "first.ttf"
++        first.save(first_path)
++        first = first_path
++    merged = _merge_and_recompile([first, second])
++    cmap = merged.getBestCmap()
++    assert set(cmap) == {0xE000, 0xE001}
++    assert cmap[0xE000] != cmap[0xE001]
++    assert merged["hmtx"].metrics[cmap[0xE000]] == (500, 0)
++    assert merged["hmtx"].metrics[cmap[0xE001]] == (777, 11)
++
++
+ @pytest.mark.parametrize("first_format", [14, 15])
+ @pytest.mark.parametrize("second_format", [14, 15])
+ @pytest.mark.parametrize("high_glyph_ids", [False, True])

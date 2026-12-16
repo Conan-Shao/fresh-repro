@@ -1,0 +1,39 @@
+diff --git a/sqlglot/parser.py b/sqlglot/parser.py
+index 1ebfc77b3a..9cc892d5a6 100644
+--- a/sqlglot/parser.py
++++ b/sqlglot/parser.py
+@@ -1229,8 +1229,9 @@ class Parser:
+         TokenType.NOT: lambda self: self.expression(exp.Not(this=self._parse_equality())),
+         TokenType.TILDE: lambda self: self.expression(exp.BitwiseNot(this=self._parse_unary())),
+         TokenType.DASH: lambda self: self.expression(exp.Neg(this=self._parse_unary())),
+-        TokenType.PIPE_SLASH: lambda self: self.expression(exp.Sqrt(this=self._parse_unary())),
+-        TokenType.DPIPE_SLASH: lambda self: self.expression(exp.Cbrt(this=self._parse_unary())),
++        # Postgres prefix root operators bind less tightly than addition and subtraction.
++        TokenType.PIPE_SLASH: lambda self: self.expression(exp.Sqrt(this=self._parse_term())),
++        TokenType.DPIPE_SLASH: lambda self: self.expression(exp.Cbrt(this=self._parse_term())),
+     }
+ 
+     STRING_PARSERS: t.ClassVar = {
+diff --git a/tests/dialects/test_postgres.py b/tests/dialects/test_postgres.py
+index df3b48c754..0893981fff 100644
+--- a/tests/dialects/test_postgres.py
++++ b/tests/dialects/test_postgres.py
+@@ -211,6 +211,18 @@ def test_create_tablespace(self):
+                 create = self.validate_identity(sql).assert_is(exp.Create)
+                 self.validate_identity(create.sql("postgres", pretty=True), sql)
+ 
++    def test_root_operator_precedence(self):
++        self.validate_all(
++            "SELECT |/ 16 + 9, ||/ 27 + 37, |/ 16 * 4",
++            write=dict.fromkeys(
++                ("postgres", "duckdb"), "SELECT SQRT(16 + 9), CBRT(27 + 37), SQRT(16 * 4)"
++            ),
++        )
++        self.validate_identity(
++            "SELECT 2 * |/ 16 + 9 < 11, (|/ 16) + 9, |/ 16 || 'x'",
++            "SELECT 2 * SQRT(16 + 9) < 11, (SQRT(16)) + 9, SQRT(16) || 'x'",
++        )
++
+     def test_is_precedence(self):
+         for predicate in (
+             "NULL IN (0)",

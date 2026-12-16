@@ -1,0 +1,40 @@
+diff --git a/sqlglot/generators/postgres.py b/sqlglot/generators/postgres.py
+index 38aa0aa0f3..f5b0e8ec23 100644
+--- a/sqlglot/generators/postgres.py
++++ b/sqlglot/generators/postgres.py
+@@ -403,7 +403,7 @@ def star_sql(self, expression: exp.Star) -> str:
+             "REGEXP_REPLACE",
+             e.this,
+             e.expression,
+-            e.args.get("replacement"),
++            e.args.get("replacement") or exp.Literal.string(""),
+             e.args.get("position"),
+             e.args.get("occurrence"),
+             regexp_replace_global_modifier(e),
+diff --git a/tests/dialects/test_postgres.py b/tests/dialects/test_postgres.py
+index 6e9f95f104..6339513984 100644
+--- a/tests/dialects/test_postgres.py
++++ b/tests/dialects/test_postgres.py
+@@ -9,6 +9,22 @@ class TestPostgres(Validator):
+     maxDiff = None
+     dialect = "postgres"
+ 
++    def test_regexp_replace_omitted_replacement(self):
++        for sql, expected in (
++            ("REGEXP_REPLACE('abcb', 'b')", "REGEXP_REPLACE('abcb', 'b', '', 'g')"),
++            ("REGEXP_REPLACE(subject, pattern)", "REGEXP_REPLACE(subject, pattern, '', 'g')"),
++            (
++                "REGEXP_REPLACE(subject, pattern, NULL)",
++                "REGEXP_REPLACE(subject, pattern, NULL, 'g')",
++            ),
++            (
++                "REGEXP_REPLACE(subject, pattern, replacement)",
++                "REGEXP_REPLACE(subject, pattern, replacement, 'g')",
++            ),
++        ):
++            with self.subTest(sql=sql):
++                self.validate_all(expected, read={"oracle": sql})
++
+     def test_table_query(self):
+         for sql in ("TABLE ONLY t", "TABLE ONLY (t)"):
+             self.validate_all(

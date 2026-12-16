@@ -1,0 +1,20 @@
+{
+ "number": 7807,
+ "title": "Watch mode with --update-lock regenerates in a loop on the polling backend after one input edit",
+ "body": "`--watch` together with `--update-lock` on a schema that has a remote `$ref` regenerates again and again after a single edit of the input file. The polling backend is the one used on macOS (`_force_polling()` in `watch.py`). The run writes the lock file, the polling fingerprint fallback includes the lock file, so every generation changes a fingerprint and starts the next one.\n\nWho hits it: anyone on macOS who watches a schema with remote `$ref`s and keeps the lock file up to date with `--update-lock`. One save of the schema keeps the generator busy, rewrites the output and the lock file and prints \"Done.\" until the watcher is stopped.\n\n`repro.py`:\n\n```py\nimport http.server\nimport subprocess\nimport sys\nimport tempfile\nimport threading\nimport time\nfrom pathlib import Path\n\nwork = Path(tempfile.mkdtemp())\n(work / \"pet.json\").write_text('{\"type\": \"object\", \"properties\": {\"name\": {\"type\": \"string\"}}}')\n\n\nclass Handler(http.server.SimpleHTTPRequestHandler):\n    def __init__(self, *args, **kwargs):\n        super().__init__(*args, directory=str(work), **kwargs)\n\n    def log_message(self, *args):\n        pass\n\n\nserver = http.server.ThreadingHTTPServer((\"127.0.0.1\", 0), Handler)\nthreading.Thread(target=server.serve_forever, daemon=True).start()\nurl = f\"http://127.0.0.1:{server.server_port}/pet.json\"\nschema = work / \"schema.json\"\nschema.write_text('{\"type\": \"object\", \"properties\": {\"pet\": {\"$ref\": \"%s\"}}}' % url)\nprocess = subprocess.Popen(\n    [sys.executable, \"-u\", \"-m\", \"datamodel_code_generator\", \"--input\", str(schema), \"--output\", str(work / \"out.py\"),\n     \"--input-file-type\", \"jsonschema\", \"--watch\", \"--watch-delay\", \"0.1\", \"--disable-timestamp\",\n     \"--allow-private-network\", \"--update-lock\", \"--lockfile\", str(work / \"x.lock\")],\n    cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,\n)\nlines = []\nthreading.Thread(target=lambda: lines.extend(process.stdout), daemon=True).start()\ntime.sleep(6)\nschema.write_text('{\"type\": \"object\", \"properties\": {\"pet\": {\"$ref\": \"%s\"}, \"id\": {\"type\": \"integer\"}}}' % url)\ntime.sleep(4)\nprocess.terminate()\nprocess.wait(timeout=10)\ndone = sum(line.strip() == \"Done.\" for line in lines)\nprint(\"regenerated once after the edit:\", done == 1)\nprint(\"regenerated more than once:\", done > 1)\n```\n\n```console\n$ python repro.py\n```\n\n## Actual\n\n```\nregenerated once after the edit: False\nregenerated more than once: True\n```\n\n## Expected\n\n```\nregenerated once after the edit: True\nregenerated more than once: False\n```\n\nOne \"Done.\" line, for the edit. On the version I tried (macOS) the run printed 16 \"Done.\" lines in the 4 seconds after the edit.\n\nRelated: #7805\n",
+ "html_url": "https://github.com/datamodel-code-generator/datamodel-code-generator/issues/7807",
+ "labels": [
+  {
+   "id": 1381673233,
+   "node_id": "MDU6TGFiZWwxMzgxNjczMjMz",
+   "url": "https://api.github.com/repos/datamodel-code-generator/datamodel-code-generator/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-06T07:26:48Z"
+}

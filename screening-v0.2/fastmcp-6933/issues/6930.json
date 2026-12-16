@@ -1,0 +1,42 @@
+{
+ "number": 6930,
+ "title": "EventStore replays unset fields as nulls, so a resumed stream sends \"params\": null",
+ "body": "### What happened?\n\n`EventStore` replays messages with `null` for every field the original message left unset. The streamable HTTP transport sends events with `model_dump_json(by_alias=True, exclude_unset=True)`, but `EventStore.store_event` stores `message.model_dump(mode=\"json\", by_alias=True)`, with no `exclude_unset`. So after a client resumes a stream with `Last-Event-ID`, a parameterless notification such as `notifications/tools/list_changed` comes back as `\"params\": null`, which the live stream never sent. JSON-RPC 2.0 requires `params`, when present, to be an object or array, and MCP marks it optional, not nullable. Errors are replayed with `\"data\": null` too.\n\n### Example Code\n\n```python\nimport asyncio\n\nfrom mcp_types import ErrorData, JSONRPCError, JSONRPCNotification\n\nfrom fastmcp.server.event_store import EventStore\n\n\nasync def main():\n    store = EventStore()\n    sent = [\n        JSONRPCNotification(jsonrpc=\"2.0\", method=\"notifications/tools/list_changed\"),\n        JSONRPCError(jsonrpc=\"2.0\", id=1, error=ErrorData(code=-32000, message=\"boom\")),\n    ]\n    priming = await store.store_event(\"s1\", None)\n    for message in sent:\n        await store.store_event(\"s1\", message)\n\n    replayed = []\n\n    async def callback(event):\n        replayed.append(event.message)\n\n    await store.replay_events_after(priming, callback)\n    for live, again in zip(sent, replayed):\n        # serialized the way the streamable HTTP transport writes events\n        print(\"live    :\", live.model_dump_json(by_alias=True, exclude_unset=True))\n        print(\"replayed:\", again.model_dump_json(by_alias=True, exclude_unset=True))\n\n\nasyncio.run(main())\n# live    : {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n# replayed: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\",\"params\":null}\n# live    : {\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"boom\"}}\n# replayed: {\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"boom\",\"data\":null}}\n```\n\n### Version Information\n\n```Text\nFastMCP version:                                 main at 4c6ae95e\nMCP version:                                                   2.3.0\nPython version:                                               3.12.5\nPlatform:                               macOS-26.6.2-arm64-arm-64bit\n```\n\n🤖 Generated with Claude Code. I have a fix with tests ready and will open a PR for it.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6930",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8624959423,
+   "node_id": "LA_kwDONWxnec8AAAACAhZvvw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/http",
+   "name": "http",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to HTTP transport, networking, or web server functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-30T22:21:38Z"
+}

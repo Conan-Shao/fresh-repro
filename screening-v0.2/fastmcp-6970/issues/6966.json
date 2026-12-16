@@ -1,0 +1,42 @@
+{
+ "number": 6966,
+ "title": "CLI --auth none does not disable configured HTTP or SSE authentication",
+ "body": "### What happened?\n\n`fastmcp list` / `fastmcp call` with a named HTTP/SSE server and `--auth none` still use its configured bearer auth. In a real loopback CLI test, the server receives an Authorization header despite the explicit disable flag. Omitting `--auth` also loses the configured bearer instead of preserving it. An explicit replacement token works. I expected the CLI's documented auth override to take precedence only when supplied.\n\n### Example Code\n\n```python\nfrom fastmcp.cli.client import _build_client\nfrom fastmcp.client.transports import StreamableHttpTransport\n\ntransport = StreamableHttpTransport(\n    \"http://localhost:8000/mcp\", auth=\"configured-token\"\n)\nclient = _build_client(transport, auth=\"none\")\nprint(type(client.transport.auth).__name__)\n# Actual: BearerAuth\n# Expected: NoneType\n```\n\nWith a discovered `mcp.json` entry whose `auth` is `configured-token`, `fastmcp call echo received_authorization --auth none --json` also reproduces this with an actual server. The tool reports `true` instead of `false`.\n\n### Version Information\n\nUpstream main `55b1ece430e16274aa92d701906f9ea27765c0e8`, MCP 2.3.0, Python 3.12.14, macOS arm64. Only synthetic test tokens were used.\n\n🤖 Prepared with OpenAI Codex. A focused fix and regression tests are ready.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6966",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-02T14:54:51Z"
+}

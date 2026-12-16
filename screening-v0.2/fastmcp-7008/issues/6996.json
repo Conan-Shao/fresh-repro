@@ -1,0 +1,42 @@
+{
+ "number": 6996,
+ "title": "Claude Code shared project MCP configuration is not discovered",
+ "body": "### What happened?\n\nClaude Code's shared project MCP definitions in `.mcp.json` are missing from FastMCP discovery. `~/.claude.json` user and local entries are found, but a normal shared project entry cannot be selected as `claude-code:<name>`. I expected discovery to include this documented project scope and follow local > project > user name precedence.\n\n### Example Code\n\nFrom a temporary project, create `.mcp.json`:\n\n```json\n{\"mcpServers\": {\"shared-demo\": {\"command\": \"python\", \"args\": [\"server.py\"]}}}\n```\n\nRun:\n\n```sh\nfastmcp discover --source claude-code --json\nfastmcp list claude-code:shared-demo --json\n```\n\nActual: shared-demo is absent and the named lookup fails. Expected: the entry is discovered from the project `.mcp.json`, whether or not the user has a `~/.claude.json`. A minimal server.py is `from fastmcp import FastMCP; mcp = FastMCP(\"demo\")`.\n\nThe [Claude Code project scope documentation](https://code.claude.com/docs/en/mcp#project-scope) specifies this file and scope hierarchy.\n\n### Version Information\n\nUpstream main a2d00ec383679cb42ad6ad76d9632e3cfbfc7e01; MCP 2.3.0; Python 3.12.14; macOS arm64. Reproduced with actual discovery and stdio CLI subprocesses in a temporary project.\n\n🤖 Prepared with OpenAI Codex. A focused fix and scope-precedence tests are ready.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6996",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-02T18:35:14Z"
+}

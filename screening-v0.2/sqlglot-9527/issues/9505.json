@@ -1,0 +1,8 @@
+{
+ "number": 9505,
+ "title": "Doris: support parsing and generating REFRESH MATERIALIZED VIEW",
+ "body": "### Problem\nParsing Apache Doris `REFRESH MATERIALIZED VIEW` statements raises `ParseError`:\n\n```python\nimport sqlglot\n\nfor sql in [\n    \"REFRESH MATERIALIZED VIEW db.mv AUTO\",\n    \"REFRESH MATERIALIZED VIEW db.mv COMPLETE\",\n    \"REFRESH MATERIALIZED VIEW db.mv PARTITIONS(p1, p2)\",\n]:\n    sqlglot.parse_one(sql, read=\"doris\")\n# ParseError: Invalid expression / Unexpected token.\n```\n\n### Context\nApache Doris asynchronous materialized views use:\n```sql\nREFRESH MATERIALIZED VIEW <mv_name> { PARTITIONS(<p1>, ...) | COMPLETE | AUTO }\n```\n\n`sqlglot/generators/starrocks.py` already implements `exp.Refresh` / `refresh_sql`, while `sqlglot/parsers/doris.py` and `sqlglot/generators/doris.py` do not yet handle `REFRESH MATERIALIZED VIEW`.\n\n### References\n- Doris docs: https://doris.apache.org/docs/4.x/sql-manual/sql-statements/table-and-view/async-materialized-view/REFRESH-MATERIALIZED-VIEW\n- `sqlglot/parsers/doris.py`, `sqlglot/generators/doris.py`, and `sqlglot/generators/starrocks.py`",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9505",
+ "labels": [],
+ "created_at": "2026-12-04T15:52:39Z"
+}

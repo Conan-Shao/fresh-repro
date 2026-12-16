@@ -1,0 +1,42 @@
+{
+ "number": 5560,
+ "title": "Percent-encoded local references lose hydrated types in retained output schemas",
+ "body": "### What happened?\n\nWith `dereference_schemas=False`, `Client.call_tool(...).data` leaves a date-time as a string when its output schema uses a percent-encoded local reference. The same example hydrates a datetime with the default schema dereferencing enabled. I found this while checking reference hydration with AI assistance and reproduced it locally on current `main`; this is a constructed example, not a production incident.\n\nThe reference below uses the URI-fragment encoding defined in [RFC 6901 §6](https://www.rfc-editor.org/rfc/rfc6901#section-6). I expected the documented [structured-result hydration](https://gofastmcp.com/clients/tools#structured-results) to preserve its datetime type.\n\n### Example Code\n\n```python\nimport asyncio\nfrom datetime import datetime, timezone\nfrom fastmcp import Client, FastMCP\n\nserver = FastMCP(dereference_schemas=False)\n\n@server.tool(output_schema={\n    \"type\": \"object\",\n    \"properties\": {\"observed_at\": {\"$ref\": \"#/$defs/Observation%20time\"}},\n    \"required\": [\"observed_at\"],\n    \"$defs\": {\"Observation time\": {\"type\": \"string\", \"format\": \"date-time\"}},\n})\ndef reading() -> dict:\n    return {\"observed_at\": \"2026-01-01T12:00:00Z\"}\n\nasync def main():\n    async with Client(server) as client:\n        result = await client.call_tool(\"reading\")\n    print(type(result.data.observed_at).__name__)  # str; expected datetime\n    assert result.data.observed_at == datetime(2026, 1, 1, 12, tzinfo=timezone.utc)\n\nasyncio.run(main())\n```\n\n### Version Information\n\nCurrent `main` at `5baeacfe20eca735cb949564b4915f93a622b916`, Python 3.12.13, MCP 2.0.0, macOS 27.2 arm64 (source checkout, not a released-package-only reproduction).\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5560",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11739863688,
+   "node_id": "LA_kwDONWxnec8AAAACu8AaiA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/low-priority",
+   "name": "low-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-06T14:14:04Z"
+}

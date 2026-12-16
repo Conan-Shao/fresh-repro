@@ -1,0 +1,42 @@
+{
+ "number": 5675,
+ "title": "A per-call timeout longer than the Client timeout is cut short over Streamable HTTP",
+ "body": "When a Client is created with a request timeout, `call_tool(..., timeout=...)` is documented (and tested for the in-memory and stdio transports) to override it, including with a larger value. Over the Streamable HTTP transport the larger per-call timeout has no effect: the call fails at the client-level timeout with a raw `httpx2.ReadTimeout`.\n\nThe cause is in `StreamableHttpTransport.connect_session`. It builds the httpx client with `httpx2.Timeout(30.0, read=read_timeout_seconds)`, where `read_timeout_seconds` is the client-wide timeout. The HTTP read timeout therefore caps every request on that connection, and a longer timeout passed to a single call never reaches it. The session already enforces request timeouts itself, so the HTTP read timeout only needs to stay out of the way.\n\nReproduction:\n\n```python\nimport asyncio, time\nfrom fastmcp import FastMCP, Client\nfrom fastmcp.utilities.tests import run_server_async\n\nmcp = FastMCP(\"slow\")\n\n@mcp.tool\nasync def slow(seconds: float) -> str:\n    await asyncio.sleep(seconds)\n    return \"done\"\n\nasync def main():\n    async with run_server_async(mcp) as url:\n        t0 = time.time()\n        try:\n            async with Client(url, timeout=3) as client:\n                result = await client.call_tool(\"slow\", {\"seconds\": 6}, timeout=20)\n                print(\"OK\", result.data, round(time.time() - t0, 1))\n        except BaseException as e:\n            print(\"ERR\", type(e).__name__, round(time.time() - t0, 1))\n\nasyncio.run(main())\n```\n\nActual output: `ERR ReadTimeout 3.6`\n\nExpected output: `OK done 6.7`\n\nThe same call works against the in-memory transport, and over HTTP it works when the Client has no timeout (the SDK default of 300 seconds applies). It matters because a short default timeout with a larger limit on the one slow tool is the natural way to use these two settings together, and the failure surfaces as an unrelated httpx exception rather than as a timeout the caller asked for.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5675",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8624959423,
+   "node_id": "LA_kwDONWxnec8AAAACAhZvvw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/http",
+   "name": "http",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to HTTP transport, networking, or web server functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-12T11:31:00Z"
+}

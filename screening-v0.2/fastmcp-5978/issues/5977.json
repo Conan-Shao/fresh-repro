@@ -1,0 +1,31 @@
+{
+ "number": 5977,
+ "title": "ProxyClient drops tools and tool_choice from relayed sampling requests",
+ "body": "### What happened?\n\nA proxy can opt into sampling tools the way #3334 describes, with `ProxyClient(..., sampling_capabilities=SamplingCapability(tools=SamplingToolsCapability()))`. The backend then sends `sampling/createMessage` with `tools` and `tool_choice`, but the proxy's sampling relay leaves both out of the request it forwards to its own client. The client's sampling handler receives `tools=None` and `tool_choice=None`, so the model never sees the tools. Connected directly to the backend, the same client receives both.\n\nThe relay forwards the other request fields (`system_prompt`, `temperature`, `max_tokens`, `stop_sequences`, `model_preferences`), just not these two. #5746 / #5747 cover the result side of the same relay plus `includeContext` and `metadata`, not `tools` or `tool_choice`.\n\nOutput of the example below:\n\n```\ndirect {'tools': ['get_weather'], 'tool_choice': ToolChoice(mode='auto')}\nproxy {'tools': [], 'tool_choice': None}\n```\n\nI used AI assistance to narrow this down and to build the reproduction; I ran it myself and can walk through the code path. If you'd like an outside PR for it, I'd like to take the fix.\n\n### Example Code\n\n```Python\nimport asyncio\n\nfrom mcp_types import (\n    SamplingCapability,\n    SamplingMessage,\n    SamplingToolsCapability,\n    TextContent,\n    Tool,\n    ToolChoice,\n)\n\nfrom fastmcp import Client, Context, FastMCP\nfrom fastmcp.server import create_proxy\nfrom fastmcp.server.providers.proxy import ProxyClient\n\nTOOLS = SamplingCapability(tools=SamplingToolsCapability())\n\nbackend = FastMCP(\"Backend\")\n\n\n@backend.tool\nasync def ask(context: Context) -> str:\n    # A handshake-era backend asking its client to sample with a tool available.\n    await context.session.create_message(\n        messages=[\n            SamplingMessage(\n                role=\"user\", content=TextContent(type=\"text\", text=\"Weather in Boston?\")\n            )\n        ],\n        max_tokens=50,\n        tools=[Tool(name=\"get_weather\", input_schema={\"type\": \"object\"})],\n        tool_choice=ToolChoice(mode=\"auto\"),\n    )\n    return \"done\"\n\n\nasync def main():\n    proxy = create_proxy(ProxyClient(backend, sampling_capabilities=TOOLS))\n    for name, target in [(\"direct\", backend), (\"proxy\", proxy)]:\n        seen = {}\n\n        def sampling_handler(messages, params, context):\n            seen[\"tools\"] = [tool.name for tool in params.tools or []]\n            seen[\"tool_choice\"] = params.tool_choice\n            return \"ok\"\n\n        async with Client(\n            target,\n            mode=\"legacy\",\n            sampling_handler=sampling_handler,\n            sampling_capabilities=TOOLS,\n        ) as client:\n            await client.call_tool(\"ask\", {})\n        print(name, seen)\n\n\nasyncio.run(main())\n```\n\n### Version Information\n\n```Text\nFastMCP version:                                         4.1.4.dev12+43594852\nMCP version:                                                            2.2.0\nPython version:                                                       3.12.13\nPlatform:                                        macOS-26.7.1-arm64-arm-64bit\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5977",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-21T23:04:34Z"
+}

@@ -1,0 +1,42 @@
+{
+ "number": 6929,
+ "title": "fastmcp call sends a JSON object as a string when the parameter's schema is a $ref",
+ "body": "### What happened?\n\n`fastmcp call tool key=<json>` sends a JSON object as a string when the parameter's schema is a local `$ref`. `coerce_value` picks a parser from the schema's top-level `type` and treats a schema without one as a string. A `$ref` has no `type`, so the value isn't decoded. FastMCP keeps `$ref` for recursive models, and other servers can emit one for any model parameter, so calling those tools with `key={...}` fails validation on the server. `Optional[Node]` goes the same way, since `_unwrap_nullable` reduces it to the bare `$ref`.\n\n#6012 fixed the same thing for untyped unions that can't be strings. The workaround is `--input-json` or passing the whole argument object as one JSON positional.\n\n### Example Code\n\n```python\n# server.py\nfrom __future__ import annotations\n\nfrom pydantic import BaseModel\n\nfrom fastmcp import FastMCP\n\n\nclass Node(BaseModel):\n    name: str\n    children: list[Node] = []\n\n\nmcp = FastMCP(\"tree\")\n\n\n@mcp.tool\ndef count(tree: Node) -> int:\n    return 1 + len(tree.children)\n```\n\n```\n$ fastmcp call server.py count 'tree={\"name\": \"a\", \"children\": [{\"name\": \"b\"}]}'\nError: 1 validation error for call[count]\ntree\n  Input should be a valid dictionary or instance of Node [type=model_type,\ninput_value='{\"name\": \"a\", \"children\": [{\"name\": \"b\"}]}', input_type=str]\n```\n\nThe tool's input schema for `tree` is `{\"$ref\": \"#/$defs/Node\"}`.\n\n### Version Information\n\n```Text\nFastMCP version:                                 main at 4c6ae95e\nMCP version:                                                   2.3.0\nPython version:                                               3.12.5\nPlatform:                               macOS-26.6.2-arm64-arm-64bit\n```\n\n🤖 Generated with Claude Code. I have a fix with tests ready and will open a PR for it.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6929",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-30T22:21:37Z"
+}

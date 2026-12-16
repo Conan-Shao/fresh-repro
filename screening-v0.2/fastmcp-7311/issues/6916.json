@@ -1,0 +1,42 @@
+{
+ "number": 6916,
+ "title": "generate-cli crashes on array parameters with a boolean items schema",
+ "body": "### What happened?\n\n`generate-cli` crashes with `AttributeError: 'bool' object has no attribute 'get'` when an array parameter has `\"items\": true`. The server advertises this valid JSON Schema and accepts calls, but generation writes no CLI script. I expected this array to accept a JSON string, like other complex parameters.\n\n### Example Code\n\nSave as `server.py`:\n\n```python\nfrom typing import Annotated, Any\n\nfrom pydantic import WithJsonSchema\n\nfrom fastmcp import FastMCP\n\nmcp = FastMCP(\"Arrays\")\n\n\n@mcp.tool\ndef echo(\n    values: Annotated[list[Any], WithJsonSchema({\"type\": \"array\", \"items\": True})],\n) -> list[Any]:\n    return values\n```\n\n```console\n$ fastmcp call server.py echo 'values=[1,\"ok\",true]' --json\n# succeeds: [1,\"ok\",true]\n$ fastmcp generate-cli server.py cli.py --no-skill\nAttributeError: 'bool' object has no attribute 'get'\n```\n\n### Version Information\n\nReproduced with FastMCP 4.2.6 and current main (`fafcb73d3e0aaffafa197a443af96b01f08dd0ea`), MCP 2.3.0, Python 3.12.15, macOS arm64.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6916",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-29T18:20:59Z"
+}

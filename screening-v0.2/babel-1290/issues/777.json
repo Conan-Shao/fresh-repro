@@ -1,0 +1,31 @@
+{
+ "number": 777,
+ "title": "Parse settings from pyproject.toml",
+ "body": "This project is the last of my dependencies that can only read from setup.cfg. the domains that I think should be used are something like:\r\n\r\n_pyproject.toml:_\r\n```toml\r\n[ tool.babel.extract_messages ]\r\nmessage_extractors=\"\"\"{\r\n    'gui': [\r\n        ('**/js/*.min.js', 'ignore', None),\r\n        ('**/js/*.js', 'javascript', {'input_encoding': 'utf-8'})\r\n    ]}\"\"\"\r\n#options\r\n[ tool.babel.compile_catalog ]\r\n#options\r\n[ tool.babel.init_catalog ]\r\n#options\r\n[ tool.babel.update_catalog ]\r\n#options\r\n```\r\n\r\n",
+ "html_url": "https://github.com/python-babel/babel/issues/777",
+ "labels": [
+  {
+   "id": 46245871,
+   "node_id": "MDU6TGFiZWw0NjI0NTg3MQ==",
+   "url": "https://api.github.com/repos/python-babel/babel/labels/enhancement",
+   "name": "enhancement",
+   "color": "84b6eb",
+   "default": true,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 825004770,
+   "node_id": "MDU6TGFiZWw4MjUwMDQ3NzA=",
+   "url": "https://api.github.com/repos/python-babel/babel/labels/area/messages",
+   "name": "area/messages",
+   "color": "a030d1",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2021-04-02T06:55:37Z"
+}

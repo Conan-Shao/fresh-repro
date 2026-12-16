@@ -1,0 +1,152 @@
+diff --git a/fastmcp_slim/fastmcp/client/client.py b/fastmcp_slim/fastmcp/client/client.py
+index 2f4d018481..b36cbca0b3 100644
+--- a/fastmcp_slim/fastmcp/client/client.py
++++ b/fastmcp_slim/fastmcp/client/client.py
+@@ -877,6 +877,7 @@ def new(self) -> Client[ClientTransportT]:
+             ```
+         """
+         new_client = copy.copy(self)
++        new_client.transport = self.transport._for_new_client()
+ 
+         # Always reset session state so cloned clients start disconnected and do not
+         # share lifecycle state with the original instance.
+diff --git a/fastmcp_slim/fastmcp/client/transports/base.py b/fastmcp_slim/fastmcp/client/transports/base.py
+index ea6f3bf40e..90575adbf9 100644
+--- a/fastmcp_slim/fastmcp/client/transports/base.py
++++ b/fastmcp_slim/fastmcp/client/transports/base.py
+@@ -2,7 +2,7 @@
+ import contextlib
+ from collections.abc import AsyncGenerator, Mapping, Sequence
+ from dataclasses import dataclass
+-from typing import Any, Literal, TypeVar
++from typing import Any, Literal, Self, TypeVar
+ 
+ import httpx2
+ import mcp_types
+@@ -221,6 +221,14 @@ def get_session_id(self) -> str | None:
+         """Get the session ID for this transport, if available."""
+         return None
+ 
++    def _for_new_client(self) -> Self:
++        """The transport a `Client.new()` clone uses.
++
++        Transports that keep per-session state return a copy without it, so a
++        clone doesn't report or overwrite the original's state.
++        """
++        return self
++
+     def _set_auth(self, auth: httpx2.Auth | Literal["oauth"] | str | None):
+         if auth is not None:
+             raise ValueError("This transport does not support auth")
+diff --git a/fastmcp_slim/fastmcp/client/transports/config.py b/fastmcp_slim/fastmcp/client/transports/config.py
+index 021989aede..cead964e9d 100644
+--- a/fastmcp_slim/fastmcp/client/transports/config.py
++++ b/fastmcp_slim/fastmcp/client/transports/config.py
+@@ -1,6 +1,7 @@
+ import contextlib
++import copy
+ from collections.abc import AsyncGenerator
+-from typing import TYPE_CHECKING, Any
++from typing import TYPE_CHECKING, Any, Self
+ 
+ from mcp import ClientSession
+ from mcp_types.version import MODERN_PROTOCOL_VERSIONS
+@@ -133,6 +134,17 @@ def get_session_id(self) -> str | None:
+             return self.transport.get_session_id()
+         return None
+ 
++    def _for_new_client(self) -> Self:
++        """A single-server config gives a clone its own copy of the server's
++        transport, so the clone keeps its own session id. A composite has no
++        per-session state on this object and stays shared."""
++        if len(self.config.mcpServers) != 1:
++            return self
++        clone = copy.copy(self)
++        clone.transport = self.transport._for_new_client()
++        clone._transports = [clone.transport]
++        return clone
++
+     @contextlib.asynccontextmanager
+     async def connect_session(
+         self,
+diff --git a/fastmcp_slim/fastmcp/client/transports/http.py b/fastmcp_slim/fastmcp/client/transports/http.py
+index c4e7e53461..9947373b25 100644
+--- a/fastmcp_slim/fastmcp/client/transports/http.py
++++ b/fastmcp_slim/fastmcp/client/transports/http.py
+@@ -3,9 +3,10 @@
+ from __future__ import annotations
+ 
+ import contextlib
++import copy
+ import ssl
+ from collections.abc import AsyncGenerator
+-from typing import Any, Literal, cast
++from typing import Any, Literal, Self, cast
+ 
+ import httpx2
+ from mcp import ClientSession
+@@ -245,6 +246,12 @@ async def connect_session(
+     def get_session_id(self) -> str | None:
+         return self._session_id
+ 
++    def _for_new_client(self) -> Self:
++        """A copy with no session id: each client keeps the id of its own session."""
++        clone = copy.copy(self)
++        clone._session_id = None
++        return clone
++
+     async def close(self):
+         # Reset the captured session id
+         self._session_id = None
+diff --git a/tests/client/test_streamable_http.py b/tests/client/test_streamable_http.py
+index 92f7e3b950..3ca2645213 100644
+--- a/tests/client/test_streamable_http.py
++++ b/tests/client/test_streamable_http.py
+@@ -17,7 +17,7 @@
+ from fastmcp.client.transports import StreamableHttpTransport
+ from fastmcp.server.dependencies import get_http_request
+ from fastmcp.server.server import FastMCP
+-from fastmcp.utilities.tests import ASGIServer, asgi_server
++from fastmcp.utilities.tests import ASGIServer, asgi_server, run_server_async
+ 
+ 
+ def create_test_server() -> FastMCP:
+@@ -192,6 +192,38 @@ async def test_session_id_callback(streamable_http_server: ASGIServer):
+         assert session_id is not None
+ 
+ 
++async def test_new_client_reports_its_own_session_id(
++    streamable_http_server: ASGIServer,
++):
++    """A `Client.new()` clone connected alongside the original keeps its own
++    session id (#7094)."""
++    a = Client(transport=streamable_http_server.transport(), mode="legacy")
++    b = a.new()
++    async with a, b:
++        await a.ping()
++        await b.ping()
++        await a.ping()
++        a_id = a.transport.get_session_id()
++        b_id = b.transport.get_session_id()
++    assert a_id is not None and b_id is not None
++    assert a_id != b_id
++
++
++async def test_new_config_client_reports_its_own_session_id():
++    """A single-server MCP config clone keeps its own session id too."""
++    async with run_server_async(FastMCP("s")) as url:
++        a = Client({"mcpServers": {"only": {"url": url}}}, mode="legacy")
++        b = a.new()
++        async with a, b:
++            await a.ping()
++            await b.ping()
++            await a.ping()
++            a_id = a.transport.get_session_id()
++            b_id = b.transport.get_session_id()
++    assert a_id is not None and b_id is not None
++    assert a_id != b_id
++
++
+ @pytest.mark.parametrize("streamable_http_server", [True, False], indirect=True)
+ async def test_greet_with_progress_tool(streamable_http_server: ASGIServer):
+     """Test calling the greet tool."""

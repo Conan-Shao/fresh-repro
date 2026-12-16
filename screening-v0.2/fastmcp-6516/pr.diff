@@ -1,0 +1,538 @@
+diff --git a/docs/servers/providers/proxy.mdx b/docs/servers/providers/proxy.mdx
+index 4fdf0b92d2..81c003e89f 100644
+--- a/docs/servers/providers/proxy.mdx
++++ b/docs/servers/providers/proxy.mdx
+@@ -181,6 +181,8 @@ proxy = create_proxy(Path("advanced_backend.py"))
+ # - Reports progress → shown in your client
+ ```
+ 
++The proxy declares roots, sampling, and elicitation to its backend only when your client declared them, so a backend that falls back for clients without elicitation still does so through the proxy. A handler you pass to the `ProxyClient` yourself answers on the proxy and stays declared.
++
+ Protocol extensions are not forwarded automatically, because the proxy doesn't know which ones its backend supports. To forward a backend's Skills discovery, pass `skills=True` to `create_proxy` or `ProxyProvider`; see [Proxied servers](/servers/skills#proxied-servers).
+ 
+ ### Disabling Features
+@@ -257,7 +259,7 @@ from pathlib import Path
+ proxy = create_proxy(Path("backend_server.py"), mode="auto")
+ ```
+ 
+-Pinning breaks the end-to-end era agreement, so reserve it for a backend that only speaks one era. When the client's era and the pinned backend era disagree on a feature — a modern client asking for a guard round-trip against a handshake-pinned backend, say — the mismatch surfaces through the normal era gates rather than silently degrading. Mirroring applies to proxies created from a target the proxy connects itself (a URL, path, config, or `FastMCP` instance); when you hand `create_proxy` an already-configured `Client`, that client carries its own mode and mirroring does not override it.
++Pinning breaks the end-to-end era agreement, so reserve it for a backend that only speaks one era. A handshake client of a modern-pinned backend still gets its input requests: the proxy answers the backend's input request by sending your client an ordinary elicitation, sampling, or roots request. Other disagreements, such as a modern client asking for a guard round-trip against a handshake-pinned backend, surface through the normal era gates rather than silently degrading. Mirroring applies to proxies created from a target the proxy connects itself (a URL, path, config, or `FastMCP` instance); when you hand `create_proxy` an already-configured `Client`, that client carries its own mode and mirroring does not override it.
+ 
+ A multi-server configuration adds a hop: FastMCP mounts one proxy per configured server onto a router, and your client talks to that router rather than to any backend directly. The era carries through the whole depth, so each real backend negotiates the era your client did — not just the router in front of them.
+ 
+diff --git a/fastmcp_slim/fastmcp/server/providers/proxy.py b/fastmcp_slim/fastmcp/server/providers/proxy.py
+index 8d3e814aec..ef97155c38 100644
+--- a/fastmcp_slim/fastmcp/server/providers/proxy.py
++++ b/fastmcp_slim/fastmcp/server/providers/proxy.py
+@@ -12,7 +12,9 @@
+ import json
+ import time
+ import warnings
+-from collections.abc import Awaitable, Callable, Sequence
++from collections.abc import Awaitable, Callable, Coroutine, Sequence
++from contextlib import asynccontextmanager
++from contextvars import ContextVar
+ from copy import deepcopy
+ from dataclasses import dataclass, replace
+ from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, cast
+@@ -57,7 +59,11 @@
+ )
+ from fastmcp.resources.template import forward_uri
+ from fastmcp.server.context import Context
+-from fastmcp.server.dependencies import fastmcp_request_ctx, get_context
++from fastmcp.server.dependencies import (
++    FastMCPRequestContext,
++    fastmcp_request_ctx,
++    get_context,
++)
+ from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
+ from fastmcp.server.providers.addressing import is_app_tool_with_identity
+ from fastmcp.server.providers.aggregate import ProviderErrorStrategy
+@@ -82,6 +88,8 @@
+     from fastmcp.client.transports import ClientTransport
+     from fastmcp.server.extensions import ServerExtension
+ 
++_ResultT = TypeVar("_ResultT")
++
+ logger = get_logger(__name__)
+ 
+ # Type alias for client factory functions
+@@ -233,30 +241,67 @@ def _session_request_meta(
+     )
+ 
+ 
++def _front_is_handshake(ctx: Context | None) -> bool:
++    """Whether the front connection negotiated a handshake-era protocol."""
++    rc = ctx.request_context if ctx is not None else None
++    return rc is not None and rc.protocol_version not in MODERN_PROTOCOL_VERSIONS
++
++
++async def _relay_modern_call(
++    client: Client,
++    ctx: Context | None,
++    call: Callable[
++        [mcp_types.InputResponses | None, str | None],
++        Coroutine[Any, Any, _ResultT | mcp_types.InputRequiredResult],
++    ],
++) -> _ResultT | mcp_types.InputRequiredResult:
++    """Make a call on a modern backend session, relaying any guard ask to the front.
++
++    A modern front gets the backend's `InputRequiredResult` (SEP-2322) back as a
++    result, and its answers travel down on the next round. A handshake front has
++    no such result type, which happens when an explicit `mode=` pins the backend
++    to the modern era. The proxy then answers the ask itself: the client's input
++    driver runs each embedded request through the relay handlers, which forward
++    it to the front as an ordinary server-initiated request.
++    """
++    result = await call(
++        ctx.input_responses if ctx is not None else None,
++        ctx.request_state if ctx is not None else None,
++    )
++    if isinstance(result, mcp_types.InputRequiredResult) and _front_is_handshake(ctx):
++        return await client._drive_input_required(result, call)
++    return result
++
++
+ async def _relay_read_resource(
+     client: Client, uri: str, ctx: Context | None
+ ) -> mcp_types.ReadResourceResult | mcp_types.InputRequiredResult:
+     """Read a backend resource, surfacing a guard ask rather than driving it.
+ 
+     Mirrors `ProxyTool.run`: on a modern backend the low-level session is used
+-    so an `InputRequiredResult` (SEP-2322) comes back as a result for the parent
+-    to forward, instead of the high-level client trying to answer it here — the
+-    proxy has no back-channel to the real user, so driving it fails outright.
+-    The inbound request's continuation state travels down so the backend guard
+-    sees the client's answers on its own `ctx.input_responses`.
++    so an `InputRequiredResult` (SEP-2322) is relayed by `_relay_modern_call`
++    rather than answered by the high-level client's own handlers. The inbound
++    request's continuation state travels down so the backend guard sees the
++    client's answers on its own `ctx.input_responses`.
+     """
+     meta = _forwardable_request_meta(ctx)
+     if client.protocol_version not in MODERN_PROTOCOL_VERSIONS:
+         return await client.read_resource_mcp(uri, meta=meta)
+-    return await client._await_with_session_monitoring(
+-        client.session.read_resource(
+-            uri,
+-            meta=_session_request_meta(meta),
+-            input_responses=ctx.input_responses if ctx else None,
+-            request_state=ctx.request_state if ctx else None,
+-            allow_input_required=True,
++
++    async def read(
++        input_responses: mcp_types.InputResponses | None, request_state: str | None
++    ) -> mcp_types.ReadResourceResult | mcp_types.InputRequiredResult:
++        return await client._await_with_session_monitoring(
++            client.session.read_resource(
++                uri,
++                meta=_session_request_meta(meta),
++                input_responses=input_responses,
++                request_state=request_state,
++                allow_input_required=True,
++            )
+         )
+-    )
++
++    return await _relay_modern_call(client, ctx, read)
+ 
+ 
+ def _stash_proxy_request_context(client: Client, ctx: Context) -> None:
+@@ -458,25 +503,31 @@ async def run(
+                     header_map = x_mcp_header_map(self.parameters)
+                     if header_map:
+                         client.session._x_mcp_header_maps[backend_name] = header_map
+-                    result = await client._await_with_session_monitoring(
+-                        client.session.call_tool(
+-                            name=backend_name,
+-                            arguments=arguments,
+-                            meta=request_meta,
+-                            # Forward upstream progress the same way the legacy
+-                            # `call_tool_mcp` path does — without this handler a
+-                            # backend tool's `ctx.report_progress()` is dropped
+-                            # on modern proxy calls.
+-                            progress_callback=client._progress_handler,
+-                            input_responses=ctx.input_responses,
+-                            request_state=ctx.request_state,
+-                            allow_input_required=True,
++
++                    async def call(
++                        input_responses: mcp_types.InputResponses | None,
++                        request_state: str | None,
++                    ) -> mcp_types.CallToolResult | mcp_types.InputRequiredResult:
++                        return await client._await_with_session_monitoring(
++                            client.session.call_tool(
++                                name=backend_name,
++                                arguments=arguments,
++                                meta=request_meta,
++                                # Forward upstream progress the same way the
++                                # legacy `call_tool_mcp` path does — without this
++                                # handler a backend tool's `ctx.report_progress()`
++                                # is dropped on modern proxy calls.
++                                progress_callback=client._progress_handler,
++                                input_responses=input_responses,
++                                request_state=request_state,
++                                allow_input_required=True,
++                            )
+                         )
+-                    )
+-                    # A backend ask round-trips into an InputRequiredToolResult
+-                    # so the parent's middleware observes it and the parent's
+-                    # wire handler unwraps it (era-gated on the parent's own
+-                    # connection).
++
++                    result = await _relay_modern_call(client, ctx, call)
++                    # A backend ask relayed to a modern front round-trips into
++                    # an InputRequiredToolResult so the parent's middleware
++                    # observes it and the parent's wire handler unwraps it.
+                     if isinstance(result, mcp_types.InputRequiredResult):
+                         return InputRequiredToolResult(result)
+                     tool_result = cast("mcp_types.CallToolResult", result)
+@@ -879,18 +930,24 @@ async def render(self, arguments: dict[str, Any]) -> PromptResult:  # type: igno
+                 _stash_proxy_request_context(client, ctx)
+                 meta = _forwardable_request_meta(ctx)
+                 if client.protocol_version in MODERN_PROTOCOL_VERSIONS:
+-                    # See `_relay_read_resource`: surface a backend guard's ask
+-                    # instead of trying to answer it inside the proxy.
+-                    raw = await client._await_with_session_monitoring(
+-                        client.session.get_prompt(
+-                            backend_name,
+-                            arguments,
+-                            meta=_session_request_meta(meta),
+-                            input_responses=ctx.input_responses if ctx else None,
+-                            request_state=ctx.request_state if ctx else None,
+-                            allow_input_required=True,
++                    # See `_relay_modern_call` for how a backend guard's ask
++                    # reaches the front.
++                    async def get(
++                        input_responses: mcp_types.InputResponses | None,
++                        request_state: str | None,
++                    ) -> mcp_types.GetPromptResult | mcp_types.InputRequiredResult:
++                        return await client._await_with_session_monitoring(
++                            client.session.get_prompt(
++                                backend_name,
++                                arguments,
++                                meta=_session_request_meta(meta),
++                                input_responses=input_responses,
++                                request_state=request_state,
++                                allow_input_required=True,
++                            )
+                         )
+-                    )
++
++                    raw = await _relay_modern_call(client, ctx, get)
+                     if isinstance(raw, mcp_types.InputRequiredResult):
+                         return InputRequiredPromptResult(raw)
+                     result = raw
+@@ -1413,7 +1470,16 @@ async def on_initialize(
+         result = await call_next(context)
+         if result is None:
+             return None
+-        upstream = await self._read_upstream(client, context.fastmcp_context)
++        # The front connection commits its capabilities only after this
++        # handshake, so a backend session opened here reads them from the
++        # request. A stateful client opened here is kept for the whole connection.
++        token = _initializing_front_capabilities.set(
++            context.message.params.capabilities if context.message else None
++        )
++        try:
++            upstream = await self._read_upstream(client, context.fastmcp_context)
++        finally:
++            _initializing_front_capabilities.reset(token)
+         if upstream is None:
+             return result
+         return result.model_copy(update=self._updates(result, upstream))
+@@ -1441,6 +1507,21 @@ async def on_discover(
+ # -----------------------------------------------------------------------------
+ 
+ 
++_initializing_front_capabilities: ContextVar[mcp_types.ClientCapabilities | None] = (
++    ContextVar("_initializing_front_capabilities", default=None)
++)
++"""Capabilities from a front `initialize` request, before the connection commits them."""
++
++
++def _front_request_context() -> FastMCPRequestContext | None:
++    """Return the active front request's context, or `None` outside a request."""
++    try:
++        ctx = get_context()
++    except RuntimeError:
++        return None
++    return ctx.request_context
++
++
+ def _mirror_front_era_mode() -> str | None:
+     """Return the backend connect ``mode`` that mirrors the front connection's era.
+ 
+@@ -1460,11 +1541,7 @@ def _mirror_front_era_mode() -> str | None:
+     - no request context (e.g. proxy construction before any request) → ``None``,
+       leaving the factory's configured default mode in place.
+     """
+-    try:
+-        ctx = get_context()
+-    except RuntimeError:
+-        return None
+-    rc = ctx.request_context
++    rc = _front_request_context()
+     if rc is None:
+         return None
+     version = rc.protocol_version
+@@ -1974,6 +2051,41 @@ def __init__(
+             forward_incoming_headers=forward_incoming_headers,
+         )
+ 
++    @asynccontextmanager
++    async def _context_manager(self):
++        # Each backend session declares the relays of the front request that
++        # opens it, including on a client shared between front connections.
++        self._mirror_front_capabilities()
++        async with super()._context_manager():
++            yield
++
++    def _mirror_front_capabilities(self) -> None:
++        """Declare to the backend only the relayed features the front client declared.
++
++        The default relays forward roots, sampling, and elicitation requests to
++        the front client. Declaring one the front client lacks hides that from
++        the backend, so a backend that falls back for such clients sends a
++        request the front client can only reject. Handlers passed explicitly
++        answer on the proxy itself and stay declared. Outside a front request
++        every relay stays declared.
++        """
++        self._bind_restoring_handlers()
++        capabilities = _initializing_front_capabilities.get()
++        if capabilities is None:
++            rc = _front_request_context()
++            if rc is None:
++                return
++            capabilities = rc.session.client_capabilities
++        capabilities = capabilities or mcp_types.ClientCapabilities()
++        keys = self._proxy_restoring_handler_keys
++        if "roots" in keys and capabilities.roots is None:
++            self._session_kwargs["list_roots_callback"] = None
++        if "sampling_handler" in keys and capabilities.sampling is None:
++            self._session_kwargs["sampling_callback"] = None
++            self._session_kwargs.pop("sampling_capabilities", None)
++        if "elicitation_handler" in keys and capabilities.elicitation is None:
++            self._session_kwargs.pop("elicitation_callback", None)
++
+     def _bind_restoring_handlers(self) -> None:
+         if "roots" in self._proxy_restoring_handler_keys:
+             self._session_kwargs["list_roots_callback"] = create_roots_callback(
+diff --git a/tests/server/providers/proxy/test_relayed_capabilities.py b/tests/server/providers/proxy/test_relayed_capabilities.py
+new file mode 100644
+index 0000000000..73e671e69e
+--- /dev/null
++++ b/tests/server/providers/proxy/test_relayed_capabilities.py
+@@ -0,0 +1,198 @@
++"""A proxy relays server-initiated input only for features the front client declared.
++
++A backend that asks the user for input falls back when its client cannot
++answer, so the proxy's backend client must not claim a capability the front
++client lacks. A handshake-era front client also has no `InputRequiredResult`,
++so a backend pinned to the modern era has its ask relayed as an ordinary
++`elicitation/create` request instead.
++"""
++
++from dataclasses import dataclass
++from typing import Any
++
++import mcp.types
++import pytest
++from mcp.types import (
++    ElicitRequest,
++    ElicitRequestFormParams,
++    InputRequiredResult,
++)
++from mcp_types.version import MODERN_PROTOCOL_VERSIONS
++
++from fastmcp import Client, Context, FastMCP
++from fastmcp.client.elicitation import ElicitResult
++from fastmcp.client.transports import FastMCPTransport
++from fastmcp.server import create_proxy
++from fastmcp.server.providers.proxy import (
++    FastMCPProxy,
++    ProxyClient,
++    StatefulProxyClient,
++)
++
++FALLBACK = "ask the user in chat"
++CONFIRM_SCHEMA = {
++    "type": "object",
++    "properties": {"ok": {"type": "boolean"}},
++    "required": ["ok"],
++}
++
++
++@dataclass
++class Confirmation:
++    ok: bool
++
++
++def _ask_to_confirm() -> InputRequiredResult:
++    params = ElicitRequestFormParams(
++        message="Delete everything?", requested_schema=CONFIRM_SCHEMA
++    )
++    return InputRequiredResult(
++        result_type="input_required",
++        input_requests={
++            "confirm": ElicitRequest(method="elicitation/create", params=params)
++        },
++    )
++
++
++async def _confirm(ctx: Context) -> str | InputRequiredResult:
++    """Confirm with the user on either era, falling back when it can't elicit."""
++    capabilities = ctx.session.client_capabilities
++    if capabilities is None or capabilities.elicitation is None:
++        return FALLBACK
++    if ctx.session.protocol_version in MODERN_PROTOCOL_VERSIONS:
++        if ctx.input_responses is None:
++            return _ask_to_confirm()
++        answer = ctx.input_responses["confirm"]
++        assert isinstance(answer, mcp.types.ElicitResult)
++        return f"confirmed: {answer.action}"
++    result = await ctx.elicit("Delete everything?", Confirmation)
++    return f"confirmed: {result.action}"
++
++
++@pytest.fixture
++def backend() -> FastMCP:
++    mcp = FastMCP("Backend")
++
++    @mcp.tool
++    async def confirm_delete(ctx: Context) -> str | InputRequiredResult:
++        return await _confirm(ctx)
++
++    @mcp.resource("data://confirm")
++    async def confirm_resource(ctx: Context) -> str | InputRequiredResult:
++        return await _confirm(ctx)
++
++    @mcp.resource("data://confirm/{item}")
++    async def confirm_template(item: str, ctx: Context) -> str | InputRequiredResult:
++        return await _confirm(ctx)
++
++    @mcp.prompt
++    async def confirm_prompt(ctx: Context) -> str | InputRequiredResult:
++        return await _confirm(ctx)
++
++    @mcp.tool
++    def declared_capabilities(ctx: Context) -> list[str]:
++        capabilities = ctx.session.client_capabilities
++        if capabilities is None:
++            return []
++        return sorted(
++            name
++            for name in ("elicitation", "roots", "sampling")
++            if getattr(capabilities, name) is not None
++        )
++
++    return mcp
++
++
++async def accept(
++    message: str, response_type: Any, params: Any, context: Any
++) -> ElicitResult:
++    return ElicitResult(action="accept", content={"ok": True})
++
++
++def _front_client(server: FastMCP, mode: str, elicit: bool) -> Client:
++    if elicit:
++        return Client(server, mode=mode, elicitation_handler=accept)
++    return Client(server, mode=mode)
++
++
++@pytest.mark.parametrize("backend_mode", [None, "auto"], ids=["mirrored", "pinned"])
++@pytest.mark.parametrize("front_mode", ["legacy", "auto"])
++@pytest.mark.parametrize(
++    ("elicit", "expected"), [(True, "confirmed: accept"), (False, FALLBACK)]
++)
++async def test_tool_input_reaches_front_client_or_falls_back(
++    backend: FastMCP,
++    backend_mode: str | None,
++    front_mode: str,
++    elicit: bool,
++    expected: str,
++):
++    proxy = create_proxy(backend, mode=backend_mode)
++    async with _front_client(proxy, front_mode, elicit) as client:
++        result = await client.call_tool("confirm_delete", {})
++    assert result.data == expected
++
++
++@pytest.mark.parametrize(
++    ("elicit", "expected"), [(True, "confirmed: accept"), (False, FALLBACK)]
++)
++async def test_resource_and_prompt_input_through_pinned_backend(
++    backend: FastMCP, elicit: bool, expected: str
++):
++    proxy = create_proxy(backend, mode="auto")
++    async with _front_client(proxy, "legacy", elicit) as client:
++        contents = await client.read_resource("data://confirm")
++        templated = await client.read_resource("data://confirm/files")
++        prompt = await client.get_prompt("confirm_prompt")
++    assert contents[0].text == expected
++    assert templated[0].text == expected
++    assert prompt.messages[0].content.text == expected
++
++
++@pytest.mark.parametrize("front_mode", ["legacy", "auto"])
++async def test_backend_sees_only_front_capabilities(backend: FastMCP, front_mode: str):
++    async def roots(context: Any) -> list[str]:
++        return []
++
++    proxy = create_proxy(backend)
++    async with Client(proxy, mode=front_mode, roots=roots) as client:
++        result = await client.call_tool("declared_capabilities", {})
++    assert result.data == ["roots"]
++
++
++async def test_explicit_backend_handler_stays_declared(backend: FastMCP):
++    """A handler passed to the proxy client answers on the proxy itself."""
++    proxy = create_proxy(ProxyClient(backend, elicitation_handler=accept))
++    async with Client(proxy, mode="legacy") as client:
++        result = await client.call_tool("confirm_delete", {})
++    assert result.data == "confirmed: accept"
++
++
++@pytest.mark.parametrize(
++    ("elicit", "expected"), [(True, "confirmed: accept"), (False, FALLBACK)]
++)
++async def test_stateful_proxy_mirrors_initialize_capabilities(
++    backend: FastMCP, elicit: bool, expected: str
++):
++    """The stateful backend session opens during the front handshake and is kept."""
++    stateful = StatefulProxyClient(transport=FastMCPTransport(backend))
++    proxy = FastMCPProxy(client_factory=stateful.new_stateful)
++    try:
++        async with _front_client(proxy, "legacy", elicit) as client:
++            first = await client.call_tool("confirm_delete", {})
++            second = await client.call_tool("confirm_delete", {})
++    finally:
++        await stateful.clear()
++    assert first.data == second.data == expected
++
++
++async def test_shared_client_declares_each_callers_capabilities(backend: FastMCP):
++    """A client shared across front connections follows the request that connects it."""
++    shared = ProxyClient(backend).new()
++    proxy = FastMCPProxy(client_factory=lambda: shared)
++    async with _front_client(proxy, "legacy", elicit=True) as eliciting:
++        async with _front_client(proxy, "legacy", elicit=False) as plain:
++            fallback = await plain.call_tool("confirm_delete", {})
++        confirmed = await eliciting.call_tool("confirm_delete", {})
++    assert fallback.data == FALLBACK
++    assert confirmed.data == "confirmed: accept"
+diff --git a/tests/tasks/task_helpers.py b/tests/tasks/task_helpers.py
+index 7424336fb9..59627af90f 100644
+--- a/tests/tasks/task_helpers.py
++++ b/tests/tasks/task_helpers.py
+@@ -92,7 +92,7 @@ def _opted_in_request(
+         "_meta": opt_in_meta(settings),
+     }
+     srctx = ServerRequestContext(
+-        session=cast(ServerSession, SimpleNamespace()),
++        session=cast(ServerSession, SimpleNamespace(client_capabilities=None)),
+         lifespan_context={},
+         protocol_version="2026-07-28",
+         method="tools/call",

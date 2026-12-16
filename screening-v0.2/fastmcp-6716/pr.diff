@@ -1,0 +1,92 @@
+diff --git a/fastmcp_slim/fastmcp/utilities/json_schema_type.py b/fastmcp_slim/fastmcp/utilities/json_schema_type.py
+index 8ea5151a10..8c4621f0ce 100644
+--- a/fastmcp_slim/fastmcp/utilities/json_schema_type.py
++++ b/fastmcp_slim/fastmcp/utilities/json_schema_type.py
+@@ -5,7 +5,7 @@
+ 
+ - Basic types (string, number, integer, boolean, null)
+ - Complex types (arrays, objects)
+-- Format constraints (date-time, date, time, duration, uuid, email, uri)
++- Format constraints (date-time, date, time, duration, uuid, binary, email, uri)
+ - Numeric constraints (minimum, maximum, multipleOf)
+ - String constraints (minLength, maxLength, pattern)
+ - Array constraints (minItems, maxItems, uniqueItems)
+@@ -166,6 +166,11 @@ def _reject_all(v: Any) -> Any:
+     "time": time,
+     "duration": timedelta,
+     "uuid": UUID,
++    # Pydantic's default JSON mode writes `bytes` as utf-8 text under this
++    # format (base64 output uses "base64url"), so with default serialization
++    # encoding back is exact. A custom serializer without a `-> str` return
++    # type still reports "binary", and its text comes back as bytes.
++    "binary": bytes,
+     "email": EmailStr,
+     "uri": AnyUrl,
+     "json": Json,
+diff --git a/tests/client/test_result_hydration.py b/tests/client/test_result_hydration.py
+index f434023e40..453733b9dd 100644
+--- a/tests/client/test_result_hydration.py
++++ b/tests/client/test_result_hydration.py
+@@ -191,6 +191,27 @@ def read() -> Reading:
+         assert data.dur == timedelta(days=1)
+         assert data.ident == UUID(int=7)
+ 
++    async def test_bytes_arrive_as_bytes(self):
++        class Blob(BaseModel):
++            data: bytes
++            label: str
++
++        mcp = FastMCP()
++
++        @mcp.tool
++        def blob() -> Blob:
++            return Blob(data=b"\x00\x01\xc3\xa9t\xc3\xa9", label="x")
++
++        async with Client(mcp) as client:
++            result = await client.call_tool("blob")
++
++        assert result.structured_content == {
++            "data": "\x00\x01\u00e9t\u00e9",
++            "label": "x",
++        }
++        assert result.data.data == b"\x00\x01\xc3\xa9t\xc3\xa9"
++        assert result.data.label == "x"
++
+     async def test_fixed_length_tuple_result_keeps_positions(self):
+         mcp = FastMCP()
+ 
+diff --git a/tests/utilities/json_schema_type/test_formats.py b/tests/utilities/json_schema_type/test_formats.py
+index 9f290d35b9..4f5b9324d8 100644
+--- a/tests/utilities/json_schema_type/test_formats.py
++++ b/tests/utilities/json_schema_type/test_formats.py
+@@ -55,6 +55,10 @@ def duration_format(self):
+     def uuid_format(self):
+         return json_schema_to_type({"type": "string", "format": "uuid"})
+ 
++    @pytest.fixture
++    def binary_format(self):
++        return json_schema_to_type({"type": "string", "format": "binary"})
++
+     @pytest.fixture
+     def unknown_format(self):
+         return json_schema_to_type({"type": "string", "format": "not-a-real-format"})
+@@ -178,6 +182,19 @@ def test_uuid_invalid(self, uuid_format):
+         with pytest.raises(ValidationError):
+             validator.validate_python("not-a-uuid")
+ 
++    def test_binary_valid(self, binary_format):
++        validator = TypeAdapter(binary_format)
++        result = validator.validate_python("\x00\x01\u00e9t\u00e9")
++        assert result == b"\x00\x01\xc3\xa9t\xc3\xa9"
++
++    def test_binary_length_counts_the_wire_string(self):
++        validator = TypeAdapter(
++            json_schema_to_type({"type": "string", "format": "binary", "maxLength": 3})
++        )
++        assert validator.validate_python("\u00e9t\u00e9") == b"\xc3\xa9t\xc3\xa9"
++        with pytest.raises(ValidationError):
++            validator.validate_python("\u00e9t\u00e9s")
++
+     def test_unmapped_format_falls_back_to_string(self, unknown_format):
+         validator = TypeAdapter(unknown_format)
+         result = validator.validate_python("anything")

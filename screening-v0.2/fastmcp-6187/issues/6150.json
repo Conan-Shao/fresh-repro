@@ -1,0 +1,42 @@
+{
+ "number": 6150,
+ "title": "from_openapi lists resource templates for non-identifier path parameters (e.g. {$top}) that can never be read",
+ "body": "### What happened?\n\nWith a route map that turns GET routes into resource templates, `FastMCP.from_openapi` lists a template for a path parameter whose name isn't a Python identifier, such as `{$top}` (also `x.y` or `1id`), but reading it always fails with \"Resource not found\". These names are legal in OpenAPI path templates. A name like `user-id` works, and the same route works when mapped to a tool.\n\nI expected the template to be readable like `resource://plain/{top}`, or not to be listed.\n\nFound with an automated property-based tester. This report was written with AI assistance.\n\n### Example Code\n\n```Python\nimport asyncio\n\ntry:\n    import httpx2 as httpx  # fastmcp 4.x\nexcept ImportError:\n    import httpx  # fastmcp 3.x\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.server.providers.openapi import MCPType, RouteMap\n\n\ndef get_op(op_id, param):\n    return {\n        \"get\": {\n            \"operationId\": op_id,\n            \"parameters\": [\n                {\"name\": param, \"in\": \"path\", \"required\": True,\n                 \"schema\": {\"type\": \"string\"}}\n            ],\n            \"responses\": {\"200\": {\"description\": \"ok\"}},\n        }\n    }\n\n\nspec = {\n    \"openapi\": \"3.0.3\",\n    \"info\": {\"title\": \"t\", \"version\": \"1\"},\n    \"paths\": {\n        \"/a/{top}\": get_op(\"plain\", \"top\"),  # works\n        \"/b/{$top}\": get_op(\"dollar\", \"$top\"),  # legal OpenAPI name, fails\n    },\n}\n\n\ndef handler(request):\n    return httpx.Response(200, json={\"path\": request.url.path})\n\n\nclient = httpx.AsyncClient(\n    base_url=\"https://api.example.com\", transport=httpx.MockTransport(handler)\n)\n# The documented route map for GET routes with path parameters.\nroute_maps = [RouteMap(methods=[\"GET\"], mcp_type=MCPType.RESOURCE_TEMPLATE)]\nmcp = FastMCP.from_openapi(spec, client=client, route_maps=route_maps)\n\n\nasync def main():\n    async with Client(mcp) as c:\n        for t in await c.list_resource_templates():\n            print(\"template:\", getattr(t, \"uri_template\", None) or t.uriTemplate)\n        for uri in [\"resource://plain/x\", \"resource://dollar/x\"]:\n            try:\n                print(uri, \"->\", (await c.read_resource(uri))[0].text)\n            except Exception as e:\n                print(uri, \"-> error:\", e)\n\n\nasyncio.run(main())\n```\n\nOutput:\n\n```\ntemplate: resource://plain/{top}\ntemplate: resource://dollar/{$top}\nresource://plain/x -> {\"path\": \"/a/x\"}\nresource://dollar/x -> error: Resource not found: 'resource://dollar/x'\n```\n\n### Version Information\n\n```Text\nFastMCP version:   4.1.4 (also reproduces on main at 92c4c8d7 and on 3.4.11)\nMCP version:       2.3.0\nPython version:    3.12.15\nPlatform:          macOS-26.7-arm64\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6150",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11739863688,
+   "node_id": "LA_kwDONWxnec8AAAACu8AaiA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/low-priority",
+   "name": "low-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-29T12:10:15Z"
+}

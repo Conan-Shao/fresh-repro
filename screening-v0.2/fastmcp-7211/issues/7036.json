@@ -1,0 +1,42 @@
+{
+ "number": 7036,
+ "title": "Hashed app-backend tool calls ignore explicit component version pins",
+ "body": "### What happened?\n\nA version pin works when calling an app tool by its listed name, but is ignored when calling the same tool by its hashed backend address. A pin for version 1 runs version 2; even a nonexistent version 3 runs version 2 instead of failing.\n\n### Example Code\n\n```python\nimport asyncio\nfrom fastmcp import Client, FastMCP, FastMCPApp\nfrom fastmcp.server.providers.addressing import hashed_backend_name\nfrom fastmcp.tools import Tool\n\napp = FastMCPApp(\"versions\")\n\n\ndef one() -> str:\n    return \"1\"\n\n\ndef two() -> str:\n    return \"2\"\n\n\napp.add_tool(Tool.from_function(one, name=\"value\", version=\"1\"))\napp.add_tool(Tool.from_function(two, name=\"value\", version=\"2\"))\n\n\nasync def main():\n    async with Client(FastMCP(\"server\", providers=[app])) as client:\n        print((await client.call_tool(\"value\", {}, version=\"1\")).data)\n        print((await client.call_tool(hashed_backend_name(\"versions\", \"value\"), {}, version=\"1\")).data)\n\n\nasyncio.run(main())\n# actual: 1, then 2\n# expected: 1, then 1\n```\n\n### Version Information\n\nReproduced with the official `fastmcp[apps]==4.2.6` package and unchanged upstream main `a2d00ec383679cb42ad6ad76d9632e3cfbfc7e01`, Python 3.12.14, macOS arm64. Both modern and legacy in-memory Client connections reproduce it.\n\n🤖 Prepared with OpenAI Codex. A focused fix with regression tests is ready.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/7036",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 9858876044,
+   "node_id": "LA_kwDONWxnec8AAAACS6KCjA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/provider",
+   "name": "provider",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP Provider class",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-02T21:01:59Z"
+}

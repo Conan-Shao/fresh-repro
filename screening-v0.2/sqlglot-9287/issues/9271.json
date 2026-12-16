@@ -1,0 +1,8 @@
+{
+ "number": 9271,
+ "title": "SQLite: DATEDIFF in days truncates elapsed time instead of counting day boundaries",
+ "body": "For timestamps, the SQLite output for a DAY difference counts whole 24-hour periods, while DuckDB, Snowflake and most other engines count the calendar-day boundaries crossed:\n\n```python\nimport sqlglot\nsqlglot.transpile(\"SELECT DATE_DIFF('day', TIMESTAMP '2024-03-01 23:59:59', TIMESTAMP '2024-03-02 00:00:00')\", read=\"duckdb\", write=\"sqlite\")\n# [\"SELECT CAST((JULIANDAY(DATETIME('2024-03-02 00:00:00')) - JULIANDAY(DATETIME('2024-03-01 23:59:59'))) AS INTEGER)\"]\n```\n\n| a | b | DuckDB `DATE_DIFF('day', b, a)` | SQLite output |\n|---|---|---|---|\n| 2024-03-02 00:00:00 | 2024-03-01 23:59:59 | 1 | 0 |\n| 2024-03-01 23:59:59 | 2024-03-02 00:00:00 | -1 | 0 |\n| 2024-03-02 12:00:00 | 2024-03-01 12:00:01 | 1 | 0 |\n\nTaking the date of each operand first gives DuckDB's result in all of these cases, as well as for plain dates and across a year boundary:\n\n```sql\nCAST(JULIANDAY(DATE(a)) - JULIANDAY(DATE(b)) AS INTEGER)\n```\n\nThis only changes the DAY unit. I haven't prepared a patch because it changes the existing `test_datediff` expectation, and you may prefer a different form.\n\nI can't open a pull request here because the repository now accepts them only from collaborators. I found this while running BenchBox benchmarks. This issue was drafted with Claude.",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9271",
+ "labels": [],
+ "created_at": "2026-11-19T20:44:41Z"
+}

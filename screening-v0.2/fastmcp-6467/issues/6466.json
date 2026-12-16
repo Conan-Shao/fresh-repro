@@ -1,0 +1,42 @@
+{
+ "number": 6466,
+ "title": "Explicit task results bypass output schema validation",
+ "body": "### What happened?\n\nAn explicit background task accepts an invalid tool result that `Client.call_tool()` rejects. With the example below, `call_tool` raises `RuntimeError: Invalid structured content`, but `task.result()` returns `is_error=False`, `structured_content={'result': 'oops'}` and `data=None`. I expected both ways of consuming the same tool to reject the invalid output.\n\n### Example Code\n\n```python\nimport asyncio\nfrom fastmcp import Client, FastMCP\nfrom fastmcp_tasks import TasksExtension, call_tool_task\n\nserver = FastMCP(\"task-output\")\nserver.add_extension(TasksExtension())\n\n@server.tool(task=True)\nasync def count() -> int:\n    return \"oops\"\n\nasync def main():\n    async with Client(server) as client:\n        try:\n            await client.call_tool(\"count\")\n        except RuntimeError as exc:\n            print(\"call_tool:\", str(exc))\n        task = await call_tool_task(client, \"count\")\n        result = await task.result()\n        print(\"task.result:\", result.is_error, result.structured_content, result.data)\n\nasyncio.run(main())\n```\n\n### Version Information\n\nReproduced on current main `713042447f2db8c16dcf2f1ff5b8e837be1ea3b4` with `uv sync --frozen`, Python 3.12.3, MCP 2.3.0, Linux x86_64.\n\nReported with OpenAI Codex after running the reproduction.",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6466",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10681511338,
+   "node_id": "LA_kwDONWxnec8AAAACfKrtqg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/tasks",
+   "name": "tasks",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to background tasks, Docket, SEP-1686.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-12T21:46:31Z"
+}

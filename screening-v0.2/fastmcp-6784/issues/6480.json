@@ -1,0 +1,42 @@
+{
+ "number": 6480,
+ "title": "Mounting two servers into each other (A mounts B, B mounts A) recurses until RecursionError at client connect",
+ "body": "### What happened?\n\nA direct self-mount is rejected with \"Cannot mount a server onto itself\" (#3925), but an indirect cycle is accepted silently: both mount() calls below succeed, and the error only surfaces when a client connects, as \"RuntimeError: Client failed to connect: maximum recursion depth exceeded\" (a raw RecursionError). Longer cycles (A -> B -> C -> A) fail the same way; acyclic mount graphs (e.g. a diamond) work fine. I expected mount() to reject indirect cycles the way it rejects self-mounts, or at least a clear error naming the cycle. From the traceback, the repeating frames are FastMCPProvider.required_extensions -> FastMCP.required_extensions bouncing between the two servers during connect.\n\n### Example Code\n\n```python\nimport asyncio\nfrom fastmcp import FastMCP, Client\n\nasync def demo():\n    a = FastMCP(\"A\")\n    b = FastMCP(\"B\")\n    a.mount(b, \"b\")\n    b.mount(a, \"a\")\n    # both mount() calls succeed; connecting is what blows up\n    async with Client(a) as client:\n        await client.list_tools()\n\nif __name__ == \"__main__\":\n    asyncio.run(demo())\n```\n\nOutput: `RuntimeError: Client failed to connect: maximum recursion depth exceeded`\n\n### Version Information\n\nFastMCP 4.1.8 (also reproduced on main @ 3083fd5), MCP 2.3.0, Python 3.12.15, Linux x86_64.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6480",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-13T12:48:02Z"
+}

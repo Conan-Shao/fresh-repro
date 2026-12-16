@@ -1,0 +1,178 @@
+diff --git a/docs/cli/client.mdx b/docs/cli/client.mdx
+index 42bf04f7c3..08107e046e 100644
+--- a/docs/cli/client.mdx
++++ b/docs/cli/client.mdx
+@@ -21,6 +21,12 @@ fastmcp list server.py
+ fastmcp list weather  # name-based resolution
+ ```
+ 
++A Python file is searched for a server named `mcp`, `server`, or `app`. To use a different server object, name it after a colon:
++
++```bash
++fastmcp list server.py:my_server
++```
++
+ When you need the full JSON Schema for a tool's inputs or outputs — for understanding nested objects, enum constraints, or complex types — opt in with `--input-schema` or `--output-schema`:
+ 
+ ```bash
+@@ -72,6 +78,7 @@ fastmcp list server.py --json
+ 
+ ```bash
+ fastmcp call server.py greet name=World
++fastmcp call server.py:my_server greet name=World
+ fastmcp call http://localhost:8000/mcp search query=hello limit=5
+ ```
+ 
+diff --git a/docs/cli/overview.mdx b/docs/cli/overview.mdx
+index 12d97e285d..c6033bf5d4 100644
+--- a/docs/cli/overview.mdx
++++ b/docs/cli/overview.mdx
+@@ -46,6 +46,7 @@ fastmcp call http://localhost:8000/mcp get_forecast city=London
+ 
+ ```bash
+ fastmcp list server.py
++fastmcp list server.py:my_custom_server
+ fastmcp run server.py:my_custom_server
+ ```
+ 
+diff --git a/fastmcp_slim/fastmcp/cli/client.py b/fastmcp_slim/fastmcp/cli/client.py
+index 20d7ffa178..c2fe00572b 100644
+--- a/fastmcp_slim/fastmcp/cli/client.py
++++ b/fastmcp_slim/fastmcp/cli/client.py
+@@ -58,6 +58,17 @@
+ }
+ 
+ 
++def _split_file_object(spec: str) -> tuple[str, str] | None:
++    """Split ``file.py:object`` into its path and object name.
++
++    Splitting at the last colon keeps a Windows drive colon in the path.
++    """
++    file_part, sep, obj = spec.rpartition(":")
++    if sep and obj.isidentifier() and file_part.endswith(".py"):
++        return file_part, obj
++    return None
++
++
+ def resolve_server_spec(
+     server_spec: str | None,
+     *,
+@@ -73,7 +84,8 @@ def resolve_server_spec(
+        explicit transport is selected. In that case, the selected transport
+        is constructed directly; SSE URLs are rewritten to end with ``/sse``
+        while preserving their query and fragment.
+-    2. Existing file paths, or strings ending in ``.py``/``.js``/``.json``.
++    2. Existing file paths, strings ending in ``.py``/``.js``/``.json``, or
++       ``file.py:object`` naming the server object in a Python file.
+     3. Anything else — name-based resolution via ``resolve_name``.
+ 
+     When ``command`` is provided, the string is shell-split into a
+@@ -111,7 +123,14 @@ def resolve_server_spec(
+             return StreamableHttpTransport(spec)
+         return spec
+ 
+-    # 2. File path (must be a file, not a directory)
++    # 2. File path (must be a file, not a directory), or ``file.py:object``.
++    if file_object := _split_file_object(spec):
++        file_part, obj = file_object
++        return StdioTransport(
++            command="fastmcp",
++            args=["run", f"{Path(file_part).resolve()}:{obj}", "--no-banner"],
++        )
++
+     path = Path(spec)
+     is_file = path.is_file() or (
+         not path.is_dir() and spec.endswith((".py", ".js", ".json"))
+@@ -888,6 +907,7 @@ async def list_command(
+     Examples:
+         fastmcp list http://localhost:8000/mcp
+         fastmcp list server.py
++        fastmcp list server.py:my_server
+         fastmcp list mcp.json --json
+         fastmcp list --command 'npx -y @mcp/server' --resources
+         fastmcp list server.py --skills
+@@ -1105,6 +1125,7 @@ async def call_command(
+     Examples:
+         ```
+         fastmcp call server.py greet name=World
++        fastmcp call server.py:my_server greet name=World
+         fastmcp call server.py resource://docs/readme
+         fastmcp call server.py analyze --prompt data='[1,2,3]'
+         fastmcp call http://server/mcp create --input-json '{"tags": ["a","b"]}'
+diff --git a/fastmcp_slim/fastmcp/cli/generate.py b/fastmcp_slim/fastmcp/cli/generate.py
+index 478ed625db..ed79404643 100644
+--- a/fastmcp_slim/fastmcp/cli/generate.py
++++ b/fastmcp_slim/fastmcp/cli/generate.py
+@@ -17,7 +17,7 @@
+ from mcp import MCPError
+ from rich.console import Console
+ 
+-from fastmcp.cli.client import _build_client, resolve_server_spec
++from fastmcp.cli.client import _build_client, _split_file_object, resolve_server_spec
+ from fastmcp.client.auth.bearer import BearerAuth
+ from fastmcp.client.auth.oauth import OAuth
+ from fastmcp.client.transports.base import ClientTransport
+@@ -1028,6 +1028,10 @@ def _derive_server_name(server_spec: str) -> str:
+         parsed = urlparse(server_spec)
+         return parsed.hostname or "server"
+ 
++    # file.py:object — use the object name, as on any platform
++    if file_object := _split_file_object(server_spec):
++        return file_object[1]
++
+     # File path — use stem
+     if server_spec.endswith((".py", ".js", ".json")):
+         return Path(server_spec).stem
+diff --git a/tests/cli/test_client_commands.py b/tests/cli/test_client_commands.py
+index 33cddd7817..85065e81c8 100644
+--- a/tests/cli/test_client_commands.py
++++ b/tests/cli/test_client_commands.py
+@@ -415,6 +415,35 @@ def test_python_file_existing(self, tmp_path: Path):
+         assert result.command == "fastmcp"
+         assert result.args == ["run", str(py_file.resolve()), "--no-banner"]
+ 
++    def test_python_file_with_server_object(self, tmp_path: Path):
++        py_file = tmp_path / "server.py"
++        py_file.write_text("# empty")
++        result = resolve_server_spec(f"{py_file}:weather")
++        assert isinstance(result, StdioTransport)
++        assert result.command == "fastmcp"
++        assert result.args == ["run", f"{py_file.resolve()}:weather", "--no-banner"]
++
++    def test_relative_python_file_with_server_object(
++        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++    ):
++        (tmp_path / "server.py").write_text("# empty")
++        monkeypatch.chdir(tmp_path)
++        result = resolve_server_spec("server.py:weather")
++        assert isinstance(result, StdioTransport)
++        assert result.args == [
++            "run",
++            f"{(tmp_path / 'server.py').resolve()}:weather",
++            "--no-banner",
++        ]
++
++    def test_source_qualified_name_still_resolves_by_name(self):
++        sentinel = "http://localhost:9000/mcp"
++        with patch.object(
++            client_module, "resolve_name", return_value=sentinel
++        ) as resolve:
++            assert resolve_server_spec("cursor:weather") == sentinel
++        resolve.assert_called_once_with("cursor:weather")
++
+     def test_js_file_builds_client_without_deprecation_warning(self, tmp_path: Path):
+         js_file = tmp_path / "server.js"
+         js_file.write_text("// empty")
+diff --git a/tests/cli/test_generate_skill_name.py b/tests/cli/test_generate_skill_name.py
+index 06e8772ee1..6c8178e6f7 100644
+--- a/tests/cli/test_generate_skill_name.py
++++ b/tests/cli/test_generate_skill_name.py
+@@ -27,6 +27,8 @@
+         ("a" * 70, "a" * 60 + "-cli"),
+         ("a" * 59 + "-weather", "a" * 59 + "-cli"),
+         ("weather", "weather-cli"),
++        ("weather.py:mcp", "mcp-cli"),
++        (r"C:\myapp\weather.py:mcp", "mcp-cli"),
+     ],
+ )
+ def test_generated_skill_name_is_valid(server_spec: str, expected_name: str) -> None:

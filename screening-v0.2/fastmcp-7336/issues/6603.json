@@ -1,0 +1,31 @@
+{
+ "number": 6603,
+ "title": "Resource template that repeats a parameter never matches a URI",
+ "body": "### What happened?\n\nA resource template that names the same parameter twice registers successfully and is advertised by `resources/templates/list`, but reading any URI returns `Resource not found`. Nothing warns at startup, so the template is dead on arrival.\n\n```python\nimport asyncio\n\nfrom fastmcp import Client, FastMCP\n\nmcp = FastMCP(\"repro\")\n\n\n@mcp.resource(\"data://{tenant}/{tenant}\")\ndef item(tenant: str) -> str:\n    return tenant\n\n\nasync def main() -> None:\n    async with Client(mcp) as client:\n        print(await client.list_resource_templates())  # advertised\n        await client.read_resource(\"data://acme/acme\")  # Resource not found\n\n\nasyncio.run(main())\n```\n\n`data://{tenant*}/{tenant}` and `data://x?a={tenant}&b={tenant}` behave the same way. A query expression sharing a path name, `data://{tenant}{?tenant}`, works fine.\n\n### Version Information\n\n```\nFastMCP version: 4.1.1.dev408+c0185fc (main)\nMCP version: 2.3.0\nPython version: 3.12.14\nPlatform: Windows-11-10.0.26200-SP0\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6603",
+ "labels": [
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-20T16:39:06Z"
+}

@@ -1,0 +1,229 @@
+diff --git a/fastmcp_slim/fastmcp/server/middleware/authorization.py b/fastmcp_slim/fastmcp/server/middleware/authorization.py
+index 91cf077c0e..2887eaefa8 100644
+--- a/fastmcp_slim/fastmcp/server/middleware/authorization.py
++++ b/fastmcp_slim/fastmcp/server/middleware/authorization.py
+@@ -343,7 +343,9 @@ async def on_call_tool(
+             hashed = parse_hashed_backend_name(tool_name)
+             if hashed is not None:
+                 digest, local_name = hashed
+-                tool = await fastmcp.fastmcp.get_tool_by_hash(digest, local_name)
++                tool = await fastmcp.fastmcp.get_tool_by_hash(
++                    digest, local_name, version=version
++                )
+         if tool is None:
+             raise AuthorizationError(
+                 f"Authorization failed for tool '{tool_name}': "
+diff --git a/fastmcp_slim/fastmcp/server/providers/base.py b/fastmcp_slim/fastmcp/server/providers/base.py
+index b39142c122..d2f9f2c0b8 100644
+--- a/fastmcp_slim/fastmcp/server/providers/base.py
++++ b/fastmcp_slim/fastmcp/server/providers/base.py
+@@ -227,8 +227,15 @@ async def base(n: str, *, version: VersionSpec | None = None) -> Tool | None:
+                 return await self._get_tool(n, version)
+             if version is None or version.matches(found.version):
+                 return await self._check_hashed_target(found)
++            # A pinned version is the same tool only if it shares the
++            # identity and is itself callable by apps.
++            identity = tool_identity(found)
+             other = await self._get_tool(n, version)
+-            if other is not None and tool_identity(other) == tool_identity(found):
++            if (
++                other is not None
++                and identity is not None
++                and is_app_tool_with_identity(other, identity)
++            ):
+                 return other
+             return None
+ 
+@@ -267,7 +274,12 @@ async def get_app_tool(self, app_name: str, tool_name: str) -> Tool | None:
+                 return tool
+         return None
+ 
+-    async def get_tool_by_hash(self, tool_hash: str, tool_name: str) -> Tool | None:
++    async def get_tool_by_hash(
++        self,
++        tool_hash: str,
++        tool_name: str,
++        version: VersionSpec | None = None,
++    ) -> Tool | None:
+         """Get an app-visible tool by its identity hash, through `get_tool()`.
+ 
+         The identity hash survives renaming, so `_get_tool_by_hash()` finds
+@@ -290,6 +302,8 @@ async def get_tool_by_hash(self, tool_hash: str, tool_name: str) -> Tool | None:
+         Args:
+             tool_hash: The identity hash from a `__<hash>_<local_name>` name.
+             tool_name: The local tool name from the same name.
++            version: Optional version filter, as for `get_tool()`. A pinned
++                version must be app-visible and carry the same identity.
+ 
+         Returns:
+             The tool if found and not hidden (may be marked disabled), else None.
+@@ -308,7 +322,7 @@ async def get_tool_by_hash(self, tool_hash: str, tool_name: str) -> Tool | None:
+         state = _HashedLookup(provider=self, tool=found)
+         token = _hashed_lookup.set(state)
+         try:
+-            tool = await self.get_tool(name)
++            tool = await self.get_tool(name, version=version)
+         finally:
+             state.active = False
+             _hashed_lookup.reset(token)
+@@ -334,13 +348,22 @@ async def _get_tool_by_hash(self, tool_hash: str, tool_name: str) -> Tool | None
+ 
+         Matches on ``meta["fastmcp"]["tool_hash"]`` and requires ``"app"`` in
+         the tool's visibility. The default looks the tool up by its local name
+-        via `_get_tool()`. Providers whose tools can be renamed beneath them
+-        override this to search by identity instead.
++        via `_get_tool()`. When the highest version of that name is not the
++        app tool, such as a model-only newer version, the highest app-visible
++        version carrying the identity answers instead. Providers whose tools
++        can be renamed beneath them override this to search by identity.
+         """
+         tool = await self._get_tool(tool_name)
+-        if tool is not None and is_app_tool_with_identity(tool, tool_hash):
++        if tool is None:
++            return None
++        if is_app_tool_with_identity(tool, tool_hash):
+             return tool
+-        return None
++        candidates = [
++            t
++            for t in await self._list_tools()
++            if t.name == tool_name and is_app_tool_with_identity(t, tool_hash)
++        ]
++        return max(candidates, key=version_sort_key) if candidates else None
+ 
+     async def list_resources(self) -> Sequence[Resource]:
+         """List resources with all transforms applied.
+diff --git a/fastmcp_slim/fastmcp/server/server.py b/fastmcp_slim/fastmcp/server/server.py
+index f4cd598741..b0fc12d176 100644
+--- a/fastmcp_slim/fastmcp/server/server.py
++++ b/fastmcp_slim/fastmcp/server/server.py
+@@ -1878,7 +1878,9 @@ async def call_tool(
+                     hashed = parse_hashed_backend_name(name)
+                     if hashed is not None:
+                         digest, local_name = hashed
+-                        tool = await self.get_tool_by_hash(digest, local_name)
++                        tool = await self.get_tool_by_hash(
++                            digest, local_name, version=version
++                        )
+ 
+                 if tool is None:
+                     raise NotFoundError(f"Unknown tool: {name!r}")
+diff --git a/tests/server/test_hashed_tool_dispatch.py b/tests/server/test_hashed_tool_dispatch.py
+index db769a4dda..203b8b67f8 100644
+--- a/tests/server/test_hashed_tool_dispatch.py
++++ b/tests/server/test_hashed_tool_dispatch.py
+@@ -16,6 +16,7 @@
+ from fastmcp import Client, Context, FastMCP, FastMCPApp
+ from fastmcp.exceptions import ToolError
+ from fastmcp.server.auth import require_scopes, restrict_tag
++from fastmcp.server.middleware import AuthMiddleware
+ from fastmcp.server.providers.addressing import hashed_backend_name
+ from fastmcp.server.providers.proxy import ProxyClient, ProxyProvider
+ from fastmcp.server.transforms import GetToolNext, Transform, VersionFilter
+@@ -345,6 +346,106 @@ async def test_hashed_name_respects_a_version_filter():
+     assert by_hash.data == "v1.0 saved alice"
+ 
+ 
++@pytest.mark.parametrize(
++    "auth_middleware", [False, True], ids=["no-middleware", "auth-middleware"]
++)
++async def test_hashed_name_honors_a_version_pin(auth_middleware: bool):
++    server = server_with(versioned_contacts_app())
++    if auth_middleware:
++        server.add_middleware(AuthMiddleware(auth=restrict_tag("admin", scopes=[])))
++
++    async with Client(server) as client:
++        by_name = await client.call_tool("save", {"name": "alice"}, version="1.0")
++        by_hash = await client.call_tool(SAVE, {"name": "alice"}, version="1.0")
++        with pytest.raises(ToolError):
++            await client.call_tool(SAVE, {"name": "alice"}, version="3.0")
++
++    assert by_name.data == "v1.0 saved alice"
++    assert by_hash.data == "v1.0 saved alice"
++
++
++async def test_hashed_name_pin_does_not_reach_a_model_only_version():
++    app = FastMCPApp("contacts")
++    for version, visibility in (("1.0", ["model"]), ("2.0", ["app", "model"])):
++
++        def save(name: str, _version: str = version) -> str:
++            return f"v{_version} saved {name}"
++
++        app.add_tool(
++            Tool.from_function(
++                save, version=version, meta={"ui": {"visibility": visibility}}
++            )
++        )
++
++    async with Client(server_with(app)) as client:
++        with pytest.raises(ToolError, match="Unknown tool"):
++            await client.call_tool(SAVE, {"name": "alice"}, version="1.0")
++
++
++@pytest.mark.parametrize("mounted", [False, True], ids=["direct", "mounted"])
++async def test_hashed_name_pin_reaches_an_app_version_below_a_model_only_one(
++    mounted: bool,
++):
++    app = FastMCPApp("contacts")
++    for version, visibility in (("1.0", ["app", "model"]), ("2.0", ["model"])):
++
++        def save(name: str, _version: str = version) -> str:
++            return f"v{_version} saved {name}"
++
++        app.add_tool(
++            Tool.from_function(
++                save, version=version, meta={"ui": {"visibility": visibility}}
++            )
++        )
++
++    server = server_with(app)
++    listed_name = "save"
++    if mounted:
++        server = FastMCP("Platform")
++        server.mount(server_with(app), namespace="child")
++        listed_name = "child_save"
++
++    async with Client(server) as client:
++        by_name = await client.call_tool(listed_name, {"name": "alice"}, version="1.0")
++        by_hash = await client.call_tool(SAVE, {"name": "alice"}, version="1.0")
++        unpinned = await client.call_tool(SAVE, {"name": "alice"})
++        with pytest.raises(ToolError, match="Unknown tool"):
++            await client.call_tool(SAVE, {"name": "alice"}, version="2.0")
++
++    assert by_name.data == "v1.0 saved alice"
++    assert by_hash.data == "v1.0 saved alice"
++    assert unpinned.data == "v1.0 saved alice"
++
++
++async def test_auth_middleware_checks_the_pinned_version_of_a_hashed_name():
++    app = FastMCPApp("contacts")
++    calls: list[str] = []
++    for version, tags in (("1.0", {"admin"}), ("2.0", set())):
++
++        def save(name: str, _version: str = version) -> str:
++            calls.append(_version)
++            return f"v{_version} saved {name}"
++
++        app.add_tool(
++            Tool.from_function(
++                save,
++                version=version,
++                tags=tags,
++                meta={"ui": {"visibility": ["app", "model"]}},
++            )
++        )
++    server = server_with(app)
++    server.add_middleware(AuthMiddleware(auth=restrict_tag("admin", scopes=["admin"])))
++
++    async with Client(server) as client:
++        with pytest.raises(ToolError):
++            await client.call_tool(SAVE, {"name": "alice"}, version="1.0")
++        unpinned = await client.call_tool(SAVE, {"name": "alice"})
++
++    assert unpinned.data == "v2.0 saved alice"
++    assert calls == ["2.0"]
++
++
+ class SpawnLaterLookup(Transform):
+     """Starts a task that looks up `save` by name once released."""
+ 

@@ -1,0 +1,92 @@
+diff --git a/fastmcp_slim/fastmcp/client/transports/config.py b/fastmcp_slim/fastmcp/client/transports/config.py
+index 86b41c40fa..dec9c2461f 100644
+--- a/fastmcp_slim/fastmcp/client/transports/config.py
++++ b/fastmcp_slim/fastmcp/client/transports/config.py
+@@ -85,6 +85,7 @@ def __init__(self, config: MCPConfig | dict, name_as_prefix: bool = True):
+         self.config = config
+         self.name_as_prefix = name_as_prefix
+         self._transports: list[ClientTransport] = []
++        self._active_sessions = 0
+         self._request_state_security: RequestStateSecurity | None = None
+         self._resolved_legacy_only = False
+ 
+@@ -165,6 +166,7 @@ async def connect_session(
+ 
+         stack = contextlib.AsyncExitStack()
+         await stack.__aenter__()
++        self._active_sessions += 1
+         try:
+             prepared_transports = self._prepare_transports()
+             composite, backend_versions = await self._build_composite(
+@@ -210,6 +212,7 @@ async def connect_session(
+             ) as session:
+                 yield session
+         finally:
++            self._active_sessions -= 1
+             await stack.aclose()
+             self._resolved_legacy_only = False
+ 
+@@ -403,6 +406,11 @@ async def _create_proxy(
+         return transport, client, proxy
+ 
+     async def close(self):
++        # Each multi-server session closes its own backends when it exits, and
++        # `_transports` holds only the latest session's, which can belong to
++        # another client sharing this transport through `Client.new()`.
++        if self._active_sessions:
++            return
+         for transport in self._transports:
+             await transport.close()
+ 
+diff --git a/tests/test_mcp_config.py b/tests/test_mcp_config.py
+index 2fcac09b4c..906e9b989d 100644
+--- a/tests/test_mcp_config.py
++++ b/tests/test_mcp_config.py
+@@ -8,7 +8,7 @@
+ import tempfile
+ import time
+ from collections.abc import AsyncGenerator
+-from contextlib import asynccontextmanager
++from contextlib import AsyncExitStack, asynccontextmanager
+ from pathlib import Path
+ from typing import Any
+ from unittest.mock import AsyncMock, patch
+@@ -1444,6 +1444,38 @@ async def test_multi_server_clone_does_not_close_original_backends():
+     assert len(closed) == 4
+ 
+ 
++@pytest.mark.parametrize("closer_connected", [False, True])
++async def test_multi_server_close_leaves_live_clone_backends(closer_connected: bool):
++    """Closing one client of a config leaves a live `new()` clone's backends alone."""
++    closed: list[FastMCPTransport] = []
++    config = MCPConfig(
++        mcpServers={
++            "server1": ClosingInMemoryStdioMCPServer(
++                mcp=_make_add_server(), closed=closed
++            ),
++            "server2": ClosingInMemoryStdioMCPServer(
++                mcp=_make_add_server(), closed=closed
++            ),
++        }
++    )
++
++    original = Client(config)
++    clone = original.new()
++
++    async with AsyncExitStack() as stack:
++        if closer_connected:
++            await stack.enter_async_context(original)
++        async with clone:
++            await original.close()
++
++            # Only the closed client's own backends go, if it had any.
++            assert len(closed) == (2 if closer_connected else 0)
++            result = await clone.call_tool("server1_add", {"a": 1, "b": 2})
++            assert result.data == 3
++
++    assert len(closed) == (4 if closer_connected else 2)
++
++
+ async def test_single_server_config_transport():
+     """Test that single-server configs delegate directly without creating a composite."""
+     config = MCPConfig(

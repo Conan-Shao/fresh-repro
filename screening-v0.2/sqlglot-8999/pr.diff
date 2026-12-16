@@ -1,0 +1,353 @@
+diff --git a/sqlglot/schema.py b/sqlglot/schema.py
+index d8df9c48f5..0e8716a38a 100644
+--- a/sqlglot/schema.py
++++ b/sqlglot/schema.py
+@@ -237,7 +237,16 @@ def find(
+         Returns:
+             The schema of the target table.
+         """
+-        parts = self.table_parts(table)[0 : len(self.supported_table_args)]
++        return self._find(
++            self.table_parts(table),
++            raise_on_missing=raise_on_missing,
++            ensure_data_types=ensure_data_types,
++        )
++
++    def _find(
++        self, parts: Sequence[str], raise_on_missing: bool = True, ensure_data_types: bool = False
++    ) -> t.Any | None:
++        parts = list(parts[0 : len(self.supported_table_args)])
+         resolved_parts = self._find_in_trie(parts, self.mapping_trie, raise_on_missing)
+ 
+         if resolved_parts is None:
+@@ -312,9 +321,11 @@ def __init__(
+         self.normalize: bool = normalize
+         self._dialect: Dialect = Dialect.get_or_raise(dialect)
+         self._type_mapping_cache: dict[str, exp.DataType] = {}
+-        self._normalized_table_cache: dict[tuple[exp.Table, DialectType, bool], exp.Table] = {}
++        self._normalized_table_cache: dict[
++            tuple[tuple[tuple[str, bool | None], ...], DialectType, bool], tuple[str, ...]
++        ] = {}
+         self._normalized_name_cache: dict[tuple[str, DialectType, bool, bool], str] = {}
+-        self._find_cache: dict[tuple[exp.Table, bool], dict[str, object] | None] = {}
++        self._find_cache: dict[tuple[tuple[str, ...], bool], dict[str, object] | None] = {}
+         self._depth: int = 0
+         schema = {} if schema is None else schema
+         udf_mapping = {} if udf_mapping is None else udf_mapping
+@@ -339,14 +350,14 @@ def from_mapping_schema(cls, mapping_schema: MappingSchema) -> MappingSchema:
+             udf_mapping=mapping_schema.udf_mapping,
+         )
+ 
+-    def find(
+-        self, table: exp.Table, raise_on_missing: bool = True, ensure_data_types: bool = False
++    def _find(
++        self, parts: Sequence[str], raise_on_missing: bool = True, ensure_data_types: bool = False
+     ) -> t.Any | None:
+-        cache_key = (table, ensure_data_types)
++        cache_key = (tuple(parts), ensure_data_types)
+         schema = self._find_cache.get(cache_key)
+ 
+         if schema is None:
+-            schema = super().find(table, raise_on_missing=raise_on_missing)
++            schema = super()._find(parts, raise_on_missing=raise_on_missing)
+             if ensure_data_types and isinstance(schema, dict):
+                 schema = {
+                     col: self._to_data_type(dtype) if isinstance(dtype, str) else dtype
+@@ -387,11 +398,17 @@ def add_table(
+             normalize: whether to normalize identifiers according to the dialect of interest.
+             match_depth: whether to enforce that the table must match the schema's depth or not.
+         """
+-        normalized_table = self._normalize_table(table, dialect=dialect, normalize=normalize)
++        parts = self._normalize_table_parts(table, dialect=dialect, normalize=normalize)
+ 
+-        if match_depth and not self.empty and len(normalized_table.parts) != self.depth():
++        if match_depth and not self.empty and len(parts) != self.depth():
++            table = exp.maybe_parse(
++                table, into=exp.Table, dialect=dialect or self.dialect, copy=True
++            )
++            for part, name in zip(reversed(table.parts), parts):
++                if isinstance(part, exp.Identifier):
++                    part.set("this", name)
+             raise SchemaError(
+-                f"Table {normalized_table.sql(dialect=self.dialect)} must match the "
++                f"Table {table.sql(dialect=self.dialect)} must match the "
+                 f"schema's nesting level: {self.depth()}."
+             )
+ 
+@@ -400,12 +417,10 @@ def add_table(
+             for key, value in ensure_column_mapping(column_mapping).items()
+         }
+ 
+-        schema = self.find(normalized_table, raise_on_missing=False)
++        schema = self._find(parts, raise_on_missing=False)
+         if schema and not normalized_column_mapping:
+             return
+ 
+-        parts = self.table_parts(normalized_table)
+-
+         nested_set(self.mapping, tuple(reversed(parts)), normalized_column_mapping)
+         new_trie([parts], self.mapping_trie)
+ 
+@@ -420,16 +435,16 @@ def column_names(
+         dialect: DialectType = None,
+         normalize: bool | None = None,
+     ) -> list[str]:
+-        normalized_table = self._normalize_table(table, dialect=dialect, normalize=normalize)
++        parts = self._normalize_table_parts(table, dialect=dialect, normalize=normalize)
+ 
+-        schema: dict[str, object] | None = self.find(normalized_table)
++        schema: dict[str, object] | None = self._find(parts)
+         if schema is None:
+             return []
+ 
+         if not only_visible or not self.visible:
+             return list(schema)
+ 
+-        visible = self.nested_get(self.table_parts(normalized_table), self.visible) or []
++        visible = self.nested_get(parts, self.visible) or []
+         return [col for col in schema if col in visible]
+ 
+     def get_column_type(
+@@ -439,13 +454,13 @@ def get_column_type(
+         dialect: DialectType = None,
+         normalize: bool | None = None,
+     ) -> exp.DataType:
+-        normalized_table = self._normalize_table(table, dialect=dialect, normalize=normalize)
++        parts = self._normalize_table_parts(table, dialect=dialect, normalize=normalize)
+ 
+         normalized_column_name = self._normalize_name(
+             column if isinstance(column, str) else column.this, dialect=dialect, normalize=normalize
+         )
+ 
+-        table_schema: dict[str, object] | None = self.find(normalized_table, raise_on_missing=False)
++        table_schema: dict[str, object] | None = self._find(parts, raise_on_missing=False)
+         if table_schema:
+             column_type = table_schema.get(normalized_column_name)
+ 
+@@ -499,13 +514,13 @@ def has_column(
+         dialect: DialectType = None,
+         normalize: bool | None = None,
+     ) -> bool:
+-        normalized_table = self._normalize_table(table, dialect=dialect, normalize=normalize)
++        parts = self._normalize_table_parts(table, dialect=dialect, normalize=normalize)
+ 
+         normalized_column_name = self._normalize_name(
+             column if isinstance(column, str) else column.this, dialect=dialect, normalize=normalize
+         )
+ 
+-        table_schema: dict[str, object] | None = self.find(normalized_table, raise_on_missing=False)
++        table_schema: dict[str, object] | None = self._find(parts, raise_on_missing=False)
+         return normalized_column_name in table_schema if table_schema else False
+ 
+     def _normalize(self, schema: dict[str, object]) -> dict[str, object]:
+@@ -601,33 +616,36 @@ def _normalize_udf(
+ 
+         return parts
+ 
+-    def _normalize_table(
++    def _normalize_table_parts(
+         self,
+         table: exp.Table | str,
+         dialect: DialectType = None,
+         normalize: bool | None = None,
+-    ) -> exp.Table:
++    ) -> tuple[str, ...]:
+         dialect = dialect or self.dialect
+         normalize = self.normalize if normalize is None else normalize
+ 
+-        # Cache normalized tables by object id for exp.Table inputs
+-        # This is effective when the same Table object is looked up multiple times
+-        if isinstance(table, exp.Table) and (
+-            cached := self._normalized_table_cache.get((table, dialect, normalize))
+-        ):
++        table = exp.maybe_parse(table, into=exp.Table, dialect=dialect, copy=False)
++        parts = table.parts
++        cache_key = (
++            tuple(
++                (part.name, part.quoted if isinstance(part, exp.Identifier) else None)
++                for part in parts
++            ),
++            dialect,
++            normalize,
++        )
++        if (cached := self._normalized_table_cache.get(cache_key)) is not None:
+             return cached
+ 
+-        normalized_table = exp.maybe_parse(table, into=exp.Table, dialect=dialect, copy=normalize)
+-
+-        if normalize:
+-            for part in normalized_table.parts:
+-                if isinstance(part, exp.Identifier):
+-                    part.replace(
+-                        normalize_name(part, dialect=dialect, is_table=True, normalize=normalize)
+-                    )
+-
+-        self._normalized_table_cache[(normalized_table, dialect, normalize)] = normalized_table
+-        return normalized_table
++        normalized_parts = tuple(
++            normalize_name(part, dialect=dialect, is_table=True).name
++            if normalize and isinstance(part, exp.Identifier)
++            else part.name
++            for part in reversed(parts)
++        )
++        self._normalized_table_cache[cache_key] = normalized_parts
++        return normalized_parts
+ 
+     def _normalize_name(
+         self,
+diff --git a/tests/test_optimizer.py b/tests/test_optimizer.py
+index 34dc86ab07..84ee050730 100644
+--- a/tests/test_optimizer.py
++++ b/tests/test_optimizer.py
+@@ -3423,9 +3423,9 @@ def test_annotate_dot_parts_of_non_column_roots(self):
+     def test_annotate_types_caches_schema_lookups(self):
+         schema = MappingSchema({"t": {"a": "INT"}})
+         qualified = qualify(parse_one("SELECT a, a FROM t"), schema=schema)
+-        pre = len(schema._find_cache)
++        schema._find_cache.clear()
+         annotate_types(qualified, schema=schema)
+-        self.assertEqual(len(schema._find_cache) - pre, 1)
++        self.assertEqual(len(schema._find_cache), 1)
+ 
+     def test_annotate_types_caches_positional_aliases(self):
+         for width in (4, 64):
+diff --git a/tests/test_schema.py b/tests/test_schema.py
+index 10e56e4f70..d5b12e854f 100644
+--- a/tests/test_schema.py
++++ b/tests/test_schema.py
+@@ -1,4 +1,6 @@
++import gc
+ import unittest
++import weakref
+ 
+ from sqlglot import exp, parse_one, to_table
+ from sqlglot.errors import SchemaError
+@@ -367,6 +369,28 @@ def test_same_number_of_qualifiers(self):
+             "Table catalog.db.tbl must match the schema's nesting level: 1.",
+         )
+ 
++    def test_schema_add_table_error_formatting(self):
++        for dialect, read, sql, expected in (
++            ("postgres", None, '"foo.bar"', '"foo.bar"'),
++            ("bigquery", None, "`foo bar`", "`foo bar`"),
++            ("tsql", None, "[foo.bar]", "[foo.bar]"),
++            ("snowflake", None, "foo", "FOO"),
++            ("tsql", "postgres", '"foo.bar"', "[foo.bar]"),
++        ):
++            schema = MappingSchema({"db": {"items": {"id": "INT"}}}, dialect=dialect)
++            expression = to_table(sql, dialect=read or dialect)
++            for table in (sql, expression):
++                with self.subTest(dialect=dialect, read=read, table=table):
++                    with self.assertRaises(SchemaError) as ctx:
++                        schema.add_table(table, {"id": "INT"}, dialect=read)
++
++                    self.assertEqual(
++                        str(ctx.exception),
++                        f"Table {expected} must match the schema's nesting level: 2.",
++                    )
++
++            self.assertEqual(expression.sql(read or dialect), sql)
++
+     def test_has_column(self):
+         schema = MappingSchema({"x": {"c": "int"}})
+         self.assertTrue(schema.has_column("x", exp.column("c")))
+@@ -379,6 +403,99 @@ def test_find(self):
+         found = schema.find(exp.to_table("x"), ensure_data_types=True)
+         self.assertEqual(found, {"c": exp.DataType.build("int")})
+ 
++    def test_cache_does_not_retain_queries(self):
++        class Marker:
++            pass
++
++        for normalize in (False, True):
++            for method, args in (
++                ("find", ()),
++                ("column_names", ()),
++                ("get_column_type", ("id",)),
++                ("has_column", ("id",)),
++                ("add_table", ({"id": "INT"},)),
++            ):
++                with self.subTest(normalize=normalize, method=method):
++                    schema = MappingSchema(
++                        {"items": {"id": "INT"}}, dialect="duckdb", normalize=normalize
++                    )
++                    query = parse_one("SELECT id FROM items", dialect="duckdb")
++                    table = query.find(exp.Table)
++                    marker = Marker()
++                    # Compiled expressions cannot be weakly referenced directly.
++                    query.meta["marker"] = table.meta["marker"] = marker
++                    marker_ref = weakref.ref(marker)
++
++                    getattr(schema, method)(table, *args)
++                    del query, table, marker
++                    gc.collect()
++
++                    self.assertIsNone(marker_ref())
++                    self.assertEqual(schema.column_names("items"), ["id"])
++
++    def test_cache_ignores_aliases(self):
++        schema = MappingSchema({"items": {"id": "INT"}})
++        for alias in ("a", "b"):
++            table = exp.table_("items", alias=alias)
++            self.assertEqual(schema.column_names(table), ["id"])
++            self.assertEqual(schema.find(table), {"id": "INT"})
++
++        self.assertEqual(len(schema._find_cache), 1)
++        self.assertEqual(len(schema._normalized_table_cache), 1)
++
++    def test_cache_normalization(self):
++        schema = MappingSchema(
++            {
++                "foo": {"lower": "INT"},
++                "Foo": {"mixed": "INT"},
++                "FOO": {"upper": "INT"},
++            },
++            dialect="postgres",
++            normalize=False,
++        )
++        table = exp.table_("Foo")
++        for dialect, normalize, expected in (
++            ("postgres", True, "lower"),
++            ("postgres", False, "mixed"),
++            ("snowflake", True, "upper"),
++            ("bigquery", True, "mixed"),
++        ):
++            with self.subTest(dialect=dialect, normalize=normalize):
++                self.assertEqual(
++                    schema.column_names(table, dialect=dialect, normalize=normalize), [expected]
++                )
++                self.assertEqual(
++                    schema.column_names("Foo", dialect=dialect, normalize=normalize), [expected]
++                )
++        self.assertEqual(table.sql(), "Foo")
++
++        table.this.set("quoted", True)
++        self.assertEqual(schema.column_names(table, normalize=True), ["mixed"])
++        table.this.set("quoted", False)
++        self.assertEqual(schema.column_names(table, normalize=True), ["lower"])
++        self.assertEqual(schema.column_names(to_table("Foo()"), normalize=True), ["mixed"])
++
++        self.assertEqual(schema.find(exp.table_("Foo")), {"mixed": "INT"})
++        self.assertEqual(schema.find(exp.table_("foo")), {"lower": "INT"})
++        self.assertEqual(schema.find(exp.table_("FOO")), {"upper": "INT"})
++
++    def test_cache_table_mutation(self):
++        schema = MappingSchema(
++            {
++                "db": {"items": {"id": "INT"}, "other": {"value": "TEXT"}},
++                "other_db": {"items": {"other_id": "INT"}},
++            }
++        )
++        table = to_table("db.items")
++        self.assertEqual(schema.column_names(table), ["id"])
++        table.this.set("this", "other")
++        self.assertEqual(schema.column_names(table), ["value"])
++        table.this.set("this", "items")
++        table.args["db"].set("this", "other_db")
++        self.assertEqual(schema.column_names(table), ["other_id"])
++        table.args["db"].set("this", "db")
++        self.assertEqual(schema.column_names(table), ["id"])
++
+     def test_custom_schema(self):
+         class CustomSchema(Schema):
+             def add_table(

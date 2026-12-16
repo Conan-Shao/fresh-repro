@@ -1,0 +1,31 @@
+{
+ "number": 5652,
+ "title": "Adopt mcp 2.3's `get_tool_input_schema` hook: every 2026-07-28 `tools/call` with arguments still runs a full middleware-wrapped `tools/list`",
+ "body": "### Description\n\nOn the 2026-07-28 Streamable HTTP path, the SDK validates `Mcp-Param-*` headers before dispatching a `tools/call` that carries arguments, and needs the called tool's input schema to do it. modelcontextprotocol/python-sdk#3565 reported that this ran the server's full `tools/list` handler on every such call; modelcontextprotocol/python-sdk#3630 (merged 2026-10-02, shipped in `mcp` 2.3.0) fixed it by having `MCPServer` look the tool up by name, and by adding an optional `get_tool_input_schema=` keyword to the low-level `Server`.\n\nFastMCP builds a low-level `Server` (`FastMCP._mcp_server`) and does not pass `get_tool_input_schema` (checked on 4.1.0 and on `main` at e2fcc4120), so FastMCP servers still take the fallback: `_mcp_param_rejection` → `_tool_input_schema` → `serve_one(app, ..., \"tools/list\", ...)` page by page. Because that listing goes through FastMCP's handler, every `on_list_tools` middleware, provider enumeration, and request-logging middleware also runs once per `tools/call`.\n\nObservable effects:\n- Per-call overhead proportional to the listing (expensive for proxies/mounted servers, large catalogs, or auth-scoped list middleware).\n- `on_list_tools` middleware and request logs show a `tools/list` for each `tools/call`, which is surprising for middleware that assumes it runs only on client listings.\n- A failing listing logs `Mcp-Param header validation skipped: the tools/list listing failed` on a call that would otherwise succeed.\n\n### Example\n\nRuns as-is against fastmcp 4.1.0 / mcp 2.3.0; prints `without hook: 1 | with hook: 0`.\n\n```python\nfrom fastmcp import FastMCP\nfrom fastmcp.server.middleware import Middleware\nfrom starlette.testclient import TestClient\n\ndef run(hook: bool) -> int:\n    calls = 0\n    class CountListings(Middleware):\n        async def on_list_tools(self, context, call_next):\n            nonlocal calls\n            calls += 1\n            return await call_next(context)\n    mcp = FastMCP(\"demo\")\n    mcp.add_middleware(CountListings())\n    @mcp.tool\n    def echo(text: str) -> str:\n        return text\n    if hook:\n        mcp._mcp_server.get_tool_input_schema = lambda name: None\n    with TestClient(mcp.http_app(stateless_http=True)) as c:\n        r = c.post(\"/mcp\", json={\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"tools/call\", \"params\": {\n            \"name\": \"echo\", \"arguments\": {\"text\": \"hi\"},\n            \"_meta\": {\"io.modelcontextprotocol/protocolVersion\": \"2026-07-28\",\n                      \"io.modelcontextprotocol/clientCapabilities\": {}}}},\n            headers={\"Accept\": \"application/json, text/event-stream\", \"MCP-Protocol-Version\": \"2026-07-28\",\n                     \"Mcp-Method\": \"tools/call\", \"Mcp-Name\": \"echo\"})\n        assert r.status_code == 200, (r.status_code, r.text[:300])\n        assert \"hi\" in r.text, r.text[:300]\n    return calls\n\nprint(\"without hook:\", run(False), \"| with hook:\", run(True))\n```\n\n### Expected\n\nA `tools/call` doesn't run the `tools/list` handler or list middleware, matching `MCPServer` since mcp 2.3.\n\n### Design notes (why this probably isn't a one-liner)\n\n- The SDK hook is **synchronous** (`input_schema = lookup(name)`), while FastMCP tool resolution is async (`FastMCP.get_tool`, providers, proxies, mounted servers), so FastMCP can't simply resolve through its providers inside the hook.\n- Returning `None` disables validation for that call, and the SDK does not fall back to the listing, so a naive \"local tools only, else `None`\" hook would silently stop validating `x-mcp-header` on proxied/mounted tools (which #4622 deliberately supports).\n- The SDK documents the hook as running before middleware and not caller-scoped; FastMCP tool transforms can rename arguments, so the schema the hook returns should be the transformed (wire) schema.\n- The hook only exists in `mcp>=2.3`; `fastmcp-slim` currently allows `mcp>=2.0.0`.\n\nPossible directions: a sync schema cache that FastMCP maintains from its own listings/registrations (the SDK PR's gateway example uses `schemas.get` on such a cache), or an upstream request for an async-capable hook.\n\n### Workaround\n\n`server._mcp_server.get_tool_input_schema = lambda name: None`, which is valid only when no tool declares `x-mcp-header` (we pin that with a test).\n\n### Version\n\nfastmcp 4.1.0, mcp 2.3.0, Python 3.14\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5652",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-09T21:00:42Z"
+}

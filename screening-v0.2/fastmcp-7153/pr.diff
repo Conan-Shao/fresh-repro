@@ -1,0 +1,60 @@
+diff --git a/fastmcp_slim/fastmcp/server/mixins/lifespan.py b/fastmcp_slim/fastmcp/server/mixins/lifespan.py
+index c618b5cce8..9196ad2f3e 100644
+--- a/fastmcp_slim/fastmcp/server/mixins/lifespan.py
++++ b/fastmcp_slim/fastmcp/server/mixins/lifespan.py
+@@ -214,6 +214,9 @@ async def _lifespan_manager(self: FastMCP) -> AsyncGenerator[None, None]:
+         # lifespan holds across its yield (e.g. an anyio task group), and
+         # exiting that inner scope would then fail with "Attempted to exit a
+         # cancel scope that isn't the current task's current cancel scope".
++        # Pay for imports the first list request would otherwise run on the
++        # event loop, stalling every other request while they load.
++        self._warm_request_imports()
+         with anyio.CancelScope() as teardown_scope:
+             stack = AsyncExitStack()
+             try:
+diff --git a/fastmcp_slim/fastmcp/server/server.py b/fastmcp_slim/fastmcp/server/server.py
+index d05defa119..f6b04eb5ad 100644
+--- a/fastmcp_slim/fastmcp/server/server.py
++++ b/fastmcp_slim/fastmcp/server/server.py
+@@ -709,6 +709,15 @@ def __init__(
+     def __repr__(self) -> str:
+         return f"{type(self).__name__}({self.name!r})"
+ 
++    def _warm_request_imports(self) -> None:
++        """Load the modules that list requests import lazily.
++
++        Called when the lifespan starts, before the server takes traffic, so
++        the first `tools/list` doesn't import them on the event loop.
++        """
++        self._state_store  # noqa: B018 - builds the adapter, importing key_value
++        import fastmcp.server.providers.prefab_synthesis  # noqa: F401
++
+     @property
+     def _state_store(self) -> PydanticAdapter[StateValue]:
+         """Create the session-state adapter only when state is first used."""
+diff --git a/tests/server/test_server_lifespan.py b/tests/server/test_server_lifespan.py
+index 782c8c670d..94b31ba6f9 100644
+--- a/tests/server/test_server_lifespan.py
++++ b/tests/server/test_server_lifespan.py
+@@ -1,6 +1,7 @@
+ """Tests for server_lifespan and session_lifespan behavior."""
+ 
+ import asyncio
++import sys
+ from collections.abc import AsyncGenerator, AsyncIterator
+ from contextlib import asynccontextmanager
+ from typing import Any
+@@ -737,3 +738,13 @@ async def run_and_cancel() -> None:
+             tg.start_soon(run_and_cancel)
+ 
+         assert events == ["teardown_complete"]
++
++
++async def test_lifespan_start_loads_what_list_requests_import():
++    """The first list request shouldn't import modules on the event loop (#6841)."""
++    mcp = FastMCP("warm")
++    assert getattr(mcp, "_FastMCP__state_store") is None
++
++    async with mcp._lifespan_manager():
++        assert getattr(mcp, "_FastMCP__state_store") is not None
++        assert "fastmcp.server.providers.prefab_synthesis" in sys.modules

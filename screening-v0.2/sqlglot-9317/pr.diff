@@ -1,0 +1,72 @@
+diff --git a/sqlglot/generators/sqlite.py b/sqlglot/generators/sqlite.py
+index fc574e2a47..8ffba37991 100644
+--- a/sqlglot/generators/sqlite.py
++++ b/sqlglot/generators/sqlite.py
+@@ -378,6 +378,14 @@ def _date_delta_sql(self, expression: exp.Expr, base: exp.Expr, modifier: exp.Ex
+         ):
+             func = "DATETIME"
+         else:
++            if unit_name in ("DAY", "WEEK", "MONTH", "QUARTER", "YEAR") and (
++                not base.type or base.is_type(exp.DType.UNKNOWN, *exp.DataType.TEXT_TYPES)
++            ):
++                self.unsupported(
++                    "SQLite DATE() may discard the time in interval arithmetic. Cast text operands "
++                    "to a temporal type, or qualify untyped columns and use annotate_types "
++                    "with the source schema."
++                )
+             func = "DATE"
+ 
+         modifier = modifier.unnest()
+diff --git a/tests/dialects/test_sqlite.py b/tests/dialects/test_sqlite.py
+index 6109bbed33..253cea251b 100644
+--- a/tests/dialects/test_sqlite.py
++++ b/tests/dialects/test_sqlite.py
+@@ -523,6 +523,48 @@ def test_month_end_interval_before_sqlite_3_46(self):
+             "SELECT DATE(d, '-1 MONTH') FROM t",
+         )
+ 
++    def test_interval_arithmetic_unknown_type(self):
++        for sql in (
++            "SELECT ts + INTERVAL 1 DAY FROM t",
++            "SELECT INTERVAL 1 WEEK + ts FROM t",
++            "SELECT ts - INTERVAL 1 MONTH FROM t",
++            "SELECT ts + INTERVAL 1 QUARTER FROM t",
++            "SELECT DATE_ADD(ts, INTERVAL 1 YEAR) FROM t",
++        ):
++            with (
++                self.subTest(sql=sql),
++                self.assertRaisesRegex(UnsupportedError, "may discard the time"),
++            ):
++                parse_one(sql, read="duckdb").sql("sqlite", unsupported_level=ErrorLevel.RAISE)
++
++        query = parse_one("SELECT t.ts + INTERVAL 1 DAY FROM t", read="mysql")
++        annotate_types(query, dialect="mysql")
++        with self.assertLogs(generator_logger, level="WARNING") as logs:
++            self.assertEqual(query.sql("sqlite"), "SELECT DATE(t.ts, '1 DAY') FROM t")
++        self.assertIn("may discard the time", logs.output[0])
++
++        for dtype, func in (("DATE", "DATE"), ("TIMESTAMP", "DATETIME")):
++            with self.subTest(dtype=dtype):
++                annotate_types(query, schema={"t": {"ts": dtype}}, dialect="mysql")
++                self.assertEqual(
++                    query.sql("sqlite", unsupported_level=ErrorLevel.RAISE),
++                    f"SELECT {func}(t.ts, '1 DAY') FROM t",
++                )
++
++    def test_interval_arithmetic_text_column(self):
++        for sql in (
++            "SELECT t.ts + INTERVAL 1 DAY FROM t",
++            "SELECT DATE_ADD(t.ts, INTERVAL 1 DAY) FROM t",
++        ):
++            with self.subTest(sql=sql):
++                query = annotate_types(
++                    parse_one(sql, read="mysql"),
++                    schema={"t": {"ts": "VARCHAR(32)"}},
++                    dialect="mysql",
++                )
++                with self.assertRaisesRegex(UnsupportedError, "may discard the time"):
++                    query.sql("sqlite", unsupported_level=ErrorLevel.RAISE)
++
+     def test_date_add_sub_day_units_retain_time(self):
+         connection = sqlite3.connect(":memory:")
+         try:

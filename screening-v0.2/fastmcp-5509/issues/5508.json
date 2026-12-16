@@ -1,0 +1,42 @@
+{
+ "number": 5508,
+ "title": "SSRF fetch `overall_timeout` does not bound slow DNS resolution",
+ "body": "### What happened?\n\n`ssrf_safe_fetch_response()` can return its overall-timeout error only after a slow DNS lookup finishes. In a local reproduction, a mocked 200 ms DNS lookup with `overall_timeout=0.05` took about 211 ms before the function raised `SSRFFetchError`. The public SDK reference describes `overall_timeout` as covering the entire operation. CIMD and JWKS retrieval use this helper with a 30-second budget, so a slow resolver can keep those requests pending beyond the configured limit.\n\n### Minimal reproduction\n\n```python\nimport asyncio\nimport socket\nimport time\nfrom unittest.mock import patch\n\nfrom fastmcp.server.auth.ssrf import ssrf_safe_fetch_response\n\n\ndef slow_getaddrinfo(*args, **kwargs):\n    time.sleep(0.20)\n    return [(\n        socket.AF_INET,\n        socket.SOCK_STREAM,\n        socket.IPPROTO_TCP,\n        \"\",\n        (\"1.1.1.1\", args[1]),\n    )]\n\n\nasync def main():\n    started = time.monotonic()\n    with patch(\"socket.getaddrinfo\", side_effect=slow_getaddrinfo):\n        try:\n            await ssrf_safe_fetch_response(\n                \"https://example.com/.well-known/test\",\n                overall_timeout=0.05,\n                timeout=0.1,\n            )\n        except Exception as exc:\n            print(type(exc).__name__, round(time.monotonic() - started, 3), str(exc))\n\n\nasyncio.run(main())\n```\n\nThis reproduction makes no outbound HTTP request.\n\n\n### Example Code\n\n```Python\n\n```\n\n### Version Information\n\n```Text\n- FastMCP main: `5baeacfe20eca735cb949564b4915f93a622b916`\n- Python: 3.12.15\n- OS: macOS 15.0.1 arm64\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5508",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10434063695,
+   "node_id": "LA_kwDONWxnec8AAAACbestTw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/security",
+   "name": "security",
+   "color": "d73a4a",
+   "default": false,
+   "description": "Security fixes: input validation, SSRF/LFI prevention, auth hardening, injection defenses.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-06T03:39:50Z"
+}

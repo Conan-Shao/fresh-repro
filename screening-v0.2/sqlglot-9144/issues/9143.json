@@ -1,0 +1,8 @@
+{
+ "number": 9143,
+ "title": "SQLite to DuckDB: GROUP_CONCAT with a NULL separator loses the aggregate result",
+ "body": "SQLite ignores a NULL separator and combines the text when joining strings. SQLGlot's translated DuckDB query returns NULL instead, which changes the final result.\n\n**Fully reproducible code snippet**\n\n```python\nimport sqlite3\nimport duckdb\nimport sqlglot\n\nquery = \"SELECT GROUP_CONCAT(x, :separator) FROM t\"\nparameters = {\"separator\": None}\n\nsqlite = sqlite3.connect(\":memory:\")\nsqlite.execute(\"CREATE TABLE t (x TEXT)\")\nsqlite.executemany(\"INSERT INTO t VALUES (?)\", [(\"a\",), (\"b\",)])\n\nduck = duckdb.connect()\nduck.execute(\"CREATE TABLE t (x TEXT)\")\nduck.executemany(\"INSERT INTO t VALUES (?)\", [(\"a\",), (\"b\",)])\n\ngenerated = sqlglot.transpile(query, read=\"sqlite\", write=\"duckdb\")[0]\nprint(generated)\nprint(sqlite.execute(query, parameters).fetchall())\nprint(duck.execute(generated, parameters).fetchall())\n```\n\nObserved on main at `35916abf778be027b31faf00564cf126d8c7dbf0`, SQLite 3.50.4 and DuckDB 2.0.0:\n\n```text\nSELECT LISTAGG(x, $separator) FROM t\n[('ab',)]\n[(None,)]\n```\n\nExpected: both queries return `[('ab',)]`. A literal `GROUP_CONCAT(x, NULL)` has the same mismatch.\n\nAI assistance: OpenAI Codex (GPT-6) was used for investigation, implementation, and testing. The problem description above was supplied by me.\n",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9143",
+ "labels": [],
+ "created_at": "2026-11-16T13:32:10Z"
+}

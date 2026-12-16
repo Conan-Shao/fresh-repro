@@ -1,0 +1,42 @@
+{
+ "number": 6099,
+ "title": "Tool argument validation errors returned by a FastMCP server include the pydantic version URL and internal adapter name",
+ "body": "## What happened?\n\nWhen a `tools/call` sent to a FastMCP server fails argument validation, the server returns `str(pydantic.ValidationError)` as the error message. It exposes the exact pydantic version (via the `https://errors.pydantic.dev/<version>/v/...` URL), the internal call adapter name (`call[echo]`), and the submitted values with their inferred types.\n\nI expected the client to learn which argument failed and why, without the library version or internal names.\n\nServers exposed to untrusted clients reveal their exact pydantic version (useful for targeting known CVEs) and internal naming to anyone who sends a malformed call. Server-side logging already omits these (#5106).\n\n## Example Code\n\nThe issue is in the server. The in-memory `Client` below is only used to send a malformed call and print the error text the server returns.\n\n```python\nimport asyncio\n\nfrom fastmcp import Client, FastMCP\n\nmcp = FastMCP(\"repro\")\n\n\n@mcp.tool\ndef echo(message: str) -> str:\n    return message\n\n\nasync def main():\n    async with Client(mcp) as client:\n        result = await client.call_tool(\n            \"echo\", {\"message\": 123, \"extra\": \"x\"}, raise_on_error=False\n        )\n        print(result.content[0].text)\n\n\nasyncio.run(main())\n```\n\nOutput:\n\n```text\n2 validation errors for call[echo]\nmessage\n  Input should be a valid string [type=string_type, input_value=123, input_type=int]\n    For further information visit https://errors.pydantic.dev/2.14/v/string_type\nextra\n  Unexpected keyword argument [type=unexpected_keyword_argument, input_value='x', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.14/v/unexpected_keyword_argument\n```\n\n## Version Information\n\n```text\nFastMCP: 4.1.5.dev25+3fe80e9b (main @ 3fe80e9b)\nMCP: 2.3.0\npydantic: 2.14.1\nPython: 3.12.10\n```\n\nHappy to open a PR if useful, or to leave it to you if you'd rather own the approach.\n\n*Drafted with Claude Code assistance.*\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6099",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10434063695,
+   "node_id": "LA_kwDONWxnec8AAAACbestTw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/security",
+   "name": "security",
+   "color": "d73a4a",
+   "default": false,
+   "description": "Security fixes: input validation, SSRF/LFI prevention, auth hardening, injection defenses.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-27T15:54:03Z"
+}

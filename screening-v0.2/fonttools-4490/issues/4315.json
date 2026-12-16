@@ -1,0 +1,8 @@
+{
+ "number": 4315,
+ "title": "Negative lazy array indices decode and cache the wrong record",
+ "body": "Negative indices in a lazy OpenType array are passed to its deferred record loader without normalization. Thus array[-1] reads bytes before the array instead of its last record and then caches that wrong value. A valid nine-Tag array constructed through the standard converter returns the preceding tag `head` instead of its final tag `t008`.\n\nLazyList should honor normal list negative-index and integer-index protocol behavior, while rejecting out-of-bounds indices before loading a record.\n",
+ "html_url": "https://github.com/fonttools/fonttools/issues/4315",
+ "labels": [],
+ "created_at": "2026-10-14T11:38:05Z"
+}

@@ -1,0 +1,124 @@
+diff --git a/Doc/source/designspaceLib/xml.rst b/Doc/source/designspaceLib/xml.rst
+index a37dc257ac..27a7701a3f 100644
+--- a/Doc/source/designspaceLib/xml.rst
++++ b/Doc/source/designspaceLib/xml.rst
+@@ -424,6 +424,10 @@ The ``<rules>`` element contains one or more ``<rule>`` elements.
+ 
+ The rules are evaluated in this order.
+ 
++A document may contain multiple ``<rules>`` elements. Their rules are concatenated
++in document order, and their ``processing`` values must agree; an omitted value
++is equivalent to ``first``. Conflicting values raise an error.
++
+ Rules describe designspace areas in which one glyph should be replaced by another.
+ A rule has a name and a number of conditionsets. The rule also contains a list of
+ glyphname pairs: the glyphs that need to be substituted. For a rule to be triggered
+diff --git a/Lib/fontTools/designspaceLib/__init__.py b/Lib/fontTools/designspaceLib/__init__.py
+index 65ef068c2a..30fcbcd76c 100644
+--- a/Lib/fontTools/designspaceLib/__init__.py
++++ b/Lib/fontTools/designspaceLib/__init__.py
+@@ -2052,14 +2052,20 @@ def read(self):
+     def readRules(self):
+         # we also need to read any conditions that are outside of a condition set.
+         rules = []
+-        rulesElement = self.root.find(".rules")
+-        if rulesElement is not None:
+-            processingValue = rulesElement.attrib.get("processing", "first")
+-            if processingValue not in {"first", "last"}:
++        processingValue = None
++        for rulesElement in self.root.findall(".rules"):
++            value = rulesElement.attrib.get("processing", "first")
++            if value not in {"first", "last"}:
+                 raise DesignSpaceDocumentError(
+                     "<rules> processing attribute value is not valid: %r, "
+-                    "expected 'first' or 'last'" % processingValue
++                    "expected 'first' or 'last'" % value
+                 )
++            if processingValue is not None and value != processingValue:
++                raise DesignSpaceDocumentError(
++                    "<rules> processing attributes must agree across all <rules> elements"
++                )
++            processingValue = value
++        if processingValue is not None:
+             self.documentObject.rulesProcessingLast = processingValue == "last"
+         for ruleElement in self.root.findall(".rules/rule"):
+             ruleObject = self.ruleDescriptorClass()
+diff --git a/Tests/designspaceLib/designspace_test.py b/Tests/designspaceLib/designspace_test.py
+index a7b0b49745..ceb305234c 100644
+--- a/Tests/designspaceLib/designspace_test.py
++++ b/Tests/designspaceLib/designspace_test.py
+@@ -907,6 +907,74 @@ def test_normalize_rule_conditions(
+     ]
+ 
+ 
++def _multiple_rules_document(processing_values, subs=(("a", "b"), ("b", "c"))):
++    root = ET.Element("designspace", format="5.0")
++    axes = ET.SubElement(root, "axes")
++    ET.SubElement(
++        axes,
++        "axis",
++        {
++            "name": "Weight",
++            "tag": "wght",
++            "minimum": "0",
++            "default": "0",
++            "maximum": "100",
++        },
++    )
++    for index, (processing, (name, with_)) in enumerate(zip(processing_values, subs)):
++        rules = ET.SubElement(root, "rules")
++        if processing is not None:
++            rules.set("processing", processing)
++        rule = ET.SubElement(rules, "rule", name=f"rule_{index}")
++        conditions = ET.SubElement(rule, "conditionset")
++        ET.SubElement(
++            conditions, "condition", name="Weight", minimum="0", maximum="100"
++        )
++        ET.SubElement(rule, "sub", {"name": name, "with": with_})
++    return ET.tostring(root)
++
++
++@pytest.mark.parametrize(
++    "processing_values",
++    [
++        (None, None),
++        (None, "first"),
++        ("first", None),
++        ("first", "first"),
++        ("last", "last"),
++    ],
++)
++def test_multiple_rules_roundtrip(processing_values):
++    doc = DesignSpaceDocument.fromstring(_multiple_rules_document(processing_values))
++    assert [rule.name for rule in doc.rules] == ["rule_0", "rule_1"]
++    assert processRules(doc.rules, {"Weight": 50}, ["a"]) == ["c"]
++    assert doc.rulesProcessingLast is (processing_values[0] == "last")
++
++    xml = doc.tostring()
++    assert len(ET.fromstring(xml).findall("rules")) == 1
++    restored = DesignSpaceDocument.fromstring(xml)
++    assert restored.rulesProcessingLast is doc.rulesProcessingLast
++    assert [rule.name for rule in restored.rules] == ["rule_0", "rule_1"]
++    assert processRules(restored.rules, {"Weight": 50}, ["a"]) == ["c"]
++
++
++@pytest.mark.parametrize(
++    "processing_values",
++    [("first", "last"), ("last", "first"), (None, "last"), ("last", None)],
++)
++def test_multiple_rules_conflicting_processing(processing_values):
++    with pytest.raises(DesignSpaceDocumentError, match="processing.*must agree"):
++        DesignSpaceDocument.fromstring(_multiple_rules_document(processing_values))
++
++
++@pytest.mark.parametrize("invalid_processing", ["", "middle"])
++def test_multiple_rules_invalid_processing(invalid_processing):
++    with pytest.raises(DesignSpaceDocumentError, match="processing.*not valid"):
++        DesignSpaceDocument.fromstring(
++            _multiple_rules_document(("first", invalid_processing))
++        )
++
++
+ def test_rulesDocument(tmpdir):
+     # tests of rules in a document, roundtripping.
+     tmpdir = str(tmpdir)

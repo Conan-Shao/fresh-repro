@@ -1,0 +1,227 @@
+diff --git a/sqlglot/expressions/constraints.py b/sqlglot/expressions/constraints.py
+index a744eea824..984c3344bb 100644
+--- a/sqlglot/expressions/constraints.py
++++ b/sqlglot/expressions/constraints.py
+@@ -161,7 +161,7 @@ class OnUpdateColumnConstraint(Expression, ColumnConstraintKind):
+ 
+ 
+ class PrimaryKeyColumnConstraint(Expression, ColumnConstraintKind):
+-    arg_types = {"desc": False, "options": False}
++    arg_types = {"desc": False, "options": False, "include": False}
+ 
+ 
+ class TitleColumnConstraint(Expression, ColumnConstraintKind):
+@@ -175,6 +175,7 @@ class UniqueColumnConstraint(Expression, ColumnConstraintKind):
+         "on_conflict": False,
+         "nulls": False,
+         "options": False,
++        "include": False,
+     }
+ 
+ 
+diff --git a/sqlglot/generator.py b/sqlglot/generator.py
+index b3ec29110a..b9501e8252 100644
+--- a/sqlglot/generator.py
++++ b/sqlglot/generator.py
+@@ -1328,7 +1328,8 @@ def primarykeycolumnconstraint_sql(self, expression: exp.PrimaryKeyColumnConstra
+             return f"PRIMARY KEY{' DESC' if desc else ' ASC'}"
+         options = self.expressions(expression, key="options", flat=True, sep=" ")
+         options = f" {options}" if options else ""
+-        return f"PRIMARY KEY{options}"
++        include = self.sql(expression, "include")
++        return f"PRIMARY KEY{include}{options}"
+ 
+     def uniquecolumnconstraint_sql(self, expression: exp.UniqueColumnConstraint) -> str:
+         this = self.sql(expression, "this")
+@@ -1340,7 +1341,8 @@ def uniquecolumnconstraint_sql(self, expression: exp.UniqueColumnConstraint) ->
+         nulls_sql = " NULLS NOT DISTINCT" if expression.args.get("nulls") else ""
+         options = self.expressions(expression, key="options", flat=True, sep=" ")
+         options = f" {options}" if options else ""
+-        return f"UNIQUE{nulls_sql}{this}{index_type}{on_conflict}{options}"
++        include = self.sql(expression, "include")
++        return f"UNIQUE{nulls_sql}{this}{index_type}{on_conflict}{include}{options}"
+ 
+     def inoutcolumnconstraint_sql(self, expression: exp.InOutColumnConstraint) -> str:
+         input_ = expression.args.get("input_")
+@@ -2030,7 +2032,9 @@ def indexparameters_sql(self, expression: exp.IndexParameters) -> str:
+         with_storage = self.expressions(expression, key="with_storage", flat=True)
+         with_storage = f" WITH ({with_storage})" if with_storage else ""
+         tablespace = self.sql(expression, "tablespace")
+-        tablespace = f" USING INDEX TABLESPACE {tablespace}" if tablespace else ""
++        if tablespace:
++            prefix = "" if isinstance(expression.parent, exp.Index) else " USING INDEX"
++            tablespace = f"{prefix} TABLESPACE {tablespace}"
+         on = self.sql(expression, "on")
+         on = f" ON {on}" if on else ""
+ 
+diff --git a/sqlglot/generators/postgres.py b/sqlglot/generators/postgres.py
+index 12bdc499cc..aae5153f16 100644
+--- a/sqlglot/generators/postgres.py
++++ b/sqlglot/generators/postgres.py
+@@ -422,15 +422,34 @@ def lateral_sql(self, expression: exp.Lateral) -> str:
+         exp.JSONObjectAgg: rename_func("JSON_OBJECT_AGG"),
+         exp.JSONBObjectAgg: rename_func("JSONB_OBJECT_AGG"),
+         exp.CountIf: count_if_to_sum,
++        exp.FileFormatProperty: lambda self, e: f"USING {self.sql(e, 'this')}",
++        exp.TableSpaceProperty: lambda self, e: f"TABLESPACE {self.sql(e, 'this')}",
+     }
+ 
+     PROPERTIES_LOCATION = {
+         **generator.Generator.PROPERTIES_LOCATION,
++        exp.FileFormatProperty: exp.Properties.Location.POST_SCHEMA,
++        exp.OnCommitProperty: exp.Properties.Location.POST_WITH,
+         exp.PartitionedByProperty: exp.Properties.Location.POST_SCHEMA,
++        exp.TableSpaceProperty: exp.Properties.Location.POST_WITH,
+         exp.TransientProperty: exp.Properties.Location.UNSUPPORTED,
+         exp.VolatileProperty: exp.Properties.Location.UNSUPPORTED,
+     }
+ 
++    def with_properties(self, properties: exp.Properties) -> str:
++        with_properties = []
++        post_with = []
++        for prop in properties.expressions:
++            if isinstance(prop, (exp.OnCommitProperty, exp.TableSpaceProperty)):
++                post_with.append(prop)
++            else:
++                with_properties.append(prop)
++
++        post_with.sort(key=lambda prop: isinstance(prop, exp.TableSpaceProperty))
++        sql = super().with_properties(exp.Properties(expressions=with_properties))
++        post_sql = self.expressions(sqls=post_with, sep=" ", indent=False)
++        return sql + self.seg(post_sql, sep=" " if sql else "") if post_sql else sql
++
+     def bytestring_sql(self, expression: exp.ByteString) -> str:
+         if not expression.args.get("is_bytes"):
+             return super().bytestring_sql(expression)
+diff --git a/sqlglot/parser.py b/sqlglot/parser.py
+index 492e401941..ccbd2861ea 100644
+--- a/sqlglot/parser.py
++++ b/sqlglot/parser.py
+@@ -4920,7 +4920,12 @@ def _parse_opclass(self) -> exp.Expr | None:
+         return this
+ 
+     def _parse_index_params(self) -> exp.IndexParameters:
+-        using = self._parse_var(any_token=True) if self._match(TokenType.USING) else None
++        using = (
++            self._parse_var(any_token=True)
++            if not self._match_text_seq("USING", "INDEX", "TABLESPACE", advance=False)
++            and self._match(TokenType.USING)
++            else None
++        )
+ 
+         if self._match(TokenType.L_PAREN, advance=False):
+             columns = self._parse_wrapped_csv(self._parse_with_operator)
+@@ -4931,8 +4936,9 @@ def _parse_index_params(self) -> exp.IndexParameters:
+         partition_by = self._parse_partition_by()
+         with_storage = self._match(TokenType.WITH) and self._parse_wrapped_properties()
+         tablespace = (
+-            self._parse_var(any_token=True)
++            self._parse_id_var()
+             if self._match_text_seq("USING", "INDEX", "TABLESPACE")
++            or self._match_text_seq("TABLESPACE")
+             else None
+         )
+         where = self._parse_where()
+diff --git a/sqlglot/parsers/postgres.py b/sqlglot/parsers/postgres.py
+index 0b1109e4b3..008a1865a0 100644
+--- a/sqlglot/parsers/postgres.py
++++ b/sqlglot/parsers/postgres.py
+@@ -98,6 +98,9 @@ class PostgresParser(parser.Parser):
+     PROPERTY_PARSERS = {
+         **{k: v for k, v in parser.Parser.PROPERTY_PARSERS.items() if k != "INPUT"},
+         "SET": lambda self: self.expression(exp.SetConfigProperty(this=self._parse_set())),
++        "TABLESPACE": lambda self: self.expression(
++            exp.TableSpaceProperty(this=self._parse_id_var())
++        ),
+     }
+ 
+     PLACEHOLDER_PARSERS = {
+@@ -342,8 +345,27 @@ def _parse_date_part(self) -> exp.Expr:
+ 
+         return self.expression(exp.Extract(this=part, expression=value))
+ 
+-    def _parse_unique_key(self) -> exp.Expr | None:
+-        return None
++    def _parse_unique(self) -> exp.UniqueColumnConstraint:
++        return self.expression(
++            exp.UniqueColumnConstraint(
++                nulls=self._match_text_seq("NULLS", "NOT", "DISTINCT"),
++                this=self._parse_schema(),
++                include=self._parse_index_params(),
++                options=self._parse_key_constraint_options(),
++            )
++        )
++
++    def _parse_primary_key(
++        self,
++        wrapped_optional: bool = False,
++        in_props: bool = False,
++        named_primary_key: bool = False,
++    ) -> exp.PrimaryKeyColumnConstraint | exp.PrimaryKey:
++        this = super()._parse_primary_key(wrapped_optional, in_props, named_primary_key)
++        if isinstance(this, exp.PrimaryKeyColumnConstraint):
++            this.set("include", self._parse_index_params())
++            this.set("options", this.args["options"] + self._parse_key_constraint_options())
++        return this
+ 
+     def _parse_jsonb_exists(self) -> exp.JSONBExists:
+         return self.expression(
+diff --git a/tests/dialects/test_oracle.py b/tests/dialects/test_oracle.py
+index e2c4b72a83..1c39d5a13a 100644
+--- a/tests/dialects/test_oracle.py
++++ b/tests/dialects/test_oracle.py
+@@ -13,8 +13,10 @@ def test_create_table_tablespace(self):
+         self.assertIsInstance(create.this, exp.Schema)
+         self.assertIsInstance(create.this.expressions[0], exp.ColumnDef)
+         self.validate_identity('CREATE TABLE t (id NUMBER) TABLESPACE "Mixed Ts"')
+-        with self.assertRaises(UnsupportedError):
+-            create.sql("postgres", unsupported_level=ErrorLevel.RAISE)
++        self.assertEqual(
++            create.sql("postgres", unsupported_level=ErrorLevel.RAISE),
++            "CREATE TABLE t (id DECIMAL) TABLESPACE ts",
++        )
+ 
+     def test_create_table_physical_properties(self):
+         for clause in (
+diff --git a/tests/dialects/test_postgres.py b/tests/dialects/test_postgres.py
+index 8ceae97c0f..3f4d60ea9d 100644
+--- a/tests/dialects/test_postgres.py
++++ b/tests/dialects/test_postgres.py
+@@ -9,6 +9,37 @@ class TestPostgres(Validator):
+     maxDiff = None
+     dialect = "postgres"
+ 
++    def test_create_tablespace(self):
++        for sql in (
++            "CREATE TABLE t (a INT PRIMARY KEY) TABLESPACE pg_default",
++            "CREATE TABLE t (a INT) WITH (fillfactor=70) TABLESPACE pg_default",
++            "CREATE INDEX i ON t(a) TABLESPACE pg_default",
++            "CREATE MATERIALIZED VIEW mv TABLESPACE pg_default AS SELECT 1 AS a",
++            "CREATE TABLE t (a INT, CONSTRAINT pk PRIMARY KEY (a) USING INDEX TABLESPACE pg_default)",
++            "CREATE TABLE t (a INT, UNIQUE (a) USING INDEX TABLESPACE pg_default)",
++            "CREATE TABLE t (a INT PRIMARY KEY USING INDEX TABLESPACE pg_default)",
++            'CREATE TABLE t (a INT) TABLESPACE "pg_default"',
++            'CREATE INDEX i ON t(a) TABLESPACE "pg_default"',
++            'CREATE MATERIALIZED VIEW mv TABLESPACE "pg_default" AS SELECT 1 AS a',
++            'CREATE TABLE t (a INT PRIMARY KEY USING INDEX TABLESPACE "pg_default" DEFERRABLE INITIALLY DEFERRED)',
++            "CREATE TABLE t (a INT PRIMARY KEY WITH (fillfactor=70) USING INDEX TABLESPACE pg_default)",
++            'CREATE TABLE t (a INT UNIQUE USING INDEX TABLESPACE "pg_default" DEFERRABLE)',
++            "CREATE TABLE t (a INT UNIQUE NULLS NOT DISTINCT WITH (fillfactor=70) USING INDEX TABLESPACE pg_default)",
++            "CREATE TABLE t (a INT, b INT, PRIMARY KEY (a) INCLUDE (b) WITH (fillfactor=70) USING INDEX TABLESPACE pg_default DEFERRABLE)",
++            "CREATE TABLE t (a INT, b INT, CONSTRAINT uq UNIQUE (a) INCLUDE (b) WITH (fillfactor=70) USING INDEX TABLESPACE pg_default DEFERRABLE)",
++            'CREATE INDEX i ON t USING btree(a) INCLUDE (b) WITH (fillfactor=70) TABLESPACE "pg_default" WHERE a > 0',
++            "CREATE TABLE t (a INT4RANGE, EXCLUDE USING gist(a WITH &&) USING INDEX TABLESPACE pg_default WHERE (NOT a IS NULL))",
++            "CREATE TABLE t (a INT) USING heap TABLESPACE pg_default",
++            "CREATE TABLE t USING heap WITH (fillfactor=70) TABLESPACE pg_default AS SELECT 1 AS a WITH NO DATA",
++            "CREATE MATERIALIZED VIEW mv USING heap WITH (fillfactor=70) TABLESPACE pg_default AS SELECT 1 AS a",
++            "CREATE TEMPORARY TABLE t (a INT) USING heap WITH (fillfactor=70) ON COMMIT DELETE ROWS TABLESPACE pg_default",
++            "CREATE TEMPORARY TABLE t USING heap WITH (fillfactor=70) ON COMMIT PRESERVE ROWS TABLESPACE pg_default AS SELECT 1 AS a",
++            "CREATE TEMPORARY TABLE t ON COMMIT DELETE ROWS AS SELECT 1 AS a",
++        ):
++            with self.subTest(sql=sql):
++                create = self.validate_identity(sql).assert_is(exp.Create)
++                self.validate_identity(create.sql("postgres", pretty=True), sql)
++
+     def test_is_precedence(self):
+         for predicate in (
+             "NULL IN (0)",

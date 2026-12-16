@@ -1,0 +1,125 @@
+diff --git a/fastmcp_slim/fastmcp/cli/client.py b/fastmcp_slim/fastmcp/cli/client.py
+index c2fe00572b..7ec06f4837 100644
+--- a/fastmcp_slim/fastmcp/cli/client.py
++++ b/fastmcp_slim/fastmcp/cli/client.py
+@@ -3,6 +3,7 @@
+ import difflib
+ import hashlib
+ import json
++import math
+ import shlex
+ import sys
+ import warnings
+@@ -277,6 +278,7 @@ async def _terminal_elicitation_handler(
+             continue
+ 
+         result[field_name] = coerce_value(raw, field_schema)
++        _reject_nonfinite(result[field_name], field_name)
+ 
+     return ElicitResult(action="accept", content=result)
+ 
+@@ -490,6 +492,23 @@ def coerce_value(raw: str, schema: dict[str, Any]) -> Any:
+     return raw
+ 
+ 
++def _reject_nonfinite(value: Any, name: str) -> None:
++    """Reject NaN/Infinity CLI inputs.
++
++    JSON cannot represent them, and the JSON-RPC layer serializes a non-finite
++    float to null, so the server would silently receive None instead of the
++    value that was typed. Mirrors the tool-result guard in tools/base.py.
++    """
++    if isinstance(value, float) and not math.isfinite(value):
++        raise ValueError(f"JSON cannot represent {value!r}")
++    if isinstance(value, dict):
++        for key, item in value.items():
++            _reject_nonfinite(item, f"{name}.{key}")
++    elif isinstance(value, list | tuple):
++        for index, item in enumerate(value):
++            _reject_nonfinite(item, f"{name}[{index}]")
++
++
+ def parse_tool_arguments(
+     raw_args: tuple[str, ...],
+     input_json: str | None,
+@@ -540,6 +559,15 @@ def parse_tool_arguments(
+             )
+             sys.exit(1)
+ 
++    for key, value in result.items():
++        try:
++            _reject_nonfinite(value, key)
++        except ValueError as exc:
++            console.print(
++                f"[bold red]Error:[/bold red] Argument [cyan]{key}[/cyan]: {exc}"
++            )
++            sys.exit(1)
++
+     return result
+ 
+ 
+diff --git a/tests/cli/test_client_nonfinite_args.py b/tests/cli/test_client_nonfinite_args.py
+new file mode 100644
+index 0000000000..e55b20b56b
+--- /dev/null
++++ b/tests/cli/test_client_nonfinite_args.py
+@@ -0,0 +1,59 @@
++"""NaN/Infinity CLI arguments must be rejected at parse time: the JSON-RPC
++layer serializes them to null, so the server silently receives None instead
++of the typed value. Mirrors the tool-result guard in tools/base.py. See #6674.
++"""
++
++import pytest
++
++from fastmcp.cli.client import parse_tool_arguments
++
++NUMBER_SCHEMA = {
++    "type": "object",
++    "properties": {"x": {"type": "number"}},
++}
++
++
++def test_nan_key_value_arg_is_rejected(capsys):
++    with pytest.raises(SystemExit):
++        parse_tool_arguments(("x=nan",), None, NUMBER_SCHEMA)
++    assert "cannot represent nan" in capsys.readouterr().out
++
++
++def test_inf_key_value_arg_is_rejected(capsys):
++    with pytest.raises(SystemExit):
++        parse_tool_arguments(("x=inf",), None, NUMBER_SCHEMA)
++    assert "cannot represent inf" in capsys.readouterr().out
++
++
++def test_nan_in_input_json_is_rejected(capsys):
++    with pytest.raises(SystemExit):
++        parse_tool_arguments((), '{"x": NaN}', NUMBER_SCHEMA)
++    assert "cannot represent nan" in capsys.readouterr().out
++
++
++def test_overflow_to_infinity_in_input_json_is_rejected(capsys):
++    with pytest.raises(SystemExit):
++        parse_tool_arguments((), '{"x": 1e400}', NUMBER_SCHEMA)
++    assert "cannot represent inf" in capsys.readouterr().out
++
++
++def test_nan_inside_array_is_rejected(capsys):
++    schema = {
++        "type": "object",
++        "properties": {"items": {"type": "array", "items": {"type": "number"}}},
++    }
++    with pytest.raises(SystemExit):
++        parse_tool_arguments(("items=[1, NaN]",), None, schema)
++    assert "cannot represent nan" in capsys.readouterr().out
++
++
++def test_finite_values_pass_through() -> None:
++    schema = {
++        "type": "object",
++        "properties": {
++            "x": {"type": "number"},
++            "y": {"type": "array", "items": {"type": "number"}},
++        },
++    }
++    result = parse_tool_arguments(("x=3.14",), '{"y": [1, 2]}', schema)
++    assert result == {"x": 3.14, "y": [1, 2]}

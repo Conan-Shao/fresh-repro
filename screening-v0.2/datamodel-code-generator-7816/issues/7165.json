@@ -1,0 +1,20 @@
+{
+ "number": 7165,
+ "title": "Dynamic model generation without a module name adds __builtins__ to the builtins module",
+ "body": "## Description\n\n`generate_dynamic_models()` and `generate_dynamic_module()` add a `__builtins__` key to the interpreter's `builtins`\nmodule when they are called without `module_name` (the default). The generated code is executed in a plain namespace\nwith no `__name__`, and Pydantic then evaluates the annotations with `builtins.__dict__` as the globals, where\n`eval` stores `__builtins__`. A library that generates models at runtime changes a process-wide module for every\nother piece of code in the process.\n\nWith `module_name=\"...\"` the namespace is a real module and `builtins` stays unchanged.\n\n## Steps\n\n`repro.py`:\n\n```py\nimport builtins\nfrom datamodel_code_generator.dynamic import generate_dynamic_models\n\nprint(\"__builtins__\" in vars(builtins))\ngenerate_dynamic_models({\"type\": \"object\", \"properties\": {\"a\": {\"type\": \"integer\"}}})\nprint(\"__builtins__\" in vars(builtins))\n```\n\nRun `python repro.py` (the script cannot be a `datamodel-codegen` command: the CLI does not take this path).\n\n## Actual\n\n```text\nFalse\nTrue\n```\n\n## Expected\n\n```text\nFalse\nFalse\n```\n\n`vars(builtins)` is the same before and after the call.\n\n## Versions checked\n\n- main (d94f4f7cc), 0.98.0, 0.83.0, 0.70.0 and 0.53.0 (the first release with `datamodel_code_generator.dynamic`) print `False` then `True`.\n- With `module_name=\"m1\"` the second line stays `False` on main.\n",
+ "html_url": "https://github.com/datamodel-code-generator/datamodel-code-generator/issues/7165",
+ "labels": [
+  {
+   "id": 1381673233,
+   "node_id": "MDU6TGFiZWwxMzgxNjczMjMz",
+   "url": "https://api.github.com/repos/datamodel-code-generator/datamodel-code-generator/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-18T22:46:12Z"
+}

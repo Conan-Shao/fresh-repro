@@ -1,0 +1,65 @@
+diff --git a/fastmcp_slim/fastmcp/server/auth/ssrf.py b/fastmcp_slim/fastmcp/server/auth/ssrf.py
+index b86a5b07fa..077cfc2725 100644
+--- a/fastmcp_slim/fastmcp/server/auth/ssrf.py
++++ b/fastmcp_slim/fastmcp/server/auth/ssrf.py
+@@ -290,9 +290,21 @@ async def validate_url(url: str, require_path: bool = False) -> ValidatedURL:
+     """
+     try:
+         parsed = urlparse(url)
++        # Accessing .port raises ValueError for out-of-range or non-numeric
++        # ports (e.g. https://example.com:70000/), so read it inside the
++        # guard instead of below: an invalid URL must surface as SSRFError.
++        port = parsed.port
+     except (ValueError, AttributeError) as e:
+         raise SSRFError(f"Invalid URL: {e}") from e
+ 
++    if port is None:
++        port = 443
++    elif port == 0:
++        # parsed.port == 0 means the URL explicitly pinned port 0
++        # (e.g. https://example.com:0/path); don't silently rewrite it
++        # to 443 — the pinned port must match the requested one.
++        raise SSRFError("Invalid URL: port 0 is not valid")
++
+     if parsed.scheme != "https":
+         raise SSRFError(f"URL must use HTTPS, got: {parsed.scheme}")
+ 
+@@ -303,7 +315,6 @@ async def validate_url(url: str, require_path: bool = False) -> ValidatedURL:
+         raise SSRFError("URL must have a non-root path")
+ 
+     hostname = parsed.hostname or parsed.netloc
+-    port = parsed.port or 443
+     path = parsed.path + ("?" + parsed.query if parsed.query else "")
+ 
+     # Proxy mode (FASTMCP_SSRF_TRUST_PROXY): a trusted outbound proxy owns DNS and
+diff --git a/tests/server/auth/test_ssrf_protection.py b/tests/server/auth/test_ssrf_protection.py
+index b50a0eee35..8fd535b5a3 100644
+--- a/tests/server/auth/test_ssrf_protection.py
++++ b/tests/server/auth/test_ssrf_protection.py
+@@ -167,6 +167,26 @@ async def test_missing_host_rejected(self):
+         with pytest.raises(SSRFError, match="must have a host"):
+             await validate_url("https:///path")
+ 
++    @pytest.mark.parametrize(
++        "url",
++        [
++            pytest.param("https://example.com:70000/path", id="port-out-of-range"),
++            pytest.param("https://example.com:abc/path", id="port-non-numeric"),
++            pytest.param("https://example.com:0/path", id="port-zero"),
++        ],
++    )
++    async def test_malformed_port_rejected_as_ssrf_error(self, url: str):
++        """Malformed ports must surface as SSRFError, not a bare ValueError.
++
++        Regression test: reading parsed.port outside the urlparse guard let
++        urllib's ValueError escape, which callers (e.g. the OAuth proxy CIMD
++        path) only translate SSRFError from — surfacing as HTTP 500 instead
++        of a clean client error. Port 0 is likewise rejected instead of being
++        silently pinned to 443.
++        """
++        with pytest.raises(SSRFError, match="Invalid URL"):
++            await validate_url(url)
++
+     async def test_root_path_rejected_when_required(self):
+         """Root paths should be rejected when require_path=True."""
+         with patch(

@@ -1,0 +1,31 @@
+{
+ "number": 5720,
+ "title": "Doc Termination String Bug in v4 (not present in v3)",
+ "body": "### What happened?\n\n# FastMCP 4.1.0 truncates tool descriptions for pseudo-code docstrings\n\n## Environment\n- macOS Apple Silicon (arm64)\n- Python 3.12\n- FastMCP 4.1.0\n- `docstring-parser` 0.18.0\n\n## Description\n\nFastMCP 4.1.0 appears to truncate tool descriptions when a multiline docstring contains an unindented, colon-terminated pseudo-code line after its opening paragraph.\n\nIn my actual MCP tool, `inspect.getdoc()` returned the complete 727-character docstring, but `Client.list_tools()` exposed only a 99-character description. The subsequent execution rules were missing from the tool schema delivered to the LLM.\n\n## Minimal reproduction\n\n```python\nimport asyncio\nfrom fastmcp import FastMCP, Client\n\ndef pseudo_sync():\n    \"\"\"First paragraph.\n\n    if bSudoMode:\n        Elevated privileges\n    else:\n        Normal privileges\n    \"\"\"\n    return \"ok\"\n\napp = FastMCP(\"docstring_probe\")\napp.add_tool(pseudo_sync)\n\nasync def main():\n    async with Client(app) as client:\n        tool = (await client.list_tools())[0]\n        print(repr(tool.description))\n\nasyncio.run(main())\n```\n\nWith FastMCP 4.1.0, the returned description was:\n\n```text\n'First paragraph.'\n```\n\nThe same result occurred with an asynchronous function containing the same docstring pattern.\n\nAs a control, an ordinary multiline docstring containing three prose paragraphs was returned in full.\n\n## Expected behavior\n\nThe complete free-form docstring should be exposed as the tool description, except for sections intentionally parsed as parameter documentation or other structured docstring sections.\n\nThe [[FastMCP documentation](https://github.com/PrefectHQ/fastmcp/blob/main/docs/servers/tools.mdx)](https://github.com/PrefectHQ/fastmcp/blob/main/docs/servers/tools.mdx) states that free-form text before the `Args` section becomes the tool description.\n\n## Version comparison\n\nAfter installing FastMCP 3.4.4, the original tool's full description was returned again.\n\nThe downgrade used `pip install --force-reinstall`, which also changed other dependencies. Therefore, the exact component responsible has not been conclusively isolated.\n\n## Impact\n\nThe LLM receives an incomplete tool description. Important execution rules—including privilege selection, synchronous versus asynchronous behavior, and Python-script handling—can disappear from the advertised schema, potentially causing incorrect tool calls.\n\nPlease investigate whether the docstring parsing or tool-registration behavior changed between FastMCP 3.4.4 and 4.1.0.\n\n### Example Code\n\n```Python\nimport asyncio\nfrom fastmcp import FastMCP, Client\n\ndef pseudo_sync():\n    \"\"\"First paragraph.\n\n    if bSudoMode:\n        Elevated privileges\n    else:\n        Normal privileges\n    \"\"\"\n    return \"ok\"\n\napp = FastMCP(\"docstring_probe\")\napp.add_tool(pseudo_sync)\n\nasync def main():\n    async with Client(app) as client:\n        tool = (await client.list_tools())[0]\n        print(repr(tool.description))\n\nasyncio.run(main())\n```\n\n### Version Information\n\n```Text\nv4\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5720",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-13T13:43:41Z"
+}

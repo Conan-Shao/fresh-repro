@@ -1,0 +1,53 @@
+diff --git a/sqlglot/dialects/dialect.py b/sqlglot/dialects/dialect.py
+index 2e5f10ff17..d03a7351bc 100644
+--- a/sqlglot/dialects/dialect.py
++++ b/sqlglot/dialects/dialect.py
+@@ -2112,7 +2112,10 @@ def regexp_extract_sql(
+ @unsupported_args("position", "occurrence", "modifiers")
+ def regexp_replace_sql(self: Generator, expression: exp.RegexpReplace) -> str:
+     return self.func(
+-        "REGEXP_REPLACE", expression.this, expression.expression, expression.args["replacement"]
++        "REGEXP_REPLACE",
++        expression.this,
++        expression.expression,
++        expression.args.get("replacement") or exp.Literal.string(""),
+     )
+ 
+ 
+diff --git a/sqlglot/generators/spark2.py b/sqlglot/generators/spark2.py
+index 34fa0e2c5e..fbaf709614 100644
+--- a/sqlglot/generators/spark2.py
++++ b/sqlglot/generators/spark2.py
+@@ -202,7 +202,7 @@ class Spark2Generator(HiveGenerator):
+                 "REGEXP_REPLACE",
+                 e.this,
+                 e.expression,
+-                e.args["replacement"],
++                e.args.get("replacement") or exp.Literal.string(""),
+                 e.args.get("position"),
+             ),
+             exp.Select: transforms.preprocess(
+diff --git a/tests/dialects/test_oracle.py b/tests/dialects/test_oracle.py
+index f358588aca..5d2585ff34 100644
+--- a/tests/dialects/test_oracle.py
++++ b/tests/dialects/test_oracle.py
+@@ -215,6 +215,19 @@ def test_flashback(self):
+             "AS OF SCN 123456",
+         )
+ 
++    def test_regexp_replace(self):
++        for sql, expected in (
++            ("REGEXP_REPLACE('abcb', 'b')", "REGEXP_REPLACE('abcb', 'b', '')"),
++            ("REGEXP_REPLACE(subject, pattern)", "REGEXP_REPLACE(subject, pattern, '')"),
++            ("REGEXP_REPLACE(subject, pattern, NULL)", "REGEXP_REPLACE(subject, pattern, NULL)"),
++        ):
++            self.validate_all(
++                sql,
++                write=dict.fromkeys(
++                    ("bigquery", "hive", "spark2", "spark", "databricks"), expected
++                ),
++            )
++
+     def test_oracle(self):
+         self.validate_identity("1 /* /* */", "1 /* / * */")
+         self.validate_all(

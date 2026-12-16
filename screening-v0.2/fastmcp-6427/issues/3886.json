@@ -1,0 +1,20 @@
+{
+ "number": 3886,
+ "title": "OTEL: Fix attribute compliance with MCP semantic conventions",
+ "body": "## Summary\n\nFastMCP's OTEL instrumentation has attribute gaps and non-standard attributes compared to the [MCP Semantic Conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/mcp/). This issue tracks bringing the existing spans into spec compliance — no new spans, just fixing what we emit.\n\n## Missing required/conditionally-required attributes\n\n- [ ] **`gen_ai.tool.name`** — Conditionally required on tool operations. Currently not set. Should use `tool.name` (the public name), not `fastmcp.component.key` (internal registry key).\n- [ ] **`gen_ai.prompt.name`** — Conditionally required on prompt operations. Same fix.\n- [ ] **`error.type`** — Conditionally required on failure. Spec defines: JSON-RPC error code as string, or `tool_error` when `CallToolResult.isError=true`. Currently not set anywhere.\n- [ ] **`jsonrpc.request.id`** — Conditionally required when client executes a request. Not set.\n- [ ] **`rpc.response.status_code`** — Conditionally required on error responses. The only `rpc.*` attribute the MCP semconv references. Not set.\n\n## Missing recommended attributes\n\n- [ ] **`mcp.protocol.version`** — Recommended on both CLIENT and SERVER\n- [ ] **`jsonrpc.protocol.version`** — Recommended. Should be `\"2.0\"`\n- [ ] **`network.transport`** — Recommended. Should reflect transport type (`pipe`, `tcp`, `inproc`)\n- [ ] **`server.address`/`server.port`** — Recommended on CLIENT spans\n- [ ] **`mcp.session.id`** on CLIENT spans — Currently only set on SERVER\n\n## Non-standard attributes to remove\n\nThe MCP semconv is standalone under `gen-ai/` and [explicitly recommends against RPC conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/mcp/):\n\n> \"When instrumenting MCP calls, it's RECOMMENDED to follow MCP conventions instead of RPC semantic conventions\"\n\nAdditionally, `rpc.system` was [renamed to `rpc.system.name`](https://github.com/open-telemetry/semantic-conventions/pull/3176) and deprecated.\n\n- [ ] Remove `rpc.system` = `\"mcp\"` — deprecated name, not in MCP semconv\n- [ ] Remove `rpc.service` — not in any spec, duplicates `fastmcp.server.name`\n- [ ] Remove `rpc.method` — redundant with `mcp.method.name`\n\n## Error handling bugs\n\n- [ ] **CLIENT span not marked ERROR on tool failure** — `ToolError` is raised in `_parse_call_tool_result()` (tools.py:393) *after* `client_span` exits (tools.py:162). Span never sees the error.\n- [ ] **Exception recorded twice on SERVER span** — `server_span` catches + records, then inner `call_tool` wraps in `ToolError` and re-raises, triggering a second recording.\n- [ ] **No status description** — Spec says \"status description SHOULD match JSONRPCError.message\". Currently never set.\n\n## Methodology\n\nTested with console OTEL exporter (no vendor SDK) to capture raw spans. Full audit: https://github.com/strawgate/fastmcp-pr-review/blob/main/otel-audit.md",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/3886",
+ "labels": [
+  {
+   "id": 7818657029,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc9BQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/enhancement",
+   "name": "enhancement",
+   "color": "C2E0C6",
+   "default": true,
+   "description": "Improvement to existing functionality. For issues and smaller PR improvements.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-04-13T05:10:50Z"
+}

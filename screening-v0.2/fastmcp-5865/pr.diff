@@ -1,0 +1,787 @@
+diff --git a/fastmcp_slim/fastmcp/server/providers/proxy.py b/fastmcp_slim/fastmcp/server/providers/proxy.py
+index 03ba3bb320..3bf4477fbf 100644
+--- a/fastmcp_slim/fastmcp/server/providers/proxy.py
++++ b/fastmcp_slim/fastmcp/server/providers/proxy.py
+@@ -80,7 +80,11 @@
+ from fastmcp.utilities.json_schema import is_object_schema
+ from fastmcp.utilities.logging import get_logger
+ from fastmcp.utilities.tasks import TaskConfig
+-from fastmcp.utilities.versions import VersionSpec, version_sort_key
++from fastmcp.utilities.versions import (
++    VersionSpec,
++    parse_version_key,
++    version_sort_key,
++)
+ 
+ if TYPE_CHECKING:
+     from pathlib import Path
+@@ -187,22 +191,37 @@ def _proxy_upstream_error(error: Exception) -> MCPError:
+ )
+ 
+ 
+-def _forwardable_request_meta(ctx: Context | None) -> dict[str, Any] | None:
++def _forwardable_request_meta(
++    ctx: Context | None, *, version: str | None = None
++) -> dict[str, Any] | None:
+     """Frontend request metadata that may cross onto the backend connection.
+ 
+     This is the proxy's one sanctioned read of the inbound request's `_meta`:
+     progress tokens, tracing, task, and application metadata pass through,
+     while connection-owned keys (`_CONNECTION_META_KEYS`) are dropped because
+     they describe the frontend connection, not the backend one.
++
++    ``version`` pins the request to the component version the proxy resolved.
++    An in-process call (``server.call_tool(..., version=VersionSpec(...))``)
++    selects the local proxy component but carries no request `_meta`, so
++    without this the backend would fall back to its own highest version. An
++    explicit caller version always wins: resolution used that same value.
+     """
+     request_context = ctx.request_context if ctx is not None else None
+-    if request_context is None or not request_context.meta:
+-        return None
+-    forwarded = {
+-        key: value
+-        for key, value in request_context.meta.items()
+-        if key not in _CONNECTION_META_KEYS
+-    }
++    forwarded: dict[str, Any] = {}
++    if request_context is not None and request_context.meta:
++        forwarded = {
++            key: value
++            for key, value in request_context.meta.items()
++            if key not in _CONNECTION_META_KEYS
++        }
++    if version is not None:
++        fastmcp_meta = forwarded.get("fastmcp")
++        if not isinstance(fastmcp_meta, dict) or "version" not in fastmcp_meta:
++            forwarded["fastmcp"] = {
++                **(fastmcp_meta if isinstance(fastmcp_meta, dict) else {}),
++                "version": version,
++            }
+     return forwarded or None
+ 
+ 
+@@ -241,6 +260,16 @@ def _session_request_meta(
+     )
+ 
+ 
++def _advertised_versions(component: FastMCPComponent) -> set[str]:
++    """Versions the backend advertised for a collapsed component."""
++    meta = component.meta or {}
++    fastmcp_meta = meta.get("fastmcp") if isinstance(meta, dict) else None
++    versions = fastmcp_meta.get("versions") if isinstance(fastmcp_meta, dict) else None
++    if not isinstance(versions, list):
++        return set()
++    return {v for v in versions if isinstance(v, str)}
++
++
+ def _front_is_handshake(ctx: Context | None) -> bool:
+     """Whether the front connection negotiated a handshake-era protocol."""
+     rc = ctx.request_context if ctx is not None else None
+@@ -274,7 +303,7 @@ async def _relay_modern_call(
+ 
+ 
+ async def _relay_read_resource(
+-    client: Client, uri: str, ctx: Context | None
++    client: Client, uri: str, ctx: Context | None, *, version: str | None = None
+ ) -> mcp_types.ReadResourceResult | mcp_types.InputRequiredResult:
+     """Read a backend resource, surfacing a guard ask rather than driving it.
+ 
+@@ -284,7 +313,7 @@ async def _relay_read_resource(
+     request's continuation state travels down so the backend guard sees the
+     client's answers on its own `ctx.input_responses`.
+     """
+-    meta = _forwardable_request_meta(ctx)
++    meta = _forwardable_request_meta(ctx, version=version)
+     if client.protocol_version not in MODERN_PROTOCOL_VERSIONS:
+         return await client.read_resource_mcp(uri, meta=meta)
+ 
+@@ -453,6 +482,7 @@ def from_mcp_tool(
+             output_schema=mcp_tool.output_schema,
+             icons=mcp_tool.icons,
+             meta=mcp_tool.meta,
++            version=get_fastmcp_metadata(mcp_tool.meta).get("version"),
+             tags=get_fastmcp_metadata(mcp_tool.meta).get("tags", []),
+             execution=mcp_tool.execution,
+         )
+@@ -479,7 +509,7 @@ async def run(
+                 # context, progress token, etc.) to the backend. Task
+                 # submission is a first-class params field rather than context
+                 # state, so there is no separate task-metadata injection here.
+-                meta = _forwardable_request_meta(ctx)
++                meta = _forwardable_request_meta(ctx, version=self.version)
+ 
+                 if client.protocol_version in MODERN_PROTOCOL_VERSIONS:
+                     # Modern backend: call the session directly (not
+@@ -633,6 +663,7 @@ def from_mcp_resource(
+             icons=mcp_resource.icons,
+             annotations=mcp_resource.annotations,
+             meta=mcp_resource.meta,
++            version=get_fastmcp_metadata(mcp_resource.meta).get("version"),
+             tags=get_fastmcp_metadata(mcp_resource.meta).get("tags", []),
+             task_config=TaskConfig(mode="forbidden"),
+         )
+@@ -654,7 +685,9 @@ async def read(self) -> ResourceResult:
+             ctx = get_context()
+             async with client:
+                 _stash_proxy_request_context(client, ctx)
+-                result = await _relay_read_resource(client, backend_uri, ctx)
++                result = await _relay_read_resource(
++                    client, backend_uri, ctx, version=self.version
++                )
+             if isinstance(result, mcp_types.InputRequiredResult):
+                 return InputRequiredResourceResult(result)
+             if not result.contents:
+@@ -752,6 +785,7 @@ def from_mcp_template(  # type: ignore[override]
+             annotations=mcp_template.annotations,
+             parameters={},  # Remote templates don't have local parameters
+             meta=mcp_template.meta,
++            version=get_fastmcp_metadata(mcp_template.meta).get("version"),
+             tags=get_fastmcp_metadata(mcp_template.meta).get("tags", []),
+             task_config=TaskConfig(mode="forbidden"),
+         )
+@@ -771,7 +805,9 @@ async def create_resource(
+         ctx = context or get_context()
+         async with client:
+             _stash_proxy_request_context(client, ctx)
+-            result = await _relay_read_resource(client, parameterized_uri, ctx)
++            result = await _relay_read_resource(
++                client, parameterized_uri, ctx, version=self.version
++            )
+ 
+         if isinstance(result, mcp_types.InputRequiredResult):
+             # The backend template asked for input. `InputRequiredResourceResult`
+@@ -788,6 +824,7 @@ async def create_resource(
+                 mime_type=self.mime_type or "text/plain",
+                 icons=self.icons,
+                 meta=self.meta,
++                version=self.version,
+                 tags=get_fastmcp_metadata(self.meta).get("tags", []),
+                 _cached_content=InputRequiredResourceResult(result),
+             )
+@@ -836,6 +873,7 @@ async def create_resource(
+             ].mime_type,  # Use first item's mimeType for backward compatibility
+             icons=self.icons,
+             meta=self.meta,
++            version=self.version,
+             tags=get_fastmcp_metadata(self.meta).get("tags", []),
+             _cached_content=cached_content,
+         )
+@@ -910,6 +948,7 @@ def from_mcp_prompt(
+             arguments=arguments,
+             icons=mcp_prompt.icons,
+             meta=mcp_prompt.meta,
++            version=get_fastmcp_metadata(mcp_prompt.meta).get("version"),
+             tags=get_fastmcp_metadata(mcp_prompt.meta).get("tags", []),
+             task_config=TaskConfig(mode="forbidden"),
+         )
+@@ -928,7 +967,7 @@ async def render(self, arguments: dict[str, Any]) -> PromptResult:  # type: igno
+             ctx = get_context()
+             async with client:
+                 _stash_proxy_request_context(client, ctx)
+-                meta = _forwardable_request_meta(ctx)
++                meta = _forwardable_request_meta(ctx, version=self.version)
+                 if client.protocol_version in MODERN_PROTOCOL_VERSIONS:
+                     # See `_relay_modern_call` for how a backend guard's ask
+                     # reaches the front.
+@@ -1134,6 +1173,33 @@ async def _list_tools(self) -> Sequence[Tool]:
+             self._tools_cache = _CacheEntry(tools, time.monotonic())
+         return tools
+ 
++    def _resolve_advertised(
++        self, candidates: Sequence[FastMCPComponent], version: VersionSpec
++    ) -> FastMCPComponent | None:
++        """Return a routing copy at an older advertised version.
++
++        A backend collapses each identifier to its highest version and lists
++        the remaining versions in meta.fastmcp.versions. Those older versions
++        have no local component, so synthesize one for this request only. The
++        inbound version metadata is forwarded and the backend serves the
++        requested version; the copy is never listed, so its schema is not
++        advertised.
++        """
++        # Only an explicit version request may materialize an advertised
++        # version. A range from a transform such as VersionFilter must keep
++        # hiding versions the proxy did not list; synthesizing there would
++        # route through an identity whose schema the proxy cannot know.
++        if version.eq is None or not candidates:
++            return None
++        advertised = {v for c in candidates for v in _advertised_versions(c)}
++        applicable = [v for v in advertised if version.matches(v)]
++        if not applicable:
++            return None
++        requested = max(applicable, key=lambda v: (parse_version_key(v), v))
++        return max(candidates, key=version_sort_key).model_copy(
++            update={"version": requested}
++        )
++
+     async def _get_tool(
+         self, name: str, version: VersionSpec | None = None
+     ) -> Tool | None:
+@@ -1146,7 +1212,12 @@ async def _get_tool(
+         if version:
+             matching = [t for t in matching if version.matches(t.version)]
+         if not matching:
+-            return None
++            if version is None:
++                return None
++            resolved = self._resolve_advertised(
++                [t for t in tools if t.name == name], version
++            )
++            return cast("Tool", resolved) if resolved is not None else None
+         return max(matching, key=version_sort_key)
+ 
+     async def _get_tool_by_hash(self, tool_hash: str, tool_name: str) -> Tool | None:
+@@ -1223,7 +1294,12 @@ async def _get_resource(
+         if version:
+             matching = [r for r in matching if version.matches(r.version)]
+         if not matching:
+-            return None
++            if version is None:
++                return None
++            resolved = self._resolve_advertised(
++                [r for r in resources if str(r.uri) == uri], version
++            )
++            return cast("Resource", resolved) if resolved is not None else None
+         return max(matching, key=version_sort_key)
+ 
+     # -------------------------------------------------------------------------
+@@ -1267,7 +1343,12 @@ async def _get_resource_template(
+         if version:
+             matching = [t for t in matching if version.matches(t.version)]
+         if not matching:
+-            return None
++            if version is None:
++                return None
++            resolved = self._resolve_advertised(
++                [t for t in templates if t.matches(uri) is not None], version
++            )
++            return cast("ResourceTemplate", resolved) if resolved is not None else None
+         return max(matching, key=version_sort_key)
+ 
+     # -------------------------------------------------------------------------
+@@ -1311,7 +1392,12 @@ async def _get_prompt(
+         if version:
+             matching = [p for p in matching if version.matches(p.version)]
+         if not matching:
+-            return None
++            if version is None:
++                return None
++            resolved = self._resolve_advertised(
++                [p for p in prompts if p.name == name], version
++            )
++            return cast("Prompt", resolved) if resolved is not None else None
+         return max(matching, key=version_sort_key)
+ 
+     # -------------------------------------------------------------------------
+diff --git a/fastmcp_slim/fastmcp/utilities/versions.py b/fastmcp_slim/fastmcp/utilities/versions.py
+index 46f589e854..d26402ab5f 100644
+--- a/fastmcp_slim/fastmcp/utilities/versions.py
++++ b/fastmcp_slim/fastmcp/utilities/versions.py
+@@ -327,23 +327,39 @@ def dedupe_with_versions(
+     for versions in by_key.values():
+         highest: C = max(versions, key=version_sort_key)
+         if any(c.version is not None for c in versions):
++            # Keep versions already advertised by an upstream component. A
++            # proxy copies the backend's meta.fastmcp.versions onto a single
++            # component whose `version` is the highest one; recomputing the
++            # list from component versions alone would drop the older versions
++            # the backend advertised.
++            existing: set[str] = set()
++            for c in versions:
++                meta = c.meta or {}
++                fastmcp_meta = meta.get("fastmcp")
++                if isinstance(fastmcp_meta, dict):
++                    advertised = fastmcp_meta.get("versions")
++                    if isinstance(advertised, list):
++                        existing.update(v for v in advertised if isinstance(v, str))
+             # Mirror version_sort_key's (VersionKey, raw) tuple so PEP 440-
+             # equivalent spellings ("1" vs "1.0") order by raw string instead
+             # of registration order — same determinism rule as selection.
+             # Two providers can list the same version string; list it once.
+             # PEP 440-equivalent spellings ("1" and "1.0") stay separate.
+             all_versions = sorted(
+-                {c.version for c in versions if c.version is not None},
++                {c.version for c in versions if c.version is not None} | existing,
+                 key=lambda v: (parse_version_key(v), v),
+                 reverse=True,
+             )
+             meta = highest.meta or {}
++            fastmcp_meta = meta.get("fastmcp")
++            if not isinstance(fastmcp_meta, dict):
++                fastmcp_meta = {}
+             highest = highest.model_copy(
+                 update={
+                     "meta": {
+                         **meta,
+                         "fastmcp": {
+-                            **meta.get("fastmcp", {}),
++                            **fastmcp_meta,
+                             "versions": all_versions,
+                         },
+                     }
+diff --git a/tests/server/providers/proxy/test_proxy_component_version.py b/tests/server/providers/proxy/test_proxy_component_version.py
+new file mode 100644
+index 0000000000..e47c8ed8b6
+--- /dev/null
++++ b/tests/server/providers/proxy/test_proxy_component_version.py
+@@ -0,0 +1,432 @@
++"""Regression tests: proxy components preserve backend ``version`` metadata.
++
++The proxy reads ``tags`` out of the ``fastmcp`` namespace on the wire but
++historically dropped ``version``, so versioned backend components arrived at
++the proxy as unversioned. ``VersionFilter`` then treated them as unversioned,
++which silently hid them (with ``include_unversioned=False``) or refused to
++exclude them.
++"""
++
++from __future__ import annotations
++
++from typing import Any
++
++import mcp_types
++import pytest
++
++from fastmcp import Client, FastMCP
++from fastmcp.client.transports import FastMCPTransport
++from fastmcp.exceptions import NotFoundError
++from fastmcp.server.context import Context
++from fastmcp.server.providers.proxy import (
++    ClientFactoryT,
++    ProxyClient,
++    ProxyPrompt,
++    ProxyProvider,
++    ProxyResource,
++    ProxyTemplate,
++    ProxyTool,
++)
++from fastmcp.server.transforms import VersionFilter
++from fastmcp.utilities.versions import VersionSpec
++
++
++def _wire_meta(version: str, tags: list[str] | None = None) -> dict[str, Any]:
++    return {"fastmcp": {"tags": tags or [], "version": version}}
++
++
++def _client_factory(backend: FastMCP | None = None) -> ClientFactoryT:
++    server = backend or FastMCP("unused-backend")
++    return lambda: ProxyClient(FastMCPTransport(server))
++
++
++class TestProxyComponentFactories:
++    """Each factory copies ``version`` off the raw component's wire meta."""
++
++    def test_tool_factory_preserves_version(self):
++        tool = ProxyTool.from_mcp_tool(
++            _client_factory(),
++            mcp_types.Tool(
++                name="calc",
++                input_schema={"type": "object"},
++                meta=_wire_meta("2.0", ["math"]),
++            ),
++        )
++
++        assert tool.version == "2.0"
++        assert tool.tags == {"math"}
++
++    def test_resource_factory_preserves_version(self):
++        resource = ProxyResource.from_mcp_resource(
++            _client_factory(),
++            mcp_types.Resource(
++                name="data",
++                uri="resource://data",
++                meta=_wire_meta("2.0", ["data"]),
++            ),
++        )
++
++        assert resource.version == "2.0"
++        assert resource.tags == {"data"}
++
++    def test_template_factory_preserves_version(self):
++        template = ProxyTemplate.from_mcp_template(
++            _client_factory(),
++            mcp_types.ResourceTemplate(
++                name="item",
++                uri_template="resource://items/{item_id}",
++                meta=_wire_meta("3.0", ["items"]),
++            ),
++        )
++
++        assert template.version == "3.0"
++        assert template.tags == {"items"}
++
++    def test_prompt_factory_preserves_version(self):
++        prompt = ProxyPrompt.from_mcp_prompt(
++            _client_factory(),
++            mcp_types.Prompt(
++                name="greet",
++                meta=_wire_meta("4.0", ["chat"]),
++            ),
++        )
++
++        assert prompt.version == "4.0"
++        assert prompt.tags == {"chat"}
++
++    def test_factories_leave_unversioned_components_unversioned(self):
++        meta = {"fastmcp": {"tags": ["plain"]}}
++
++        tool = ProxyTool.from_mcp_tool(
++            _client_factory(),
++            mcp_types.Tool(name="plain", input_schema={"type": "object"}, meta=meta),
++        )
++        resource = ProxyResource.from_mcp_resource(
++            _client_factory(),
++            mcp_types.Resource(name="plain", uri="resource://plain", meta=meta),
++        )
++        template = ProxyTemplate.from_mcp_template(
++            _client_factory(),
++            mcp_types.ResourceTemplate(
++                name="plain", uri_template="resource://plain/{id}", meta=meta
++            ),
++        )
++        prompt = ProxyPrompt.from_mcp_prompt(
++            _client_factory(), mcp_types.Prompt(name="plain", meta=meta)
++        )
++
++        assert tool.version is None
++        assert resource.version is None
++        assert template.version is None
++        assert prompt.version is None
++
++
++class TestProxyTemplateCreateResource:
++    """Resources created from a proxied template inherit its version."""
++
++    async def test_create_resource_propagates_version(self):
++        backend = FastMCP("backend")
++
++        @backend.resource("resource://items/{item_id}", version="3.0")
++        def item(item_id: str) -> str:
++            return f"item-{item_id}"
++
++        template = ProxyTemplate.from_mcp_template(
++            _client_factory(backend),
++            mcp_types.ResourceTemplate(
++                name="item",
++                uri_template="resource://items/{item_id}",
++                meta=_wire_meta("3.0"),
++            ),
++        )
++
++        resource = await template.create_resource(
++            "resource://items/42", {"item_id": "42"}, context=Context(fastmcp=backend)
++        )
++
++        assert resource.version == "3.0"
++        assert str(resource.uri) == "resource://items/42"
++
++    async def test_create_resource_guard_ask_propagates_version(self, monkeypatch):
++        backend = FastMCP("backend")
++
++        @backend.resource("resource://items/{item_id}", version="3.0")
++        def item(item_id: str) -> str:
++            return f"item-{item_id}"
++
++        async def _input_required(*args: Any, **kwargs: Any):
++            return mcp_types.InputRequiredResult(request_state="opaque")
++
++        monkeypatch.setattr(
++            "fastmcp.server.providers.proxy._relay_read_resource", _input_required
++        )
++
++        template = ProxyTemplate.from_mcp_template(
++            _client_factory(backend),
++            mcp_types.ResourceTemplate(
++                name="item",
++                uri_template="resource://items/{item_id}",
++                meta=_wire_meta("3.0"),
++            ),
++        )
++
++        resource = await template.create_resource(
++            "resource://items/42", {"item_id": "42"}, context=Context(fastmcp=backend)
++        )
++
++        assert resource.version == "3.0"
++
++
++def _versioned_backend() -> FastMCP:
++    backend = FastMCP("backend")
++
++    @backend.tool(name="calc", version="2.0")
++    def calc() -> str:
++        return "v2"
++
++    @backend.resource("resource://static", version="2.0")
++    def static_resource() -> str:
++        return "static-v2"
++
++    @backend.resource("resource://items/{item_id}", version="3.0")
++    def item(item_id: str) -> str:
++        return f"item-{item_id}"
++
++    @backend.prompt(name="greet", version="4.0")
++    def greet() -> str:
++        return "hello"
++
++    return backend
++
++
++def _proxy_with_filter(*, version_filter: VersionFilter) -> FastMCP:
++    proxy = FastMCP("proxy")
++    proxy.add_provider(ProxyProvider(_client_factory(_versioned_backend())))
++    proxy.add_transform(version_filter)
++    return proxy
++
++
++class TestVersionFilterOverProxy:
++    """End-to-end: VersionFilter sees the proxied components' versions."""
++
++    async def test_filter_lists_and_calls_proxied_tool(self):
++        proxy = _proxy_with_filter(
++            version_filter=VersionFilter(version_gte="2.0", include_unversioned=False)
++        )
++
++        tools = await proxy.list_tools()
++        assert [(tool.name, tool.version) for tool in tools] == [("calc", "2.0")]
++
++        result = await proxy.call_tool("calc")
++        content = result.content[0]
++        assert isinstance(content, mcp_types.TextContent)
++        assert content.text == "v2"
++
++    async def test_filter_excluding_version_hides_proxied_tool(self):
++        proxy = _proxy_with_filter(
++            version_filter=VersionFilter(version_gte="3.0", include_unversioned=False)
++        )
++
++        assert await proxy.list_tools() == []
++
++        with pytest.raises(NotFoundError, match="Unknown tool"):
++            await proxy.call_tool("calc")
++
++    async def test_version_lt_excludes_proxied_tool_with_default_unversioned(self):
++        # The default include_unversioned=True only rescues components that
++        # really are unversioned; a proxied v2 tool must still be excluded.
++        proxy = _proxy_with_filter(version_filter=VersionFilter(version_lt="1.0"))
++
++        assert await proxy.list_tools() == []
++
++    async def test_filter_lists_and_reads_proxied_resources_templates_prompts(self):
++        proxy = _proxy_with_filter(
++            version_filter=VersionFilter(version_gte="2.0", include_unversioned=False)
++        )
++
++        resources = await proxy.list_resources()
++        assert [(str(r.uri), r.version) for r in resources] == [
++            ("resource://static", "2.0")
++        ]
++
++        templates = await proxy.list_resource_templates()
++        assert [(t.uri_template, t.version) for t in templates] == [
++            ("resource://items/{item_id}", "3.0")
++        ]
++
++        prompts = await proxy.list_prompts()
++        assert [(p.name, p.version) for p in prompts] == [("greet", "4.0")]
++
++        resource = await proxy.read_resource("resource://static")
++        assert resource.contents[0].content == "static-v2"
++
++        templated = await proxy.read_resource("resource://items/42")
++        assert templated.contents[0].content == "item-42"
++
++        rendered = await proxy.render_prompt("greet")
++        message_content = rendered.messages[0].content
++        assert isinstance(message_content, mcp_types.TextContent)
++        assert message_content.text == "hello"
++
++    async def test_filter_excluding_version_hides_proxied_resources_and_prompts(self):
++        proxy = _proxy_with_filter(version_filter=VersionFilter(version_lt="1.0"))
++
++        assert await proxy.list_resources() == []
++        assert await proxy.list_resource_templates() == []
++        assert await proxy.list_prompts() == []
++
++        with pytest.raises(NotFoundError):
++            await proxy.read_resource("resource://static")
++        with pytest.raises(NotFoundError):
++            await proxy.render_prompt("greet")
++
++
++def _schema_backend() -> FastMCP:
++    """Same tool, different input/output schemas per version."""
++    backend = FastMCP("backend")
++
++    @backend.tool(name="greet", version="1.0")
++    def greet_v1(name: str) -> int:
++        return len(name)
++
++    @backend.tool(name="greet", version="2.0")
++    def greet_v2(count: int) -> str:
++        return "x" * count
++
++    return backend
++
++
++class TestFilteredProxySchema:
++    """A proxy only sees the highest version's schema on the wire.
++
++    Exposing the collapsed entry under an older version's identity would
++    advertise arguments that version does not accept, so an older-only filter
++    must hide the component instead.
++    """
++
++    async def test_older_only_filter_does_not_replay_highest_schema(self):
++        proxy = FastMCP("proxy")
++        proxy.add_provider(ProxyProvider(_client_factory(_schema_backend())))
++        proxy.add_transform(VersionFilter(version_lt="1.5", include_unversioned=False))
++
++        assert await proxy.list_tools() == []
++        with pytest.raises(NotFoundError, match="Unknown tool"):
++            await proxy.call_tool("greet")
++
++        async with Client(proxy) as client:
++            assert await client.list_tools() == []
++
++    async def test_highest_version_filter_exposes_its_own_schema(self):
++        proxy = FastMCP("proxy")
++        proxy.add_provider(ProxyProvider(_client_factory(_schema_backend())))
++        proxy.add_transform(VersionFilter(version_gte="2.0", include_unversioned=False))
++
++        tools = await proxy.list_tools()
++        assert [(t.name, t.version) for t in tools] == [("greet", "2.0")]
++        assert tools[0].parameters["required"] == ["count"]
++
++        result = await proxy.call_tool("greet", {"count": 2})
++        content = result.content[0]
++        assert isinstance(content, mcp_types.TextContent)
++        assert content.text == "xx"
++
++    async def test_explicit_older_version_routes_through_proxy(self):
++        backend = FastMCP("backend")
++
++        @backend.tool(name="pick", version="1.0")
++        def pick_v1() -> str:
++            return "one"
++
++        @backend.tool(name="pick", version="2.0")
++        def pick_v2() -> str:
++            return "two"
++
++        proxy = _proxy_of(backend)
++        tools = await proxy.list_tools()
++        assert [(t.name, t.version) for t in tools] == [("pick", "2.0")]
++        assert tools[0].meta is not None
++        assert tools[0].meta["fastmcp"]["versions"] == ["2.0", "1.0"]
++
++        async with Client(proxy) as client:
++            result = await client.call_tool("pick", {}, version="1.0")
++        content = result.content[0]
++        assert isinstance(content, mcp_types.TextContent)
++        assert content.text == "one"
++
++    async def test_in_process_older_version_call_pins_backend_version(self):
++        backend = FastMCP("backend")
++
++        @backend.tool(name="pick", version="1.0")
++        def pick_v1() -> str:
++            return "one"
++
++        @backend.tool(name="pick", version="2.0")
++        def pick_v2() -> str:
++            return "two"
++
++        proxy = _proxy_of(backend)
++        result = await proxy.call_tool("pick", version=VersionSpec(eq="1.0"))
++        content = result.content[0]
++        assert isinstance(content, mcp_types.TextContent)
++        assert content.text == "one"
++
++
++def _proxy_of(upstream: FastMCP, *, name: str = "proxy") -> FastMCP:
++    proxy = FastMCP(name)
++    proxy.add_provider(ProxyProvider(_client_factory(upstream)))
++    return proxy
++
++
++class TestUnversionedComponentsUnchanged:
++    async def test_unversioned_components_stay_unversioned_through_chain(self):
++        backend = FastMCP("backend")
++
++        @backend.tool(name="plain")
++        def plain_tool() -> str:
++            return "plain"
++
++        @backend.resource("resource://plain")
++        def plain_resource() -> str:
++            return "plain-resource"
++
++        @backend.resource("resource://plain/{id}")
++        def plain_template(id: str) -> str:
++            return f"plain-template-{id}"
++
++        @backend.prompt(name="plain")
++        def plain_prompt() -> str:
++            return "plain-prompt"
++
++        proxy = _proxy_of(backend)
++        chained = _proxy_of(proxy, name="chained")
++
++        for server in (proxy, chained):
++            tools = await server.list_tools()
++            assert [(t.name, t.version) for t in tools] == [("plain", None)]
++
++            resources = await server.list_resources()
++            assert [(str(r.uri), r.version) for r in resources] == [
++                ("resource://plain", None)
++            ]
++
++            templates = await server.list_resource_templates()
++            assert [(t.uri_template, t.version) for t in templates] == [
++                ("resource://plain/{id}", None)
++            ]
++
++            prompts = await server.list_prompts()
++            assert [(p.name, p.version) for p in prompts] == [("plain", None)]
++
++            async with Client(server) as client:
++                wire_tools = await client.list_tools()
++                fastmcp_meta = (wire_tools[0].meta or {}).get("fastmcp", {})
++                assert "version" not in fastmcp_meta
++                assert "versions" not in fastmcp_meta
++
++                assert (await client.call_tool("plain")).data == "plain"
++                read = await client.read_resource("resource://plain")
++                assert read[0].text == "plain-resource"
++                templated = await client.read_resource("resource://plain/9")
++                assert templated[0].text == "plain-template-9"
++                prompt = await client.get_prompt("plain")
++                assert prompt.messages[0].content.text == "plain-prompt"
+diff --git a/tests/server/versioning/test_versioning.py b/tests/server/versioning/test_versioning.py
+index 5429776304..8a6affe301 100644
+--- a/tests/server/versioning/test_versioning.py
++++ b/tests/server/versioning/test_versioning.py
+@@ -458,6 +458,22 @@ def test_unversioned_components_excluded_from_list(self):
+         assert result[0].meta is not None
+         assert result[0].meta["fastmcp"]["versions"] == ["1"]
+ 
++    def test_upstream_advertised_versions_survive_a_single_component(self):
++        """A proxy copies the backend's versions list onto its highest component."""
++        tool = self._tool("2").model_copy(
++            update={"meta": {"fastmcp": {"versions": ["2", "1"]}}}
++        )
++        result = dedupe_with_versions([tool], key_fn=lambda c: c.name)
++        assert result[0].meta is not None
++        assert result[0].meta["fastmcp"]["versions"] == ["2", "1"]
++
++    def test_malformed_fastmcp_meta_is_replaced(self):
++        for malformed in (None, "x"):
++            tool = self._tool("2").model_copy(update={"meta": {"fastmcp": malformed}})
++            result = dedupe_with_versions([tool], key_fn=lambda c: c.name)
++            assert result[0].meta is not None
++            assert result[0].meta["fastmcp"]["versions"] == ["2"]
++
+     def test_malformed_versions_tiebreak_lexicographically(self):
+         forward = dedupe_with_versions(
+             [self._tool("latest"), self._tool("LATEST")], key_fn=lambda c: c.name

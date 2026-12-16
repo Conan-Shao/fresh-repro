@@ -1,0 +1,94 @@
+diff --git a/docs/servers/providers/proxy.mdx b/docs/servers/providers/proxy.mdx
+index 81c003e89f..27c52dc5cf 100644
+--- a/docs/servers/providers/proxy.mdx
++++ b/docs/servers/providers/proxy.mdx
+@@ -139,6 +139,8 @@ A reused session keeps the settings it connected with, so backend tool results a
+ 
+ Proxies forward eligible incoming HTTP headers, including `Authorization` and custom headers, to HTTP and SSE backends by default. Headers configured on the backend transport take precedence. Cookies and connection-specific headers are excluded.
+ 
++When the proxy has its own `auth`, it doesn't forward the client's `Authorization` header: that token was issued for the proxy, and MCP servers must not pass it through. Give the backend its own credentials on its transport.
++
+ When your backend uses its own configured headers or authentication, set `forward_incoming_headers=False` on its `ProxyClient`. The setting also applies to every backend in an MCP configuration.
+ 
+ ```python
+diff --git a/fastmcp_slim/fastmcp/client/dependencies.py b/fastmcp_slim/fastmcp/client/dependencies.py
+index 164e4ffbf7..32336e6bea 100644
+--- a/fastmcp_slim/fastmcp/client/dependencies.py
++++ b/fastmcp_slim/fastmcp/client/dependencies.py
+@@ -24,16 +24,30 @@ def _get_forwardable_http_headers() -> dict[str, str]:
+ 
+     MCP transport and routing headers describe one HTTP hop and must be
+     regenerated for the new connection. `Last-Event-ID` likewise belongs to
+-    the inbound connection's event stream. Other headers, including
+-    authorization and custom proxy headers, are preserved.
++    the inbound connection's event stream. `Authorization` is kept only when
++    this server didn't authenticate the request: a token this server
++    accepted was issued for it, and MCP servers must not pass such a token
++    through. Other headers, including custom proxy headers, are preserved.
+     """
++    authenticated = _request_authenticated()
+     return {
+         name: value
+         for name, value in get_http_headers(include={"authorization"}).items()
+-        if not name.startswith("mcp-") and name != "last-event-id"
++        if not name.startswith("mcp-")
++        and name != "last-event-id"
++        and not (authenticated and name == "authorization")
+     }
+ 
+ 
++def _request_authenticated() -> bool:
++    """Whether this server's auth accepted a token for the current request."""
++    try:
++        from fastmcp.server.dependencies import get_access_token
++    except ImportError:
++        return False
++    return get_access_token() is not None
++
++
+ def get_http_headers(
+     include_all: bool = False,
+     include: set[str] | None = None,
+diff --git a/tests/server/providers/proxy/test_header_options.py b/tests/server/providers/proxy/test_header_options.py
+index 15fcb1dc34..5063292096 100644
+--- a/tests/server/providers/proxy/test_header_options.py
++++ b/tests/server/providers/proxy/test_header_options.py
+@@ -9,6 +9,7 @@
+     StreamableHttpTransport,
+ )
+ from fastmcp.server import create_proxy
++from fastmcp.server.auth.providers.jwt import StaticTokenVerifier
+ from fastmcp.server.dependencies import get_http_headers, get_http_request
+ from fastmcp.server.providers.proxy import ProxyClient
+ from fastmcp.utilities.tests import run_server_async
+@@ -154,3 +155,30 @@ def test_proxy_copies_keep_independent_forwarding_options():
+     )
+     assert configured_only._transport_options.forward_incoming_headers is False
+     assert Client(transport)._transport_options is None
++
++
++async def test_authenticated_proxy_does_not_pass_the_client_token_through():
++    """A token the proxy's own auth accepted was issued for the proxy (#7088)."""
++    backend = FastMCP("Backend")
++
++    @backend.tool
++    def headers() -> dict[str, str]:
++        return get_http_headers(include_all=True)
++
++    async with run_server_async(backend) as url:
++        proxy = create_proxy(
++            url,
++            auth=StaticTokenVerifier(
++                tokens={"proxy-token": {"client_id": "c", "scopes": []}}
++            ),
++        )
++        async with run_server_async(proxy) as proxy_url:
++            transport = StreamableHttpTransport(
++                proxy_url,
++                headers={"authorization": "Bearer proxy-token", "x-caller": "in"},
++            )
++            async with Client(transport, mode="legacy") as client:
++                received = (await client.call_tool("headers", {})).data
++
++    assert "authorization" not in received
++    assert received["x-caller"] == "in"

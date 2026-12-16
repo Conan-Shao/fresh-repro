@@ -1,0 +1,8 @@
+{
+ "number": 9368,
+ "title": "Transpiling EXTRACT(dow/doy FROM x) to T-SQL generates invalid DATEPART(DOW/DOY, x)",
+ "body": "**Fully reproducible code snippet**\n\n```python\nfrom sqlglot import transpile\n\nprint(transpile(\"SELECT EXTRACT(dow FROM x)\", read=\"postgres\", write=\"tsql\")[0])\n# SELECT DATEPART(DOW, x)\n\nprint(transpile(\"SELECT EXTRACT(doy FROM x)\", read=\"postgres\", write=\"tsql\")[0])\n# SELECT DATEPART(DOY, x)\n\nprint(transpile(\"SELECT DATE_PART('dow', x)\", read=\"postgres\", write=\"tsql\")[0])\n# SELECT DATEPART(DOW, x)\n```\n\n**Expected**\n\n`DOW` and `DOY` are not valid T-SQL datepart names, so the generated SQL fails at runtime with *\"'DOW' is not a recognized datepart option\"*. Per the [T-SQL DATEPART docs](https://learn.microsoft.com/en-us/sql/t-sql/functions/datepart-transact-sql), day-of-week is `WEEKDAY`/`dw` and day-of-year is `DAYOFYEAR`/`dy`/`y`:\n\n```sql\nSELECT DATEPART(WEEKDAY, x)\nSELECT DATEPART(DAYOFYEAR, x)\n```\n\n**Root cause**\n\nThe T-SQL parser normalizes datepart aliases via `Dialect.DATE_PART_MAPPING`, so the same repo already maps the aliases correctly on the read side:\n\n```python\nfrom sqlglot import parse_one\nprint(parse_one(\"SELECT DATEPART(DOW, x)\", read=\"tsql\").sql(dialect=\"tsql\"))\n# SELECT DATEPART(WEEKDAY, x)\n```\n\nHowever, `TSQLGenerator.extract_sql` renders `DATEPART(<part>)` without applying that mapping, so datepart aliases coming from other dialects (e.g. Postgres `EXTRACT(dow FROM x)`) leak into the generated T-SQL as invalid datepart names.\n\nObserved on current main (commit `729afd9`).",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9368",
+ "labels": [],
+ "created_at": "2026-11-25T18:04:24Z"
+}

@@ -1,0 +1,8 @@
+{
+ "number": 9269,
+ "title": "SQLite: parenthesized SELECT operands of EXCEPT/UNION/INTERSECT produce a syntax error",
+ "body": "SQLite does not accept a parenthesized query as an operand of a set operation, but sqlglot writes one when the source query has it:\n\n```python\nimport sqlglot\nsqlglot.transpile(\"(SELECT DISTINCT a FROM t) EXCEPT (SELECT DISTINCT a FROM u)\", read=\"duckdb\", write=\"sqlite\")\n# ['(SELECT DISTINCT a FROM t) EXCEPT (SELECT DISTINCT a FROM u)']\n```\n\nRunning that on SQLite fails with `near \"(\": syntax error`. TPC-DS Q87 has this shape.\n\nThe generator already rewrites a parenthesized operand as `SELECT * FROM (...)` when `SET_OP_PARENTHESIZED_OPERANDS` is off (SQLite only), but only when the operand is itself a set operation. Expected output:\n\n```sql\nSELECT * FROM (SELECT DISTINCT a FROM t) EXCEPT SELECT * FROM (SELECT DISTINCT a FROM u)\n```\n\nSuggested fix: in `Generator.setop_sql`, change `isinstance(node.unnest(), exp.SetOperation)` to `isinstance(node.unnest(), exp.Query)`, with tests in `tests/dialects/test_sqlite.py`: https://github.com/BenchBox-dev/benchbox-sqlglot/commit/1d53fac835afd11e875ccda8cf036b238894474d. I checked the outputs on SQLite and compared rows with DuckDB for EXCEPT, INTERSECT, UNION and ORDER BY/LIMIT operands; the full test suite passes.\n\nI can't open a pull request here because the repository now accepts them only from collaborators, so the fix is linked above in case it helps. I found this while running BenchBox benchmarks. The issue and fix were drafted with Claude.",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9269",
+ "labels": [],
+ "created_at": "2026-11-19T20:44:39Z"
+}

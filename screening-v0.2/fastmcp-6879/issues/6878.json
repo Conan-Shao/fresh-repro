@@ -1,0 +1,42 @@
+{
+ "number": 6878,
+ "title": "Apps dev log crashes on unhashable JSON-RPC ids from the proxied upstream",
+ "body": "### What happened?\n\nThe Apps dev log crashes with `TypeError: unhashable type` when a proxied response carries a JSON-RPC `id` that isn't an int or string. `log_response` pops `id` straight into the request-timing dicts without the type guard its sibling `_remember_request` has, so any upstream JSON with `\"id\": {\"x\": 1}` or `\"id\": [\"a\"]` kills the logging call:\n\n- in the SSE path, the per-line `contextlib.suppress` only covers `JSONDecodeError`, so the `TypeError` escapes into the streaming response and truncates it for the browser;\n- in the non-SSE path, `_log_response_bytes` catches the `TypeError` but silently drops the whole response batch.\n\n### Example\n\n```python\nfrom fastmcp.cli.apps_dev_log import _MessageLog\n\nlog = _MessageLog()\nlog.log_request({\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"tools/call\"})\nlog.log_response({\"jsonrpc\": \"2.0\", \"id\": {\"x\": 1}, \"result\": {}})\n# TypeError: unhashable type: 'dict'\n```\n\nSame crash for `\"id\": [\"a\"]`. A garbled or hostile upstream response is all it takes — the id is never validated before being used as a dict key.\n\n### Environment\n\n- FastMCP `main` (2026-11-27), Windows, Python 3.14\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6878",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10091908550,
+   "node_id": "LA_kwDONWxnec8AAAACWYZNxg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/mcp%20apps",
+   "name": "mcp apps",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to MCP Apps - user-facing applications with frontend bundles served by MCP servers.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-27T17:34:44Z"
+}

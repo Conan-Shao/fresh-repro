@@ -1,0 +1,42 @@
+{
+ "number": 6920,
+ "title": "Client.read_skill() needs pyyaml, which fastmcp-slim[client] does not install",
+ "body": "### What happened?\n\nWith `pip install \"fastmcp-slim[client]\"`, `Client.read_skill()` fails with `ModuleNotFoundError: No module named 'yaml'`. `list_skills()` and `get_skill()` work on the same connection. [client-only-package.mdx](https://github.com/PrefectHQ/fastmcp/blob/fafcb73d3e0aaffafa197a443af96b01f08dd0ea/docs/clients/client-only-package.mdx) promises \"FastMCP's MCP client behavior\" and lists no skills under the full package, and [client.mdx](https://github.com/PrefectHQ/fastmcp/blob/fafcb73d3e0aaffafa197a443af96b01f08dd0ea/docs/clients/client.mdx) documents `read_skill()` as a client feature.\n\n`pyyaml` sits only in the `server` extra, and `Skill.from_files()` imports it. `from fastmcp import Skill` also carries no `SERVER_SUPPORT` install hint, unlike `FastMCP` and `Context`, so the slim client is meant to have it.\n\nExpected: `read_skill()` returns the `Skill`, as it does with `fastmcp` installed. My pick is to move `pyyaml` from `server` into the shared `mcp` extra. A client cannot read a skill without it. Does one more dependency fit the slim package?\n\n### Example Code\n\n```python\n# pip install \"fastmcp-slim[client]\"\nfrom fastmcp import Skill\n\nSkill.from_files({\"SKILL.md\": \"---\\nname: a\\ndescription: d\\n---\\nbody\\n\"})\n```\n\n```text\n  File \".../fastmcp/skills/skill.py\", line 235, in _initialize\n    from fastmcp.skills._snapshot import parse_frontmatter\n  File \".../fastmcp/skills/_snapshot.py\", line 10, in <module>\n    import yaml\nModuleNotFoundError: No module named 'yaml'\n```\n\n`await client.read_skill(\"skill://issue-triage/SKILL.md\")` raises the same error against the server from the Skills docs, right after `list_skills()` returned that URI.\n\n### Version Information\n\n```text\nfastmcp-slim: 4.2.6 (PyPI), and main at fafcb73d3 (v4.2.7a1 + 11)\nmcp: 2.3.0\nPython: 3.12.14\nOS: Linux\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6920",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-29T23:28:01Z"
+}

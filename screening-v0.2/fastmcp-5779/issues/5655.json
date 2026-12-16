@@ -1,0 +1,31 @@
+{
+ "number": 5655,
+ "title": "Client drops typed additional properties from structured tool results",
+ "body": "### What happened?\n\nWhen a tool returns a Pydantic model with named fields and typed extra fields, the server advertises the extra-field schema and sends the values correctly, but `Client.call_tool().data` silently drops the extra fields. The call succeeds and the values remain in `structured_content`.\n\nActual output:\n```text\n{'additionalProperties': {'type': 'integer'}, 'properties': {'name': {'type': 'string'}}, 'required': ['name'], 'type': 'object'}\n{'name': 'cache', 'hits': 12, 'misses': 3}\nRoot(name='cache')\nAttributeError: 'Root' object has no attribute 'hits'\n```\n\nExpected: `.data` should retain and hydrate `hits` and `misses` according to the advertised output schema. Mixed objects with `additionalProperties: true` already retain extra fields; schema-valued additional properties also work for dictionaries without named properties. The data loss occurs when named properties and schema-valued additional properties are combined. It also affects nested/list-wrapped results.\n\n🤖 Reproduction prepared with OpenAI Codex.\n\n### Example Code\n\n```Python\nimport asyncio\n\nfrom fastmcp import Client, FastMCP\nfrom pydantic import BaseModel, ConfigDict, Field\n\n\nclass Counters(BaseModel):\n    model_config = ConfigDict(extra=\"allow\")\n    __pydantic_extra__: dict[str, int] = Field(init=False)\n    name: str\n\n\nmcp = FastMCP(\"Counters\")\n\n\n@mcp.tool\nasync def get_counters() -> Counters:\n    return Counters(name=\"cache\", hits=12, misses=3)\n\n\nasync def main():\n    async with Client(mcp) as client:\n        tool = (await client.list_tools())[0]\n        result = await client.call_tool(\"get_counters\")\n\n    print(tool.output_schema)\n    print(result.structured_content)\n    print(result.data)\n    assert result.data.hits == 12\n    assert result.data.misses == 3\n\n\nasyncio.run(main())\n```\n\n### Version Information\n\n```Text\nFastMCP source main at e2fcc412001ff7414095c5dc282f94c70299a612\nPython 3.12.14; Linux x86_64\nPydantic 2.13.4; pydantic-core 2.46.4\nMCP 2.0.0; mcp-types 2.0.0\nReproduced entirely in memory.\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5655",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-10T10:06:42Z"
+}

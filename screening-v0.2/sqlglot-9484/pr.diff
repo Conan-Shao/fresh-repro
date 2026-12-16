@@ -1,0 +1,255 @@
+diff --git a/sqlglot/expressions/aggregate.py b/sqlglot/expressions/aggregate.py
+index 0e3dac18c2..45ecf26236 100644
+--- a/sqlglot/expressions/aggregate.py
++++ b/sqlglot/expressions/aggregate.py
+@@ -65,12 +65,12 @@ class ApproxTopSum(Expression, AggFunc):
+ 
+ 
+ class ArgMax(Expression, AggFunc):
+-    arg_types = {"this": True, "expression": True, "count": False}
++    arg_types = {"this": True, "expression": True, "count": False, "include_nulls": False}
+     _sql_names = ["ARG_MAX", "ARGMAX", "MAX_BY"]
+ 
+ 
+ class ArgMin(Expression, AggFunc):
+-    arg_types = {"this": True, "expression": True, "count": False}
++    arg_types = {"this": True, "expression": True, "count": False, "include_nulls": False}
+     _sql_names = ["ARG_MIN", "ARGMIN", "MIN_BY"]
+ 
+ 
+diff --git a/sqlglot/generators/duckdb.py b/sqlglot/generators/duckdb.py
+index 2bf0024014..190d14f730 100644
+--- a/sqlglot/generators/duckdb.py
++++ b/sqlglot/generators/duckdb.py
+@@ -1178,6 +1178,15 @@ def _day_navigation_sql(self: DuckDBGenerator, expression: exp.NextDay | exp.Pre
+     return self.sql(exp.cast(date_with_offset, exp.DType.DATE))
+ 
+ 
++def _arg_max_or_min_sql(self: DuckDBGenerator, expression: exp.ArgMax | exp.ArgMin) -> str:
++    if not expression.args.get("include_nulls"):
++        return self.function_fallback_sql(expression)
++
++    return self._arg_max_or_min_with_count_sql(expression) or self.func(
++        f"{expression.sql_name()}_NULL", expression.this, expression.expression
++    )
++
++
+ def _anyvalue_sql(self: DuckDBGenerator, expression: exp.AnyValue) -> str:
+     # Transform ANY_VALUE(expr HAVING MAX/MIN having_expr) to ARG_MAX_NULL/ARG_MIN_NULL
+     having = expression.this
+@@ -1471,13 +1480,16 @@ def _regr_val_sql(
+     )
+ 
+ 
++def _unwrap_aggregate_modifiers(expression: exp.Expr) -> exp.Expr:
++    while isinstance(expression, (exp.Window, exp.Filter)):
++        expression = expression.this
++    return expression
++
++
+ def _maybe_corr_null_to_false(
+     expression: exp.Filter | exp.Window | exp.Corr,
+ ) -> exp.Filter | exp.Window | exp.Corr | None:
+-    corr = expression
+-    while isinstance(corr, (exp.Window, exp.Filter)):
+-        corr = corr.this
+-
++    corr = _unwrap_aggregate_modifiers(expression)
+     if not isinstance(corr, exp.Corr) or not corr.args.get("null_on_zero_variance"):
+         return None
+ 
+@@ -1675,6 +1687,8 @@ class DuckDBGenerator(generator.Generator):
+         **generator.Generator.TRANSFORMS,
+         exp.AnyValue: _anyvalue_sql,
+         exp.ApproxDistinct: approx_count_distinct_sql,
++        exp.ArgMax: _arg_max_or_min_sql,
++        exp.ArgMin: _arg_max_or_min_sql,
+         exp.Boolnot: _boolnot_sql,
+         exp.Booland: _booland_sql,
+         exp.Boolor: _boolor_sql,
+@@ -5147,13 +5161,35 @@ def window_sql(self, expression: exp.Window) -> str:
+         ):
+             return self._corr_sql(expression)
+ 
+-        return super().window_sql(expression)
++        return self._arg_max_or_min_with_count_sql(expression) or super().window_sql(expression)
+ 
+     def filter_sql(self, expression: exp.Filter) -> str:
+         if isinstance(expression.this, exp.Corr):
+             return self._corr_sql(expression)
+ 
+-        return super().filter_sql(expression)
++        return self._arg_max_or_min_with_count_sql(expression) or super().filter_sql(expression)
++
++    def _arg_max_or_min_with_count_sql(self, expression: exp.Expr) -> str | None:
++        agg = _unwrap_aggregate_modifiers(expression)
++        if not (
++            isinstance(agg, (exp.ArgMax, exp.ArgMin))
++            and agg.args.get("count")
++            and agg.args.get("include_nulls")
++        ):
++            return None
++
++        # DuckDB's three-argument aggregate skips NULL values. Rank singleton lists
++        # so [NULL] participates, then unwrap them after any FILTER or OVER clause.
++        expression = expression.copy()
++        expression.comments = None
++        agg = _unwrap_aggregate_modifiers(expression)
++        value = agg.this
++        if isinstance(value, exp.Distinct):
++            value.set("expressions", [exp.array(value.expressions[0], copy=False)])
++        else:
++            agg.set("this", exp.array(value, copy=False))
++        agg.set("include_nulls", None)
++        return self.func("FLATTEN", expression)
+ 
+     def _corr_sql(
+         self,
+diff --git a/sqlglot/parser.py b/sqlglot/parser.py
+index 7eb5844acc..2426a0852f 100644
+--- a/sqlglot/parser.py
++++ b/sqlglot/parser.py
+@@ -103,6 +103,19 @@ def _parse_binary_range(self: Parser, this: exp.Expr | None) -> exp.Expr | None:
+     return _parse_binary_range
+ 
+ 
++def build_arg_max_or_min_with_nulls(
++    func: type[exp.ArgMax] | type[exp.ArgMin],
++) -> t.Callable[[BuilderArgs], exp.ArgMax | exp.ArgMin]:
++    return lambda args: func.from_arg_list(args).set_kwargs({"include_nulls": True})
++
++
++def parse_distinct_arg_functions(*names: str) -> dict[str, t.Callable]:
++    return {
++        name: lambda self, name=name: self.FUNCTIONS[name](self._parse_distinct_args())
++        for name in names
++    }
++
++
+ def build_logarithm(args: BuilderArgs, dialect: Dialect) -> exp.Func:
+     # Default argument order is base, expression
+     this = seq_get(args, 0)
+@@ -1606,14 +1619,7 @@ def _parse_partitioned_by_bucket_or_truncate(self) -> exp.Expr | None:
+     EXTRACT_FUNCTIONS: t.ClassVar[dict[str, t.Callable[[list], exp.Expr]]] = {}
+ 
+     FUNCTION_PARSERS: t.ClassVar[dict[str, t.Callable]] = {
+-        **{
+-            name: lambda self: self._parse_distinct_arg_function(exp.ArgMax)
+-            for name in exp.ArgMax.sql_names()
+-        },
+-        **{
+-            name: lambda self: self._parse_distinct_arg_function(exp.ArgMin)
+-            for name in exp.ArgMin.sql_names()
+-        },
++        **parse_distinct_arg_functions(*exp.ArgMax.sql_names(), *exp.ArgMin.sql_names()),
+         "CAST": lambda self: self._parse_cast(self.STRICT_CAST),
+         "CEIL": lambda self: self._parse_ceil_floor(exp.Ceil),
+         "CONVERT": lambda self: self._parse_convert(self.STRICT_CAST),
+@@ -10893,6 +10899,9 @@ def _parse_format_name(self) -> exp.Property:
+         )
+ 
+     def _parse_distinct_arg_function(self, func: type[F], distinct_index: int = 0) -> F:
++        return func.from_arg_list(self._parse_distinct_args(distinct_index))
++
++    def _parse_distinct_args(self, distinct_index: int = 0) -> list[exp.Expr | None]:
+         is_distinct = self._match(TokenType.DISTINCT)
+         if not is_distinct:
+             self._match(TokenType.ALL)
+@@ -10905,7 +10914,7 @@ def _parse_distinct_arg_function(self, func: type[F], distinct_index: int = 0) -
+         if is_distinct and target:
+             args[distinct_index] = self.expression(exp.Distinct(expressions=[target]))
+ 
+-        return func.from_arg_list(args)
++        return args
+ 
+     def _identifier_expression(
+         self, token: Token | None = None, quoted: bool | None = None
+diff --git a/sqlglot/parsers/duckdb.py b/sqlglot/parsers/duckdb.py
+index e7ce32ab0a..2bb6d26953 100644
+--- a/sqlglot/parsers/duckdb.py
++++ b/sqlglot/parsers/duckdb.py
+@@ -186,6 +186,8 @@ class DuckDBParser(parser.Parser):
+             lambda args: exp.ArrayDistinct(this=seq_get(args, 0), check_null=False),
+         ),
+         "ANY_VALUE": lambda args: exp.IgnoreNulls(this=exp.AnyValue.from_arg_list(args)),
++        "ARG_MAX_NULL": parser.build_arg_max_or_min_with_nulls(exp.ArgMax),
++        "ARG_MIN_NULL": parser.build_arg_max_or_min_with_nulls(exp.ArgMin),
+         "ARRAY_PREPEND": _build_array_prepend,
+         "ARRAY_REVERSE_SORT": _build_list_sort("ARRAY_REVERSE_SORT", desc=True),
+         "ARRAY_SORT": _build_list_sort("ARRAY_SORT"),
+@@ -287,6 +289,7 @@ class DuckDBParser(parser.Parser):
+         **dict.fromkeys(
+             ("GROUP_CONCAT", "LISTAGG", "STRINGAGG"), lambda self: self._parse_string_agg()
+         ),
++        **parser.parse_distinct_arg_functions("ARG_MAX_NULL", "ARG_MIN_NULL"),
+         "APPROX_QUANTILE": lambda self: self._parse_distinct_arg_function(exp.ApproxQuantile),
+         "MAX": lambda self: self._parse_min_max(exp.Max),
+         "MIN": lambda self: self._parse_min_max(exp.Min),
+diff --git a/sqlglot/parsers/snowflake.py b/sqlglot/parsers/snowflake.py
+index 1dbf3c3b98..2324ddd569 100644
+--- a/sqlglot/parsers/snowflake.py
++++ b/sqlglot/parsers/snowflake.py
+@@ -585,6 +585,8 @@ class SnowflakeParser(parser.Parser):
+             case_insensitive=True,
+             integer_scale=True,
+         ),
++        "MAX_BY": parser.build_arg_max_or_min_with_nulls(exp.ArgMax),
++        "MIN_BY": parser.build_arg_max_or_min_with_nulls(exp.ArgMin),
+         "MD5_HEX": exp.MD5.from_arg_list,
+         "MD5_BINARY": exp.MD5Digest.from_arg_list,
+         "MD5_NUMBER_LOWER64": exp.MD5NumberLower64.from_arg_list,
+diff --git a/tests/dialects/test_duckdb.py b/tests/dialects/test_duckdb.py
+index de4e37a989..bba18f3b20 100644
+--- a/tests/dialects/test_duckdb.py
++++ b/tests/dialects/test_duckdb.py
+@@ -171,6 +171,11 @@ def test_binary_strposition_start(self):
+                     "COALESCE(OCTET_LENGTH(t.haystack), 0) + 1) - 1), 0) END FROM t",
+                 )
+ 
++    def test_arg_min_max(self):
++        for name in ("MIN", "MAX"):
++            self.validate_identity(f"ARG_{name}_NULL(DISTINCT v, ts)")
++            self.validate_identity(f"{name}_BY(v, ts)", f"ARG_{name}(v, ts)")
++
+     def test_min_max(self):
+         for name, func in (("MIN", exp.Min), ("MAX", exp.Max)):
+             with self.subTest(name=name):
+diff --git a/tests/dialects/test_snowflake.py b/tests/dialects/test_snowflake.py
+index 38e05502ae..0659757f40 100644
+--- a/tests/dialects/test_snowflake.py
++++ b/tests/dialects/test_snowflake.py
+@@ -6789,20 +6789,22 @@ def test_max_by_min_by(self):
+             with self.subTest(f"Checking  count arg of {node.sql('snowflake')}"):
+                 self.assertIsNotNone(node.args.get("count"))
+ 
++        rows = " FROM (SELECT NULL AS v, 2 AS ts UNION ALL SELECT 'old', 1) AS t"
++        scalar = "SELECT MAX_BY(v, ts), MIN_BY(v, -ts)" + rows
++        duckdb_scalar = "SELECT ARG_MAX_NULL(v, ts), ARG_MIN_NULL(v, -ts)" + rows
+         self.validate_all(
+-            "SELECT MAX_BY(a, b) FROM t",
+-            write={
+-                "snowflake": "SELECT MAX_BY(a, b) FROM t",
+-                "duckdb": "SELECT ARG_MAX(a, b) FROM t",
+-            },
+-        )
+-        self.validate_all(
+-            "SELECT MIN_BY(a, b) FROM t",
+-            write={
+-                "snowflake": "SELECT MIN_BY(a, b) FROM t",
+-                "duckdb": "SELECT ARG_MIN(a, b) FROM t",
+-            },
++            scalar,
++            read={"duckdb": duckdb_scalar},
++            write={"snowflake": scalar, "duckdb": duckdb_scalar},
+         )
++        for over in ("", " OVER ()"):
++            self.validate_all(
++                f"SELECT MAX_BY(v, ts, 2){over}, MIN_BY(DISTINCT v, -ts, 2){over}" + rows,
++                write={
++                    "duckdb": f"SELECT FLATTEN(ARG_MAX([v], ts, 2){over}), "
++                    f"FLATTEN(ARG_MIN(DISTINCT [v], -ts, 2){over})" + rows,
++                },
++            )
+ 
+     def test_create_view_copy_grants(self):
+         # for normal views, 'COPY GRANTS' goes *after* the column list. ref: https://docs.snowflake.com/en/sql-reference/sql/create-view#syntax

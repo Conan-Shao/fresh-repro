@@ -1,0 +1,31 @@
+{
+ "number": 4907,
+ "title": "Client .data returns bytes and Path as strings; other complex types hydrate",
+ "body": "### What happened?\n\nA tool annotated with `bytes` or `Path` returns those values to the client as raw strings instead of Python objects. `datetime`, `date`, `time`, `timedelta` and `UUID` on the same model hydrate correctly, so a result object ends up with real Python types next to a `str` that should have been `bytes` or `Path`.\n\nThe server's output schema carries the distinction — it emits `\"format\": \"binary\"` for `bytes` and `\"format\": \"path\"` for `Path` — but `FORMAT_TYPES` in `json_schema_type.py` maps neither, so `_create_string_type` falls back to `str`.\n\n### Example Code\n\n```python\nimport asyncio\nfrom pathlib import Path\n\nfrom pydantic import BaseModel\n\nfrom fastmcp import Client, FastMCP\n\n\nclass Reading(BaseModel):\n    data: bytes\n    path: Path\n\n\nmcp = FastMCP()\n\n\n@mcp.tool\ndef get() -> Reading:\n    return Reading(data=b\"\\x00\\x01\", path=Path(\"/tmp/foo.txt\"))\n\n\nasync def demo():\n    async with Client(mcp) as client:\n        data = (await client.call_tool(\"get\")).data\n        for field in Reading.model_fields:\n            value = getattr(data, field)\n            print(f\"{field:<6} {type(value).__name__:<10} {value!r}\")\n\n\nif __name__ == \"__main__\":\n    asyncio.run(demo())\n```\n\nActual:\n\n```\ndata   str        '\\x00\\x01'\npath   str        '/tmp/foo.txt'\n```\n\nExpected `data` to come back as `bytes` and `path` as `Path`, the way the other complex types do.\n\n### Version Information\n\nFastMCP version: 3.4.7 / main\nMCP version: 2.0.0\nPython version: 3.12\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/4907",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-08-26T16:38:50Z"
+}

@@ -1,0 +1,243 @@
+diff --git a/fastmcp_slim/fastmcp/utilities/openapi/parser.py b/fastmcp_slim/fastmcp/utilities/openapi/parser.py
+index d3b842d8ff..86da339fc6 100644
+--- a/fastmcp_slim/fastmcp/utilities/openapi/parser.py
++++ b/fastmcp_slim/fastmcp/utilities/openapi/parser.py
+@@ -39,6 +39,7 @@
+     _discriminator_target_name,
+     _ref_component_name,
+     _replace_ref_with_defs,
++    _with_implicit_discriminator_mappings,
+ )
+ 
+ logger = get_logger(__name__)
+@@ -144,6 +145,9 @@ def __init__(
+         self.operation_cls = operation_cls
+         self.path_item_cls = path_item_cls
+         self.openapi_version = openapi_version
++        # Discriminators of component schemas whose implicit mapping was spelled
++        # out by parse(); applied to schemas inlined from a top-level $ref.
++        self._completed_discriminators: dict[str, dict[str, Any]] = {}
+ 
+     def _convert_to_parameter_location(self, param_in: str) -> ParameterLocation:
+         """Convert string parameter location to our ParameterLocation type."""
+@@ -234,6 +238,21 @@ def _extract_schema_as_dict(self, schema_obj: Any) -> JsonSchema:
+             # Convert refs from OpenAPI format to JSON Schema format using recursive approach
+ 
+             result = _replace_ref_with_defs(result)
++
++            # A top-level $ref is inlined, so the component's name is gone by
++            # the time its discriminator is flattened; carry over the mapping
++            # parse() spelled out for it. Only a ref to the whole component
++            # qualifies; one into it (`.../Pet/properties/x`) is a subschema.
++            if (
++                isinstance(schema_obj, self.reference_cls)
++                and isinstance(schema_obj.ref, str)
++                and schema_obj.ref.startswith("#/components/schemas/")
++                and schema_obj.ref.count("/") == 3
++            ):
++                name = _ref_component_name(schema_obj.ref)
++                completed = self._completed_discriminators.get(name or "")
++                if completed is not None and "discriminator" in result:
++                    result = {**result, "discriminator": completed}
+             return result
+         except ValueError as e:
+             # Re-raise ValueError for external reference errors and other validation issues
+@@ -776,6 +795,13 @@ def parse(self) -> list[HTTPRoute]:
+             for name, schema in schema_definitions.items():
+                 if isinstance(schema, dict):
+                     schema_definitions[name] = _replace_ref_with_defs(schema)
++            completed = _with_implicit_discriminator_mappings(schema_definitions)
++            self._completed_discriminators = {
++                name: schema["discriminator"]
++                for name, schema in completed.items()
++                if schema is not schema_definitions[name]
++            }
++            schema_definitions = completed
+ 
+         # Process paths and operations
+         for path_str, path_item_obj in self.openapi.paths.items():
+diff --git a/fastmcp_slim/fastmcp/utilities/openapi/schemas.py b/fastmcp_slim/fastmcp/utilities/openapi/schemas.py
+index 346ddfe5e4..fbc290627a 100644
+--- a/fastmcp_slim/fastmcp/utilities/openapi/schemas.py
++++ b/fastmcp_slim/fastmcp/utilities/openapi/schemas.py
+@@ -452,6 +452,63 @@ def _discriminator_target_name(target: str) -> str | None:
+     return target or None
+ 
+ 
++def _with_implicit_discriminator_mappings(
++    schema_defs: dict[str, Any],
++) -> dict[str, Any]:
++    """Spell out the implicit ``discriminator.mapping`` of each component schema.
++
++    ``mapping`` is optional: a component that composes a discriminated parent
++    through ``allOf`` is selected by its own schema name (``petType: Dog``
++    means ``#/components/schemas/Dog``). Writing those entries into the mapping
++    lets every later step treat implicit and explicit mappings alike. Explicit
++    entries win, and a schema an explicit entry already targets gets no second
++    implicit value.
++    """
++    children: dict[str, list[str]] = {}
++    for name, def_schema in schema_defs.items():
++        members = def_schema.get("allOf") if isinstance(def_schema, dict) else None
++        if not isinstance(members, list):
++            continue
++        for member in members:
++            ref = member.get("$ref") if isinstance(member, dict) else None
++            parent = _discriminator_target_name(ref) if isinstance(ref, str) else None
++            if parent and parent != name and name not in children.get(parent, []):
++                children.setdefault(parent, []).append(name)
++
++    completed = dict(schema_defs)
++    for parent, child_names in children.items():
++        parent_schema = schema_defs.get(parent)
++        if not isinstance(parent_schema, dict):
++            continue
++        discriminator = parent_schema.get("discriminator")
++        if not isinstance(discriminator, dict) or not isinstance(
++            discriminator.get("propertyName"), str
++        ):
++            continue
++        explicit = discriminator.get("mapping")
++        if explicit is None:
++            explicit = {}
++        elif not isinstance(explicit, dict):
++            continue
++        targeted = {
++            _discriminator_target_name(target)
++            for target in explicit.values()
++            if isinstance(target, str)
++        }
++        implicit = {
++            child: f"#/components/schemas/{child}"
++            for child in child_names
++            if child not in explicit and child not in targeted
++        }
++        if not implicit:
++            continue
++        completed[parent] = {
++            **parent_schema,
++            "discriminator": {**discriminator, "mapping": {**explicit, **implicit}},
++        }
++    return completed
++
++
+ def _flatten_discriminator_subtypes(
+     schema: dict[str, Any],
+     schema_defs: dict[str, Any],
+diff --git a/tests/server/providers/openapi/test_openapi_discriminator.py b/tests/server/providers/openapi/test_openapi_discriminator.py
+index d40da818a8..453872c1e8 100644
+--- a/tests/server/providers/openapi/test_openapi_discriminator.py
++++ b/tests/server/providers/openapi/test_openapi_discriminator.py
+@@ -213,10 +213,16 @@ async def test_discriminator_keyword_is_dropped(self):
+         ],
+     )
+     async def test_unresolvable_mapping_is_ignored(self, mapping: dict[str, str]):
+-        """An unusable mapping leaves the parent schema as it was."""
++        """An unusable mapping entry is skipped, not advertised as a tag.
++
++        Cat and Dog compose Pet, so they are still reachable by their implicit
++        schema-name values.
++        """
+         schema = await tool_schema(discriminator_spec(mapping=mapping))
+ 
+-        assert set(schema["properties"]) == {"petType"}
++        description = schema["properties"]["petType"]["description"]
++        assert "'cat'" not in description
++        assert "Accepted values: 'Cat', 'Dog'." in description
+ 
+     async def test_bare_schema_name_mapping_resolves(self):
+         """Mapping values may be schema names, not just references."""
+@@ -395,3 +401,93 @@ async def test_self_referencing_parent_keeps_subtypes_exact(self):
+         }
+         assert defs["Cat"]["allOf"][0] == {"$ref": "#/$defs/PetBase"}
+         assert set(defs["PetBase"]["properties"]) == {"petType", "parent"}
++
++
++def implicit_mapping_spec(body_ref: str = "Pet") -> dict[str, Any]:
++    """The spec's Pet example: no `mapping`, so schema names are the values."""
++    spec = discriminator_spec(body_ref=body_ref)
++    del spec["components"]["schemas"]["Pet"]["discriminator"]["mapping"]
++    return spec
++
++
++class TestImplicitDiscriminatorMapping:
++    """Without `mapping`, subtypes composing the parent are named by schema."""
++
++    async def test_subtype_fields_are_advertised(self):
++        schema = await tool_schema(implicit_mapping_spec())
++
++        assert set(schema["properties"]) == {"petType", "meowVolume", "packSize"}
++        assert schema["required"] == ["petType"]
++        description = schema["properties"]["petType"]["description"]
++        assert "'Cat' uses meowVolume" in description
++        assert "'Dog' uses packSize" in description
++
++    async def test_selected_variant_field_reaches_the_request_body(self):
++        received: dict[str, object] = {}
++
++        def handler(request):
++            received["body"] = json.loads(request.content)
++            return httpx2.Response(200, json={"ok": True})
++
++        async with httpx2.AsyncClient(
++            transport=httpx2.MockTransport(handler),
++            base_url="https://api.example.com",
++        ) as client:
++            server = create_openapi_server(implicit_mapping_spec(), client)
++            async with Client(server) as mcp_client:
++                await mcp_client.call_tool(
++                    "create_pet", {"petType": "Dog", "packSize": 3}
++                )
++
++        assert received["body"] == {"petType": "Dog", "packSize": 3}
++
++    async def test_nested_parent_is_flattened(self):
++        spec = nested_discriminator_spec()
++        del spec["components"]["schemas"]["Pet"]["discriminator"]["mapping"]
++
++        schema = await tool_schema(spec)
++
++        pet = schema["properties"]["pet"]
++        assert set(pet["properties"]) == {"petType", "meowVolume", "packSize"}
++
++    async def test_partial_mapping_keeps_explicit_entries(self):
++        """Explicit entries win; unmapped subtypes fall back to their names."""
++        schema = await tool_schema(
++            discriminator_spec(mapping={"cat": "#/components/schemas/Cat"})
++        )
++
++        description = schema["properties"]["petType"]["description"]
++        assert "'cat' uses meowVolume" in description
++        assert "'Dog' uses packSize" in description
++        assert "'Cat'" not in description
++
++    async def test_subtype_body_is_unaffected(self):
++        schema = await tool_schema(implicit_mapping_spec(body_ref="Cat"))
++
++        assert set(schema["properties"]) == {"petType", "meowVolume"}
++
++    async def test_subschema_ref_keeps_its_own_discriminator(self):
++        """A ref into a component keeps the subschema's discriminator."""
++        spec = implicit_mapping_spec(body_ref="Pet/properties/payload")
++        schemas = spec["components"]["schemas"]
++        schemas["Pet"]["properties"]["payload"] = {
++            "type": "object",
++            "properties": {"kind": {"type": "string"}},
++            "required": ["kind"],
++            "discriminator": {
++                "propertyName": "kind",
++                "mapping": {"box": "#/components/schemas/Box"},
++            },
++        }
++        schemas["Box"] = {
++            "type": "object",
++            "properties": {
++                "kind": {"type": "string"},
++                "width": {"type": "integer"},
++            },
++        }
++
++        schema = await tool_schema(spec)
++
++        assert set(schema["properties"]) == {"kind", "width"}
++        assert "'box' uses width" in schema["properties"]["kind"]["description"]

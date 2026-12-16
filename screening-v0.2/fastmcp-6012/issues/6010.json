@@ -1,0 +1,31 @@
+{
+ "number": 6010,
+ "title": "fastmcp call: JSON in key=value args is passed as a string for unions without a string branch, and null is rejected",
+ "body": "### What happened?\n\n`fastmcp call` with `key=value` arguments doesn't parse JSON for parameters whose type is a union with no string branch, so the tool receives the raw string and fails validation. Passing `null` to a nullable non-string parameter is rejected by the CLI itself. The same calls work with `--input-json`.\n\nThis follows https://github.com/PrefectHQ/fastmcp/issues/5594 (fixed for `X | None` in https://github.com/PrefectHQ/fastmcp/pull/5616), which intentionally left ambiguous unions like `int | str` alone. These cases have only one valid reading:\n\n```\n$ fastmcp call repro.py total 'v=[1, 2]'\nError: 2 validation errors for call[total]\nv.list[int]\n  Input should be a valid list [type=list_type, input_value='[1, 2]', input_type=str]\n\n$ fastmcp call repro.py describe 'pet={\"kind\": \"dog\", \"good\": true}'\nError: 1 validation error for call[describe]\npet\n  Input should be a valid dictionary or object to extract fields from [type=model_attributes_type, input_value='{\"kind\": \"dog\", \"good\": true}', input_type=str]\n\n$ fastmcp call repro.py maybe n=null\nError: Argument n: Expected integer, got 'null'\n\n$ fastmcp call repro.py total --input-json '{\"v\": [1, 2]}'\n{\n  \"result\": 3\n}\n```\n\nExpected: `v=[1, 2]` gives 3, `pet=...` is parsed as a `Dog`, and `n=null` passes `None`.\n\n### Example Code\n\n```Python\nfrom typing import Annotated, Literal\n\nfrom pydantic import BaseModel, Field\n\nfrom fastmcp import FastMCP\n\nmcp = FastMCP(\"repro\")\n\n\nclass Cat(BaseModel):\n    kind: Literal[\"cat\"] = \"cat\"\n    lives: int\n\n\nclass Dog(BaseModel):\n    kind: Literal[\"dog\"] = \"dog\"\n    good: bool\n\n\n@mcp.tool\ndef total(v: int | list[int]) -> int:\n    return v if isinstance(v, int) else sum(v)\n\n\n@mcp.tool\ndef describe(pet: Annotated[Cat | Dog, Field(discriminator=\"kind\")]) -> str:\n    return repr(pet)\n\n\n@mcp.tool\ndef maybe(n: int | None = 5) -> str:\n    return repr(n)\n```\n\n### Version Information\n\n```Text\nFastMCP version:                      4.1.4.dev22+6d665f0f\nMCP version:                                         2.2.0\nPython version:                                    3.12.15\nPlatform:                        Windows-11-10.0.26300-SP0\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6010",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-25T03:24:47Z"
+}

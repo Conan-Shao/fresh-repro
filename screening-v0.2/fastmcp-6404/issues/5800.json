@@ -1,0 +1,42 @@
+{
+ "number": 5800,
+ "title": "[Bug] POST /revoke with a FastMCP access token is a silent no-op (ownership gate never matches)",
+ "body": "## Summary\n\nWith `OAuthProxy`, a client that obtained a FastMCP access token via the token endpoint cannot revoke it: `POST /revoke` returns `200` but is a silent no-op — the revocation request is never forwarded to the upstream IdP, and the token remains valid until its `exp`.\n\nThe cause is a client-id mismatch in `load_access_token` (`fastmcp_slim/fastmcp/server/auth/oauth_proxy/proxy.py:2350`). The returned `AccessToken` carries the upstream `TokenVerifier`'s `client_id` — the upstream IdP's app id, derived from upstream claims (`providers/jwt.py:568-573`) — while the SDK `RevocationHandler` ownership gate (`mcp/server/auth/handlers/revoke.py`) compares it against the MCP client's DCR `client_id` embedded in the verified FastMCP JWT. Those two values can never be equal, so the gate rejects every FastMCP-token revocation as \"not this client's token\" and drops it silently. The ID-JAG and refresh-token branches already stamp the DCR `client_id` onto their returned tokens; only the access-token branch does not.\n\nConcretely: a stolen or leaked FastMCP access token cannot be revoked by its owner even with correct DCR credentials, and RFC 7009's \"the authorization server responds with HTTP 200 ... even if the token is already invalid\" shape is preserved only by accident — nothing is ever actually revoked.\n\n## Repro\n\nRun against an `OAuthProxy` backed by a test upstream IdP (in-process, using the repo's own OAuthProxy test fixtures):\n\n1. DCR-register a client, complete the auth code flow, obtain access + refresh tokens.\n2. `POST /revoke` with the FastMCP access token and the client's credentials.\n3. Observe: response `200`, **no request reaches the upstream `/revoke` endpoint** (the upstream mock never matches), and introspecting the token afterwards still says active.\n\nUnit-level view of the mismatch (both values taken from the same proxy instance):\n\n```python\n# fastmcp_token = access token minted by the proxy for a DCR client\naccess = await proxy.load_access_token(fastmcp_token)\nprint(access.client_id)\n# -> 'https://upstream-idp.example/app'   (upstream-derived app id)\n\npayload = proxy.jwt_issuer.verify_token(fastmcp_token)  # the verified FastMCP JWT (sync; raises on invalid tokens)\nprint(payload[\"client_id\"])\n# -> 'dcr-client'                          (what the SDK revocation gate compares against\n#                                           and what the client actually presents)\n```\n\nAssertion captured from the regression run on current `main` (commit `7f3c53e`):\n\n```\nAssertionError: assert 'https://upst...p.example/app' == 'dcr-client'\n\n  - dcr-client\n  + https://upstream-idp.example/app\n```\n\n(and from the e2e run: `AssertionError: The following responses are mocked but not requested: - Match POST request on https://idp.example.com/revoke` — the upstream revocation endpoint was never called.)\n\nStamping the DCR `client_id` from the verified FastMCP JWT onto the returned `AccessToken` at the shared return point (a non-mutating `model_copy(update=...)`, mirroring the ID-JAG/refresh branches) lets the ownership gate match, and the upstream access token is then actually POSTed to the upstream revocation endpoint (`{\"token\": [\"upstream-access-token\"]}`), with the FastMCP token invalidated afterwards. `OIDCProxy` inherits the same code path.\n\n\n<!-- oss-candidate:4fb3b6df60076dcb74c1aba1 -->",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5800",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11760309236,
+   "node_id": "LA_kwDONWxnec8AAAACvPgT9A",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/high-priority",
+   "name": "high-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-17T23:19:34Z"
+}

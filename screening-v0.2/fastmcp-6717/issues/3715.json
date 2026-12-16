@@ -1,0 +1,31 @@
+{
+ "number": 3715,
+ "title": "set_sampling_callback and set_elicitation_callback don't update live session",
+ "body": "## Description\n\n`set_sampling_callback` and `set_elicitation_callback` on `Client` only update `_session_kwargs` without touching the live `ClientSession`. This means changes made while connected won't take effect until reconnect — the same bug that `set_roots` had before #3714.\n\n## Context\n\nIdentified during review of #3714 (fix for #326). The `set_roots` fix was scoped to roots only; these sibling methods need the same treatment.\n\n## Proposed approach\n\nApply the same pattern used in `set_roots`: after updating `_session_kwargs`, check `is_connected()` and mutate the live session's private callback attribute (`_sampling_callback` / `_elicitation_callback`). Since these methods are not called from `__init__`, they don't need the `hasattr(self, '_session_state')` guard.\n\nNote: `_sampling_callback` and `_elicitation_callback` are private attributes on the upstream MCP SDK's `ClientSession` — same fragility caveat as `_list_roots_callback`.\n\n## Files\n\n- `src/fastmcp/client/client.py` — `set_sampling_callback`, `set_elicitation_callback`\n- Tests needed for both methods",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/3715",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-03-30T21:56:16Z"
+}

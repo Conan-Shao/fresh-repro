@@ -1,0 +1,20 @@
+{
+ "number": 5835,
+ "title": "[Bug] Aliased prompt arguments are advertised by name but can never be rendered",
+ "body": "## Summary\n\nA prompt whose signature uses a Pydantic field alias is unusable through `prompts/get`. `FunctionPrompt` builds its advertised `PromptArgument` list from the Pydantic call schema, so `Annotated[int, Field(alias=\"X\")]` is listed as argument `X`. But `render()` then filters incoming kwargs against `inspect.signature(self.fn)`'s Python parameter names, silently dropping `X` before validation: calling with `{\"X\": \"5\"}` raises `PromptError` (`X Missing required argument`, with `input_value={}`), and calling with `{\"x\": \"5\"}` fails the required check (`Missing required arguments: {'X'}`). The same alias works on a tool input schema because tools validate directly against the call schema without that signature filter.\n\n## Reproduction (current `main` adf90b66, offline)\n\n```python\nfrom typing import Annotated\nfrom pydantic import Field\nfrom fastmcp import FastMCP\nfrom fastmcp.prompts import Prompt\n\nmcp = FastMCP(\"repro\")\n\n@mcp.prompt\ndef greet(name: Annotated[int, Field(alias=\"X\")]) -> str:\n    return f\"got {name}\"\n```\n\nObserved: advertised arguments `[('X', True)]`; `Prompt.from_function(greet).render({\"X\": \"5\"})` raises `PromptError: 1 validation error for call[greet] / X / Missing required argument` (input `{}` after the alias was dropped); `render({\"x\": \"5\"})` raises `ValueError: Missing required arguments: {'X'}`. Through `client.get_prompt` both variants fail with `MCPError`. An equivalent tool with the same annotation accepts `{\"X\": 5}` and returns 5.\n\nExpected: a prompt advertising `X` renders successfully when the client sends `{\"X\": \"5\"}`, returning `got 5` just like the tool.\n\n## Suggested fix\n\nPreserve an advertised-name → Python-name mapping (from `validation_alias`/`alias` metadata) when constructing the prompt, accept advertised aliases in the render security filter, and resolve aliases for annotation lookup while keeping the wire key expected by the call adapter. Injected `Context`/`Depends` parameters must remain excluded.\n\n## Tests\n\nA fix with six regression tests is ready (alias and validation_alias advertised + renderable, aliased non-string argument, client.get_prompt, alias with an injected parameter, ordinary-prompt control). I'll open the linked PR with the red/green evidence.\n\n\n<!-- oss-candidate:4ac635e682565e75489b805d -->",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5835",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T09:21:10Z"
+}

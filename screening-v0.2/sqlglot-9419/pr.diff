@@ -1,0 +1,289 @@
+diff --git a/sqlglot/generators/sqlite.py b/sqlglot/generators/sqlite.py
+index 4636b52f6b..7195c28ba2 100644
+--- a/sqlglot/generators/sqlite.py
++++ b/sqlglot/generators/sqlite.py
+@@ -100,6 +100,46 @@ def _generated_to_auto_increment(expression: exp.Expr) -> exp.Expr:
+     return expression
+ 
+ 
++def _date_delta_operands(expression: exp.Expr) -> tuple[exp.Expr, exp.Expr] | None:
++    if isinstance(expression, (exp.DateAdd, exp.DateSub)):
++        return expression.this, expression.expression
++    if isinstance(expression, (exp.Add, exp.Sub)):
++        base, interval = expression.left, expression.right
++        if (
++            isinstance(expression, exp.Add)
++            and isinstance(base, exp.Interval)
++            and not isinstance(interval, exp.Interval)
++        ):
++            base, interval = interval, base
++        if isinstance(interval, exp.Interval) and interval.unit:
++            return base, interval
++    return None
++
++
++def _uncast_timestamp(expression: exp.Expr) -> exp.Expr:
++    expression = expression.unnest()
++    while isinstance(expression, exp.Cast) and expression.is_type(*DATETIME_TYPES):
++        if expression.to.expressions:
++            precision = expression.to.expressions[0].this
++            # SQLite date functions preserve milliseconds. A coarser cast can change the comparison.
++            if (
++                not isinstance(precision, exp.Literal)
++                or not precision.is_int
++                or int(precision.to_py()) < 3
++            ):
++                break
++        expression = expression.this.unnest()
++    return expression
++
++
++def _comparison_sql(op: str) -> t.Callable[[SQLiteGenerator, exp.Binary], str]:
++    def _sql(self: SQLiteGenerator, expression: exp.Binary) -> str:
++        self._coerce_date_comparison(expression.left, expression.right)
++        return self.binary(expression, op)
++
++    return _sql
++
++
+ def _is_sqlite_aggregate(func: exp.AggFunc) -> bool:
+     # SQLite's MIN and MAX are scalar when called with multiple arguments.
+     return not isinstance(func, (exp.Min, exp.Max)) or (
+@@ -171,12 +211,6 @@ class SQLiteGenerator(generator.Generator):
+         exp.DType.VARBINARY: "BLOB",
+     }
+ 
+-    def nullsafeeq_sql(self, expression: exp.NullSafeEQ) -> str:
+-        return self.binary(expression, "IS")
+-
+-    def nullsafeneq_sql(self, expression: exp.NullSafeNEQ) -> str:
+-        return self.binary(expression, "IS NOT")
+-
+     TOKEN_MAPPING = {
+         TokenType.AUTO_INCREMENT: "AUTOINCREMENT",
+     }
+@@ -193,6 +227,9 @@ def nullsafeneq_sql(self, expression: exp.NullSafeNEQ) -> str:
+         exp.CurrentVersion: lambda *_: "SQLITE_VERSION()",
+         exp.ColumnDef: transforms.preprocess([_generated_to_auto_increment]),
+         exp.DateStrToDate: lambda self, e: self.sql(e, "this"),
++        exp.EQ: _comparison_sql("="),
++        exp.GT: _comparison_sql(">"),
++        exp.GTE: _comparison_sql(">="),
+         exp.If: rename_func("IIF"),
+         exp.ILike: no_ilike_sql,
+         exp.JSONArrayAgg: unsupported_args("order", "null_handling", "return_type", "strict")(
+@@ -204,6 +241,11 @@ def nullsafeneq_sql(self, expression: exp.NullSafeNEQ) -> str:
+         ),
+         exp.LogicalOr: rename_func("MAX"),
+         exp.LogicalAnd: rename_func("MIN"),
++        exp.LT: _comparison_sql("<"),
++        exp.LTE: _comparison_sql("<="),
++        exp.NEQ: _comparison_sql("<>"),
++        exp.NullSafeEQ: _comparison_sql("IS"),
++        exp.NullSafeNEQ: _comparison_sql("IS NOT"),
+         exp.Pivot: no_pivot_sql,
+         exp.RegexpLike: lambda self, e: self.binary(e, "REGEXP"),
+         exp.Select: transforms.preprocess(
+@@ -368,33 +410,7 @@ def dateadd_sql(self, expression: exp.DateAdd) -> str:
+         return self._date_delta_sql(expression, expression.this, expression.expression)
+ 
+     def _date_delta_sql(self, expression: exp.Expr, base: exp.Expr, modifier: exp.Expr) -> str:
+-        unit = expression.args.get("unit")
+-        # An INTERVAL amount carries its own unit, e.g. DATE_ADD(d, INTERVAL 1 DAY);
+-        # unwrap it so the unit is not left inside the quoted modifier string.
+-        if isinstance(modifier, exp.Interval):
+-            unit = unit or modifier.unit
+-            modifier = modifier.this
+-
+-        if isinstance(expression, (exp.Sub, exp.DateSub)):
+-            modifier = self._negate_date_modifier(modifier)
+-
+-        # Plural units (e.g. Postgres INTERVAL '2 hours') are valid SQLite modifiers
+-        unit_name = unit.name.upper().removesuffix("S") if unit else ""
+-        if unit_name == "WEEK":
+-            modifier = modifier * 7
+-            unit = exp.var("DAY")
+-        elif unit_name == "QUARTER":
+-            modifier = modifier * 3
+-            unit = exp.var("MONTH")
+-
+-        floor = None
+-        if unit_name in ("MONTH", "QUARTER", "YEAR"):
+-            # SQLite otherwise rolls overflowing days into the following month.
+-            if self.dialect.version >= (3, 46):
+-                floor = "'floor'"
+-            else:
+-                self.unsupported("Clamping month-end interval arithmetic requires SQLite 3.46+")
+-
++        unit_name, modifiers = self._date_modifiers(expression, modifier)
+         # DATE + INTERVAL can return DATE or TIMESTAMP depending on the source dialect.
+         if expression.is_type(exp.DType.DATE, exp.DType.DATE32):
+             func = "DATE"
+@@ -418,6 +434,30 @@ def _date_delta_sql(self, expression: exp.Expr, base: exp.Expr, modifier: exp.Ex
+                 )
+             func = "DATE"
+ 
++        return self.func(func, base, *modifiers)
++
++    def _date_modifiers(
++        self, expression: exp.Expr, modifier: exp.Expr
++    ) -> tuple[str, list[exp.Expr]]:
++        unit = expression.args.get("unit")
++        # An INTERVAL amount carries its own unit, e.g. DATE_ADD(d, INTERVAL 1 DAY);
++        # unwrap it so the unit is not left inside the quoted modifier string.
++        if isinstance(modifier, exp.Interval):
++            unit = unit or modifier.unit
++            modifier = modifier.this
++
++        if isinstance(expression, (exp.Sub, exp.DateSub)):
++            modifier = self._negate_date_modifier(modifier)
++
++        # Plural units (e.g. Postgres INTERVAL '2 hours') are valid SQLite modifiers
++        unit_name = unit.name.upper().removesuffix("S") if unit else ""
++        if unit_name == "WEEK":
++            modifier = modifier * 7
++            unit = exp.var("DAY")
++        elif unit_name == "QUARTER":
++            modifier = modifier * 3
++            unit = exp.var("MONTH")
++
+         modifier = modifier.unnest()
+         if (
+             unit
+@@ -431,22 +471,25 @@ def _date_delta_sql(self, expression: exp.Expr, base: exp.Expr, modifier: exp.Ex
+         else:
+             value = modifier.name if modifier.is_string else self.sql(modifier)
+             modifier = exp.Literal.string(f"{value} {unit.name}" if unit else value)
+-        return self.func(func, base, modifier, floor)
++        modifiers: list[exp.Expr] = [modifier]
++        if unit_name in ("MONTH", "QUARTER", "YEAR"):
++            # SQLite otherwise rolls overflowing days into the following month.
++            if self.dialect.version >= (3, 46):
++                modifiers.append(exp.Literal.string("floor"))
++            else:
++                self.unsupported("Clamping month-end interval arithmetic requires SQLite 3.46+")
++        return unit_name, modifiers
+ 
+-    # SQLite has no INTERVAL type, so `x +/- INTERVAL n unit` uses date modifiers.
+-    # Intervals without a unit (e.g. Postgres INTERVAL '1 day 2 hours') are left as is.
+     def add_sql(self, expression: exp.Add) -> str:
+-        this, other = expression.this, expression.expression
+-        if isinstance(this, exp.Interval) and not isinstance(other, exp.Interval):
+-            this, other = other, this
+-        if isinstance(other, exp.Interval) and other.unit:
+-            return self._date_delta_sql(expression, this, other)
++        operands = _date_delta_operands(expression)
++        if operands:
++            return self._date_delta_sql(expression, *operands)
+         return super().add_sql(expression)
+ 
+     def sub_sql(self, expression: exp.Sub) -> str:
+-        interval = expression.expression
+-        if isinstance(interval, exp.Interval) and interval.unit:
+-            return self._date_delta_sql(expression, expression.this, interval)
++        operands = _date_delta_operands(expression)
++        if operands:
++            return self._date_delta_sql(expression, *operands)
+         return super().sub_sql(expression)
+ 
+     def datesub_sql(self, expression: exp.DateSub) -> str:
+@@ -465,6 +508,48 @@ def _negate_date_modifier(self, amount: exp.Expr) -> exp.Expr:
+             else exp.paren(amount, copy=False)
+         )
+ 
++    def _coerce_date_comparison(self, *operands: exp.Expr) -> None:
++        for operand in operands:
++            value = operand.unnest()
++            # Check for interval arithmetic before inspecting the operand or cast types.
++            candidate = value
++            while isinstance(candidate, exp.Cast):
++                candidate = candidate.this.unnest()
++            if (
++                _date_delta_operands(candidate)
++                and value.is_type(*DATETIME_TYPES)
++                and _uncast_timestamp(value) is candidate
++            ):
++                break
++        else:
++            return
++
++        values = tuple(operand.unnest() for operand in operands)
++        if not any(value.is_type(exp.DType.DATE, exp.DType.DATE32) for value in values):
++            return
++
++        # Evaluate modifiers inside JULIANDAY. An intermediate DATETIME would drop fractional seconds.
++        for operand, value in zip(operands, values):
++            modifiers: list[exp.Expr] = []
++            while value.is_type(*DATETIME_TYPES):
++                value = _uncast_timestamp(value)
++                delta = _date_delta_operands(value)
++                if not delta or value.is_type(
++                    exp.DType.DATE, exp.DType.DATE32, exp.DType.TIME, exp.DType.TIMETZ
++                ):
++                    break
++                base, amount = delta
++                _, inner_modifiers = self._date_modifiers(value, amount)
++                modifiers = inner_modifiers + modifiers
++                value = base.unnest()
++            operand.replace(exp.func("JULIANDAY", value, *modifiers))
++
++    def between_sql(self, expression: exp.Between) -> str:
++        self._coerce_date_comparison(
++            expression.this, expression.args["low"], expression.args["high"]
++        )
++        return super().between_sql(expression)
++
+     def cast_sql(self, expression: exp.Cast, safe_prefix: str | None = None) -> str:
+         if expression.is_type("date"):
+             return self.func("DATE", expression.this)
+diff --git a/tests/dialects/test_sqlite.py b/tests/dialects/test_sqlite.py
+index 583559c18b..d65d5cb6c5 100644
+--- a/tests/dialects/test_sqlite.py
++++ b/tests/dialects/test_sqlite.py
+@@ -482,6 +482,46 @@ def test_interval_arithmetic_execution(self):
+         finally:
+             connection.close()
+ 
++    def test_date_timestamp_comparison(self):
++        schema = {"t": {"d": "DATE", "ts": "TIMESTAMP"}}
++        with closing(sqlite3.connect(":memory:")) as connection:
++            connection.execute(
++                "CREATE TABLE t (d DATE, ts TIMESTAMP DEFAULT '2024-02-05 00:00:00')"
++            )
++            connection.executemany(
++                "INSERT INTO t (d) VALUES (?)", [("2024-02-04",), ("2024-02-05",), ("2024-02-06",)]
++            )
++            for read in ("postgres", "duckdb"):
++                for predicate, expected_count in (
++                    ("t.d >= DATE '2024-03-05' - INTERVAL '29' DAY", 2),
++                    ("DATE '2024-03-05' - INTERVAL '29' DAY > t.d", 1),
++                    ("DATE '2024-03-05' - INTERVAL '29' DAY <= t.d", 2),
++                    ("t.d BETWEEN DATE '2024-03-05' - INTERVAL '29' DAY AND DATE '2024-02-06'", 2),
++                    ("t.d BETWEEN t.d - INTERVAL '1' DAY AND '2024-02-05'", 2),
++                    ("t.d BETWEEN '2024-02-05' AND t.d + INTERVAL '1' DAY", 2),
++                    ("t.d = INTERVAL '29' DAY + DATE '2024-01-07'", 1),
++                    ("t.d <> DATE '2024-03-05' - INTERVAL '29' DAY", 2),
++                    ("t.d IS DISTINCT FROM (DATE '2024-03-05' - INTERVAL '29' DAY)", 2),
++                    ("t.d IS NOT DISTINCT FROM (DATE '2024-03-05' - INTERVAL '29' DAY)", 1),
++                    ("t.d = CAST(DATE '2024-03-05' - INTERVAL '29' DAY AS TIMESTAMP)", 1),
++                    ("t.d = CAST(t.d + INTERVAL '0.001' SECOND AS TIMESTAMP(3))", 0),
++                    ("t.d = t.d + INTERVAL '0.5' SECOND", 0),
++                    ("t.d < CAST((t.d + INTERVAL '0.5' SECOND) AS TIMESTAMP)", 3),
++                    ("t.d = (t.d + INTERVAL '0.5' SECOND) - INTERVAL '0.5' SECOND", 3),
++                    ("t.d = TIMESTAMP '2024-02-05 00:00:00.500' - INTERVAL '0.5' SECOND", 1),
++                ):
++                    with self.subTest(read=read, predicate=predicate):
++                        query = parse_one(f"SELECT COUNT(*) FROM t WHERE {predicate}", read)
++                        sql = annotate_types(query, schema=schema, dialect=read).sql("sqlite")
++                        self.assertEqual(connection.execute(sql).fetchone(), (expected_count,))
++
++            query = "SELECT COUNT(*) FROM t WHERE t.d = t.ts"
++            sql = annotate_types(self.parse_one(query), schema=schema, dialect="sqlite").sql(
++                "sqlite"
++            )
++            self.assertEqual(sql, query)
++            self.assertEqual(connection.execute(sql).fetchone(), (0,))
++
+     @unittest.skipIf(sqlite3.sqlite_version_info < (3, 46), "Requires SQLite's floor modifier")
+     def test_month_end_interval_arithmetic(self):
+         with closing(sqlite3.connect(":memory:")) as connection:

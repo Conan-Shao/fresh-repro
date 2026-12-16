@@ -1,0 +1,42 @@
+{
+ "number": 5367,
+ "title": "from_openapi: tool calls fail when a successful response is not JSON",
+ "body": "### Description\n\nOpenAPI tools only handle JSON success bodies. When an operation returns a file or plain text, the tool call fails:\n\n- a binary body (e.g. `application/zip`, `image/png`) raises `UnicodeDecodeError`, because the body is parsed with `response.json()` and only `JSONDecodeError` is caught;\n- a text body (e.g. `text/markdown`) is returned without structured content, but the tool still has an output schema, so the call fails with `Tool get_readme has an output schema but did not return structured content`.\n\nThe output schema comes from the success response even when it isn't JSON: `extract_output_schema_from_responses` falls back to the first non-JSON media type, and it treats `application/json` with `{type: string, format: binary}` (a common way to describe a file download) as a JSON document.\n\nRelated: #5305 covers the same area for resources.\n\n### Example Code\n\n```python\nimport asyncio\n\nimport httpx2\nfrom fastapi import FastAPI, Response\n\nfrom fastmcp import Client, FastMCP\n\napp = FastAPI()\n\n\n@app.get(\"/archive\")\nasync def archive():\n    return Response(b\"PK\\x03\\x04\\xff\\xfe\", media_type=\"application/zip\")\n\n\n@app.get(\"/readme\")\nasync def readme():\n    return Response(\"# Title\\n\", media_type=\"text/markdown\")\n\n\nspec = {\n    \"openapi\": \"3.1.0\",\n    \"info\": {\"title\": \"Files\", \"version\": \"1\"},\n    \"paths\": {\n        \"/archive\": {\"get\": {\"operationId\": \"get_archive\", \"responses\": {\"200\": {\n            \"description\": \"OK\",\n            \"content\": {\"application/zip\": {\"schema\": {\"type\": \"string\", \"format\": \"binary\"}}}}}}},\n        \"/readme\": {\"get\": {\"operationId\": \"get_readme\", \"responses\": {\"200\": {\n            \"description\": \"OK\",\n            \"content\": {\"text/markdown\": {\"schema\": {\"type\": \"string\"}}}}}}},\n    },\n}\n\n\nasync def main():\n    async with httpx2.AsyncClient(\n        base_url=\"http://test\", transport=httpx2.ASGITransport(app=app)\n    ) as http:\n        server = FastMCP.from_openapi(openapi_spec=spec, client=http)\n        async with Client(server) as client:\n            for tool in (\"get_archive\", \"get_readme\"):\n                try:\n                    await client.call_tool(tool, {})\n                except Exception as e:\n                    print(f\"{tool}: {e}\")\n\n\nasyncio.run(main())\n```\n\nOutput on `main` (9488a261):\n\n```\nget_archive: Error calling tool 'get_archive': 'utf-8' codec can't decode byte 0xff in position 4: invalid start byte\nget_readme: Tool get_readme has an output schema but did not return structured content\n```\n\nExpected: both calls succeed, with the archive returned as binary (blob) content and the markdown as text.\n\n### Version Information\n\nfastmcp main (9488a261), Python 3.12, Windows 11 (the failure is not platform specific).\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5367",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-09-30T21:53:09Z"
+}

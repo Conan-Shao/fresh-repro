@@ -1,0 +1,89 @@
+diff --git a/Lib/fontTools/varLib/cff.py b/Lib/fontTools/varLib/cff.py
+index 4c36c96a8d..7c8079bb51 100644
+--- a/Lib/fontTools/varLib/cff.py
++++ b/Lib/fontTools/varLib/cff.py
+@@ -24,9 +24,9 @@
+ 
+ from .errors import (
+     VarLibCFFDictMergeError,
++    VarLibCFFMergeError,
+     VarLibCFFPointTypeMergeError,
+     VarLibCFFHintTypeMergeError,
+-    VarLibMergeError,
+ )
+ 
+ # Backwards compatibility
+@@ -590,12 +590,12 @@ def reorder_blend_args(self, commands, get_delta_func):
+             # masks are represented by two cmd's: first has only op names,
+             # second has only args.
+             if lastOp in ["hintmask", "cntrmask"]:
+-                coord = list(cmd[1])
+-                if not allEqual(coord):
+-                    raise VarLibMergeError(
+-                        "Hintmask values cannot differ between source fonts."
++                masks = cmd[1][0]
++                if not allEqual(masks):
++                    raise VarLibCFFMergeError(
++                        f"Glyph '{self.glyphName}': {lastOp} values differ between source fonts."
+                     )
+-                cmd[1] = [coord[0][0]]
++                cmd[1] = [masks[0]]
+             else:
+                 coords = cmd[1]
+                 new_coords = []
+diff --git a/README.rst b/README.rst
+index 924d315070..8a3f00cf6b 100644
+--- a/README.rst
++++ b/README.rst
+@@ -277,7 +277,7 @@ Jushuanghui Li, Liang Hai, Peter Lofting, Cosimo Lupo, Olli Meier, Masaya Nakamu
+ Dave Opstad, oxura, Laurence Penney,
+ Roozbeh Pournader, Garret Rieger, Read Roberts, Colin Rofls, Guido van Rossum,
+ Just van Rossum, SAY-5, Andreas Seidel, Georg Seifert, Chris Simpkins, snowyukitty, Miguel Sousa,
+-spicysharkco, Adam Twardoch, Adrien Tétar, Vitaly Volkov, Paul Wise, Xie Huanyi.
++spicysharkco, sulaimwn, Adam Twardoch, Adrien Tétar, Vitaly Volkov, Paul Wise, Xie Huanyi.
+ 
+ Copyrights
+ ~~~~~~~~~~
+diff --git a/Tests/varLib/cff_test.py b/Tests/varLib/cff_test.py
+new file mode 100644
+index 0000000000..7f1d617859
+--- /dev/null
++++ b/Tests/varLib/cff_test.py
+@@ -0,0 +1,37 @@
++from pathlib import Path
++
++import pytest
++
++from fontTools.designspaceLib import DesignSpaceDocument
++from fontTools.ttLib import TTFont
++from fontTools.varLib import build
++from fontTools.varLib.errors import VarLibCFFMergeError
++
++
++def build_with_masks(tmp_path, operator, masks):
++    designspace = DesignSpaceDocument.fromfile(
++        Path(__file__).parent / "data" / "TestCFF2.designspace"
++    )
++    for source, mask in zip(designspace.sources, masks, strict=True):
++        font = TTFont()
++        ttx_path = Path(source.path).with_suffix(".ttx")
++        font.importXML(ttx_path)
++        glyph = font["CFF "].cff.topDictIndex[0].CharStrings["A"]
++        glyph.program[:0] = [0, 10, 5, 15, "hstemhm", operator, mask]
++        source.path = str(tmp_path / ttx_path.with_suffix(".otf").name)
++        font.save(source.path)
++    font, _, _ = build(designspace)
++    return font
++
++
++@pytest.mark.parametrize("operator", ["hintmask", "cntrmask"])
++def test_merge_matching_masks(tmp_path, operator):
++    font = build_with_masks(tmp_path, operator, [b"\xc0"] * 3)
++    program = font["CFF2"].cff.topDictIndex[0].CharStrings["A"].program
++    assert program[program.index(operator) + 1] == b"\xc0"
++
++
++@pytest.mark.parametrize("operator", ["hintmask", "cntrmask"])
++def test_merge_different_masks(tmp_path, operator):
++    with pytest.raises(VarLibCFFMergeError, match=f"Glyph 'A'.*{operator}"):
++        build_with_masks(tmp_path, operator, [b"\xc0", b"\xc0", b"\x80"])

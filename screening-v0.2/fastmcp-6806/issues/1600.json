@@ -1,0 +1,53 @@
+{
+ "number": 1600,
+ "title": "`fastmcp install codex-cli`",
+ "body": "### Enhancement\n\nIt would be great to have support for installing MCPs to codex cli via `fastmcp install codex-cli`, similar to the current support for claude code",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/1600",
+ "labels": [
+  {
+   "id": 7818657029,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc9BQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/enhancement",
+   "name": "enhancement",
+   "color": "C2E0C6",
+   "default": true,
+   "description": "Improvement to existing functionality. For issues and smaller PR improvements.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13476857802,
+   "node_id": "LA_kwDONWxnec8AAAADI0iHyg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/lang:python",
+   "name": "lang:python",
+   "color": "3572A5",
+   "default": false,
+   "description": "About the Python library",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2025-08-23T22:13:27Z"
+}

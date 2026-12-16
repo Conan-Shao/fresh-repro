@@ -1,0 +1,8 @@
+{
+ "number": 243,
+ "title": "[subset] Downgrade to cmap format 4 if no non-BMP chars are in the subset",
+ "body": null,
+ "html_url": "https://github.com/fonttools/fonttools/issues/243",
+ "labels": [],
+ "created_at": "2015-04-20T19:00:12Z"
+}

@@ -1,0 +1,187 @@
+diff --git a/sqlglot/generators/bigquery.py b/sqlglot/generators/bigquery.py
+index 1709d68b80..b2d0afedaf 100644
+--- a/sqlglot/generators/bigquery.py
++++ b/sqlglot/generators/bigquery.py
+@@ -1,6 +1,5 @@
+ from __future__ import annotations
+ 
+-import logging
+ import re
+ import typing as t
+ from decimal import Decimal
+@@ -39,8 +38,6 @@
+ if t.TYPE_CHECKING:
+     from sqlglot.dialects.dialect import DialectType
+ 
+-logger = logging.getLogger("sqlglot")
+-
+ JSON_EXTRACT_TYPE = t.Union[exp.JSONExtract, exp.JSONExtractScalar, exp.JSONExtractArray]
+ 
+ DQUOTES_ESCAPING_JSON_FUNCTIONS = ("JSON_QUERY", "JSON_VALUE", "JSON_QUERY_ARRAY")
+@@ -213,33 +210,6 @@ def _inline_value_window_order(window: exp.Window, inherited: exp.Window) -> boo
+     )
+ 
+ 
+-def _pushdown_cte_column_names(expression: exp.Expr) -> exp.Expr:
+-    """BigQuery doesn't allow column names when defining a CTE, so we try to push them down."""
+-    if isinstance(expression, exp.CTE) and expression.alias_column_names:
+-        cte_query = expression.this
+-
+-        if cte_query.is_star:
+-            logger.warning(
+-                "Can't push down CTE column names for star queries. Run the query through"
+-                " the optimizer or use 'qualify' to expand the star projections first."
+-            )
+-            return expression
+-
+-        column_names = expression.alias_column_names
+-        expression.args["alias"].set("columns", None)
+-
+-        for name, select in zip(column_names, cte_query.selects):
+-            to_replace = select
+-
+-            if isinstance(select, exp.Alias):
+-                select = select.this
+-
+-            # Inner aliases are shadowed by the CTE column names
+-            to_replace.replace(exp.alias_(select, name))
+-
+-    return expression
+-
+-
+ def _unnest_explode_generate_series(expression: exp.Expr) -> exp.Expr:
+     """
+     Rewrites exploding GENERATE_SERIES projections into table references, e.g.
+@@ -583,7 +553,7 @@ class BigQueryGenerator(generator.Generator):
+         exp.Commit: lambda *_: "COMMIT TRANSACTION",
+         exp.CountIf: rename_func("COUNTIF"),
+         exp.Create: _create_sql,
+-        exp.CTE: transforms.preprocess([_pushdown_cte_column_names]),
++        exp.CTE: transforms.preprocess([transforms.pushdown_alias_column_names]),
+         exp.DateFromParts: rename_func("DATE"),
+         exp.DateStrToDate: datestrtodate_sql,
+         exp.DatetimeAdd: date_add_interval_sql("DATETIME", "ADD"),
+@@ -678,6 +648,7 @@ class BigQueryGenerator(generator.Generator):
+         ),
+         exp.StrToDate: _str_to_datetime_sql,
+         exp.StrToTime: _str_to_datetime_sql,
++        exp.Subquery: transforms.preprocess([transforms.pushdown_alias_column_names]),
+         exp.SessionUser: lambda *_: "SESSION_USER()",
+         exp.Table: transforms.preprocess([transforms.unnest_generate_series]),
+         exp.TimeAdd: date_add_interval_sql("TIME", "ADD"),
+diff --git a/sqlglot/generators/sqlite.py b/sqlglot/generators/sqlite.py
+index 7195c28ba2..90fa3d2e0c 100644
+--- a/sqlglot/generators/sqlite.py
++++ b/sqlglot/generators/sqlite.py
+@@ -256,6 +256,7 @@ class SQLiteGenerator(generator.Generator):
+             ]
+         ),
+         exp.StrPosition: lambda self, e: strposition_sql(self, e, func_name="INSTR"),
++        exp.Subquery: transforms.preprocess([transforms.pushdown_alias_column_names]),
+         exp.TableSample: no_tablesample_sql,
+         exp.TimeStrToTime: lambda self, e: self.sql(e, "this"),
+         exp.TimeToStr: lambda self, e: self.func("STRFTIME", self.format_time(e), e.this),
+diff --git a/sqlglot/transforms.py b/sqlglot/transforms.py
+index 4adf2322e9..ffdb8ebaa3 100644
+--- a/sqlglot/transforms.py
++++ b/sqlglot/transforms.py
+@@ -685,6 +685,34 @@ def add_recursive_cte_column_names(expression: exp.Expr) -> exp.Expr:
+     return expression
+ 
+ 
++def pushdown_alias_column_names(expression: exp.Expr) -> exp.Expr:
++    """
++    Pushes the column names of a CTE or subquery alias down to the projections of its query, e.g.
++
++        (SELECT 1 AS x) AS t(a) -> (SELECT 1 AS a) AS t
++    """
++    if isinstance(expression, (exp.CTE, exp.Subquery)) and expression.alias_column_names:
++        query = expression.this
++
++        if not isinstance(query, exp.Query):
++            return expression
++
++        if query.is_star:
++            raise UnsupportedError(
++                "Can't push down alias column names for star queries. Run the query through"
++                " the optimizer or use 'qualify' to expand the star projections first."
++            )
++
++        column_names = expression.alias_column_names
++        expression.args["alias"].set("columns", None)
++
++        for name, select in zip(column_names, query.selects):
++            # Inner aliases are shadowed by the alias column names
++            select.replace(exp.alias_(select.unalias(), name))
++
++    return expression
++
++
+ def epoch_cast_to_ts(expression: exp.Expr) -> exp.Expr:
+     """Replace 'epoch' in casts by the equivalent date literal."""
+     if (
+diff --git a/tests/dialects/test_bigquery.py b/tests/dialects/test_bigquery.py
+index 52de4bfac2..500a413fcf 100644
+--- a/tests/dialects/test_bigquery.py
++++ b/tests/dialects/test_bigquery.py
+@@ -2761,7 +2761,7 @@ def test_warnings(self):
+                 "WITH cte AS (SELECT * FROM t) SELECT * FROM cte",
+             )
+ 
+-            self.assertIn("Can't push down CTE column names for star queries.", cm.output[0])
++            self.assertIn("Can't push down alias column names for star queries.", cm.output[0])
+             self.assertIn("Named columns are not supported in table alias.", cm.output[1])
+ 
+         with self.assertLogs(helper_logger) as cm:
+@@ -3161,8 +3161,7 @@ def test_rename_table(self):
+             },
+         )
+ 
+-    @mock.patch("sqlglot.generators.bigquery.logger")
+-    def test_pushdown_cte_column_names(self, logger):
++    def test_pushdown_alias_column_names(self):
+         with self.assertRaises(UnsupportedError):
+             transpile(
+                 "WITH cte(foo) AS (SELECT * FROM tbl) SELECT foo FROM cte",
+@@ -3191,6 +3190,14 @@ def test_pushdown_cte_column_names(self, logger):
+             "WITH cte AS (SELECT 1 AS foo UNION ALL SELECT 2) SELECT foo FROM cte",
+             read={"postgres": "WITH cte(foo) AS (SELECT 1 UNION ALL SELECT 2) SELECT foo FROM cte"},
+         )
++        self.validate_all(
++            "SELECT foo FROM (SELECT 1 AS foo, 2 AS baz) AS t",
++            read={"postgres": "SELECT foo FROM (SELECT 1 AS bar, 2 AS baz) AS t(foo)"},
++        )
++        self.validate_all(
++            "SELECT foo FROM (SELECT 1 AS foo UNION ALL SELECT 2) AS t",
++            read={"postgres": "SELECT foo FROM (SELECT 1 UNION ALL SELECT 2) AS t(foo)"},
++        )
+ 
+     def test_json_literal(self):
+         for value in ('{"a": 1}', '[1, "a", null]', '"foo"', "1", "true", "null"):
+diff --git a/tests/dialects/test_sqlite.py b/tests/dialects/test_sqlite.py
+index df98226bc1..d496a896ac 100644
+--- a/tests/dialects/test_sqlite.py
++++ b/tests/dialects/test_sqlite.py
+@@ -1786,6 +1786,22 @@ def test_warnings(self):
+ 
+             self.assertIn("Named columns are not supported in table alias.", cm.output[0])
+ 
++        with self.assertLogs(helper_logger) as cm:
++            self.assertEqual(
++                parse_one("SELECT * FROM (t JOIN u ON t.x = u.y) AS c(a, b)", read="postgres").sql(
++                    "sqlite"
++                ),
++                "SELECT * FROM (t JOIN u ON t.x = u.y) AS c",
++            )
++
++            self.assertIn("Named columns are not supported in table alias.", cm.output[0])
++
++    def test_pushdown_alias_column_names(self):
++        self.validate_all(
++            "SELECT a FROM (SELECT 1 AS a, 2 AS b) AS c",
++            read={"duckdb": "SELECT a FROM (SELECT 1 AS x, 2 AS y) AS c(a, b)"},
++        )
++
+     def test_trunc(self):
+         # SQLite TRUNC only accepts one argument
+         self.validate_identity("TRUNC(3.14)").assert_is(exp.Trunc)

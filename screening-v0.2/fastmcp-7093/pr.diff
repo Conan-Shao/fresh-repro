@@ -1,0 +1,95 @@
+diff --git a/fastmcp_events/fastmcp_events/webhook_delivery.py b/fastmcp_events/fastmcp_events/webhook_delivery.py
+index 7ca8097b07..2bf26a315d 100644
+--- a/fastmcp_events/fastmcp_events/webhook_delivery.py
++++ b/fastmcp_events/fastmcp_events/webhook_delivery.py
+@@ -339,8 +339,14 @@ async def _reserve(self, client_key: str, subscription_id: str) -> None:
+     # Requests --------------------------------------------------------------
+ 
+     def _check_target(self, url: str, secret: str) -> None:
+-        parts = urlsplit(url)
+-        if parts.scheme != "https" or not parts.hostname:
++        try:
++            parts = urlsplit(url)
++            port = parts.port
++        except ValueError:
++            raise MCPError(
++                INVALID_PARAMS, "delivery.url must be an https URL"
++            ) from None
++        if parts.scheme != "https" or not parts.hostname or port == 0:
+             raise MCPError(INVALID_PARAMS, "delivery.url must be an https URL")
+         try:
+             secret_bytes(secret)
+@@ -352,7 +358,14 @@ def _grant(self, ttl_ms: int | None) -> timedelta:
+         # never granted, which SEP-3415 allows.
+         if ttl_ms is None:
+             return self.max_ttl
+-        return min(max(timedelta(milliseconds=ttl_ms), self.min_ttl), self.max_ttl)
++        # Compare in integer microseconds before constructing `timedelta` so a
++        # huge client-supplied `ttl_ms` clamps cleanly instead of overflowing.
++        max_us = (
++            self.max_ttl.days * 86_400 + self.max_ttl.seconds
++        ) * 1_000_000 + self.max_ttl.microseconds
++        if ttl_ms * 1_000 >= max_us:
++            return self.max_ttl
++        return max(timedelta(milliseconds=ttl_ms), self.min_ttl)
+ 
+     async def subscribe(
+         self,
+diff --git a/tests/events/test_webhooks.py b/tests/events/test_webhooks.py
+index d0273d7b60..da9bd86788 100644
+--- a/tests/events/test_webhooks.py
++++ b/tests/events/test_webhooks.py
+@@ -185,8 +185,22 @@ async def test_subscribe_requires_an_authenticated_client(receiver):
+ 
+ @pytest.mark.parametrize(
+     "url, secret",
+-    [("http://localhost/hooks", None), (HOOK, "whsec_c2hvcnQ=")],
+-    ids=["not-https", "short-secret"],
++    [
++        ("http://localhost/hooks", None),
++        ("https://localhost:99999/hooks", None),
++        ("https://localhost:abc/hooks", None),
++        ("https://localhost:0/hooks", None),
++        ("https://[invalid/hooks", None),
++        (HOOK, "whsec_c2hvcnQ="),
++    ],
++    ids=[
++        "not-https",
++        "port-out-of-range",
++        "port-non-numeric",
++        "port-zero",
++        "malformed-ipv6",
++        "short-secret",
++    ],
+ )
+ async def test_subscribe_rejects_bad_targets(receiver, url, secret):
+     server, _ = make_server(MockedDelivery(receiver))
+@@ -199,6 +213,28 @@ async def test_subscribe_rejects_bad_targets(receiver, url, secret):
+     assert receiver.messages == []
+ 
+ 
++async def test_subscribe_clamps_huge_ttl_without_overflow(receiver):
++    max_ttl = timedelta(minutes=30)
++    server, _ = make_server(MockedDelivery(receiver, max_ttl=max_ttl))
++    before = datetime.now(UTC)
++    async with connect(server) as client:
++        result = await subscribe_webhook(
++            client,
++            "alert.fired",
++            url=HOOK,
++            secret=receiver.secrets[0],
++            ttl_ms=10**20,
++        )
++    after = datetime.now(UTC)
++    assert result.refresh_before is not None
++    refresh_before = datetime.fromisoformat(result.refresh_before)
++    assert (
++        before + max_ttl - timedelta(seconds=2)
++        <= refresh_before
++        <= after + max_ttl + timedelta(seconds=2)
++    )
++
++
+ async def test_private_addresses_are_refused_by_default(receiver):
+     server, _ = make_server(MockedDelivery(receiver, allow_private_addresses=False))
+     async with connect(server) as client:

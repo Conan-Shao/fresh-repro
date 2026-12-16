@@ -1,0 +1,31 @@
+{
+ "number": 5506,
+ "title": "Completed task results become unavailable after removing the originating tool",
+ "body": "### What happened?\n\nWhen a task-enabled tool completes, its result can become impossible to retrieve if the server removes that tool before the client’s next `tasks/get`. This can happen during dynamic configuration changes while the task record is still within its advertised TTL. The task is already completed and its result was readable before removal, but the same task ID then returns an MCP internal error.\n\nMinimal reproduction:\n\n```python\nimport asyncio\nfrom fastmcp import Client, FastMCP\nfrom fastmcp_tasks import TasksExtension\nfrom fastmcp_tasks.client import call_tool_task\n\nasync def main():\n    server = FastMCP(\"task-result-after-removal\")\n    server.add_extension(TasksExtension())\n\n    @server.tool(task=True)\n    async def removable_tool() -> dict[str, str]:\n        return {\"answer\": \"retained task result\"}\n\n    async with Client(server, mode=\"auto\") as client:\n        task = await call_tool_task(client, \"removable_tool\")\n        completed = await task.wait(timeout=5)\n        assert completed.status == \"completed\"\n        assert completed.result is not None\n\n        server.local_provider.remove_tool(\"removable_tool\")\n        # This sends a real tasks/get over the connected FastMCP Client.\n        await task.status()\n\nasyncio.run(main())\n```\n\nExpected: `task.status()` still returns the completed task and its result until the task’s `ttlMs` expires. The MCP Tasks specification requires `tasks/get` to include the result for a completed task; the server may discard a task after its TTL.\n\nActual on FastMCP main SHA `5baeacfe20eca735cb949564b4915f93a622b916`: before removal, `tasks/get` returned `status=\"completed\"`, the result, and `ttlMs=900000`. After `remove_tool()` succeeded, `task.status()` raised MCP error `-32603` with `Component not found for task: tool:removable_tool@`.\n\n### Example Code\n\n```Python\n\n```\n\n### Version Information\n\n```Text\nPython 3.12.15, macOS 15.0.1 arm64, `fastmcp-slim 0.0.1.dev4131+5baeacfe`, `fastmcp-tasks 0.0.1.dev4131+5baeacfe`, `pydocket 0.26.0`. Reproduced in two fresh processes through the task handler and once through the public FastMCP Client with wire-level `tasks/get`.\n\nThe same tool removal is supported by `server.local_provider.remove_tool()`. No authentication bypass or data-isolation issue is claimed.\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5506",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10681511338,
+   "node_id": "LA_kwDONWxnec8AAAACfKrtqg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/tasks",
+   "name": "tasks",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to background tasks, Docket, SEP-1686.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-06T03:35:26Z"
+}

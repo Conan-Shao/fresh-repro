@@ -1,0 +1,20 @@
+{
+ "number": 6157,
+ "title": "Validation errors for renamed tool arguments use the parent's argument names",
+ "body": "### What happened?\n\nWhen a tool argument is renamed with `ArgTransform(name=...)`, validation errors still use the parent tool's original argument name.\nThe client only sees the renamed argument in the schema, so the error points at a field it never sent.\nBelow, calling `find` with `max_results=50` reports `n`.\nNested fields have the same issue: a bad `filters.limit` comes back as `f.limit`.\n\nI expected the error to use `max_results`, the name the tool exposes.\n\n### Example Code\n\n```python\nimport asyncio\nfrom typing import Annotated\n\nfrom pydantic import Field\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.tools import Tool\nfrom fastmcp.tools.tool_transform import ArgTransform\n\n\ndef search(q: str, n: Annotated[int, Field(ge=1, le=10)] = 5) -> str:\n    return q\n\n\nmcp = FastMCP()\nmcp.add_tool(\n    Tool.from_tool(\n        Tool.from_function(search),\n        name=\"find\",\n        transform_args={\n            \"q\": ArgTransform(name=\"query\"),\n            \"n\": ArgTransform(name=\"max_results\"),\n        },\n    )\n)\n\n\nasync def main():\n    async with Client(mcp) as client:\n        result = await client.call_tool(\n            \"find\", {\"query\": \"x\", \"max_results\": 50}, raise_on_error=False\n        )\n        print(result.content[0].text)\n\n\nasyncio.run(main())\n```\n\nOutput:\n\n```\n1 validation error for call[search]\nn\n  Input should be less than or equal to 10 [type=less_than_equal, input_value=50, input_type=int]\n    For further information visit https://errors.pydantic.dev/2.13/v/less_than_equal\n```\n\n### Version Information\n\n```\nFastMCP version:  4.2.0a2.dev11+a7842bed\nMCP version:      2.3.0\nPython version:   3.13.3\nPlatform:         macOS-27.0-arm64-arm-64bit-Mach-O\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6157",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-29T17:16:57Z"
+}

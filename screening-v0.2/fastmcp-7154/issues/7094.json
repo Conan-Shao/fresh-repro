@@ -1,0 +1,42 @@
+{
+ "number": 7094,
+ "title": "`get_session_id()` returns another client's session ID while `Client.new()` clones are connected at the same time",
+ "body": "### What happened?\n\n[`Client.new()`](https://github.com/PrefectHQ/fastmcp/blob/v4.2.7/fastmcp_slim/fastmcp/client/client.py#L861-L879) creates \"independent sessions that don't share state with the original client\", and its example is \"a fresh client for each concurrent operation\". When a streamable HTTP client and its clone are connected at the same time, `client.transport.get_session_id()` returns the same ID for both, the one of whichever session received a response last:\n\n```\na: server sees 953add6d2a904e61950e23bc3adf8459 | get_session_id(): c166d76643884452a977fb9bffc82f00\nb: server sees c166d76643884452a977fb9bffc82f00 | get_session_id(): c166d76643884452a977fb9bffc82f00\n```\n\nThe calls reach the right session, only the reported ID is wrong. The clone shares the original's transport object (`a.transport is b.transport`), and the ID is kept on the transport.\n\nExpected: each client reports the ID of its own session.\n\n### Example Code\n\n```Python\nimport asyncio\n\nfrom fastmcp import Client, Context, FastMCP\nfrom fastmcp.utilities.tests import run_server_async\n\nserver = FastMCP(\"s\")\n\n\n@server.tool\ndef session_id(ctx: Context) -> str:\n    return ctx.session_id\n\n\nasync def main() -> None:\n    async with run_server_async(server) as url:\n        a = Client(url, mode=\"legacy\")\n        b = a.new()\n        async with a, b:\n            a_id = (await a.call_tool(\"session_id\")).data\n            b_id = (await b.call_tool(\"session_id\")).data\n            print(\"a: server sees\", a_id, \"| get_session_id():\", a.transport.get_session_id())\n            print(\"b: server sees\", b_id, \"| get_session_id():\", b.transport.get_session_id())\n\n\nasyncio.run(main())\n```\n\n### Version Information\n\n```Text\nFastMCP version: 4.2.7\nMCP version: 2.3.0\nPython version: 3.14.2\nPlatform: Linux-7.3.6-arch1-2-x86_64-with-glibc2.44\n\nClient.new() and the streamable HTTP transport are unchanged on main at 8202f045.\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/7094",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-06T20:39:59Z"
+}

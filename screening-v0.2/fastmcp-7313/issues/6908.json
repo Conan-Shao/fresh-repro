@@ -1,0 +1,42 @@
+{
+ "number": 6908,
+ "title": "OpenAPI: subtype fields are dropped when a discriminator has no explicit mapping",
+ "body": "### What happened?\n\nWhen a request body schema has a `discriminator` without a `mapping`, FastMCP drops the subtype fields: they are missing from the tool's input schema, and a value passed for them is not sent in the request body. The OpenAPI Discriminator Object makes `mapping` optional and uses schema names as the implicit mapping values (`petType: Dog` selects `#/components/schemas/Dog`), which is the form the spec's own `Pet` example uses.\n\nWith the same document plus an explicit `mapping` listing `Cat` and `Dog`, the subtype fields are present and sent.\n\n### Example Code\n\n```python\nimport asyncio\nimport httpx2\nfrom fastmcp import FastMCP, Client\n\nref = lambda n: {\"$ref\": f\"#/components/schemas/{n}\"}\nspec = {\n    \"openapi\": \"3.1.0\",\n    \"info\": {\"title\": \"pets\", \"version\": \"1\"},\n    \"servers\": [{\"url\": \"http://api.test\"}],\n    \"paths\": {\"/pets\": {\"post\": {\n        \"operationId\": \"add_pet\",\n        \"requestBody\": {\"required\": True, \"content\": {\"application/json\": {\"schema\": ref(\"Pet\")}}},\n        \"responses\": {\"200\": {\"description\": \"ok\"}},\n    }}},\n    \"components\": {\"schemas\": {\n        # No `mapping`: schema names are the implicit mapping values\n        \"Pet\": {\"type\": \"object\", \"required\": [\"petType\"],\n                \"properties\": {\"petType\": {\"type\": \"string\"}, \"name\": {\"type\": \"string\"}},\n                \"discriminator\": {\"propertyName\": \"petType\"}},\n        \"Cat\": {\"allOf\": [ref(\"Pet\"), {\"type\": \"object\", \"properties\": {\"meowVolume\": {\"type\": \"integer\"}}}]},\n        \"Dog\": {\"allOf\": [ref(\"Pet\"), {\"type\": \"object\", \"properties\": {\"barkVolume\": {\"type\": \"integer\"}}}]},\n    }},\n}\n\n\nasync def main():\n    sent = []\n\n    def handler(request):\n        sent.append(request.content)\n        return httpx2.Response(200, json={\"ok\": True})\n\n    api = httpx2.AsyncClient(base_url=\"http://api.test\", transport=httpx2.MockTransport(handler))\n    async with Client(FastMCP.from_openapi(spec, client=api)) as client:\n        (tool,) = await client.list_tools()\n        print(\"properties:\", list(tool.inputSchema[\"properties\"]))\n        await client.call_tool(\"add_pet\", {\"petType\": \"Dog\", \"name\": \"rex\", \"barkVolume\": 11})\n    print(\"sent body:\", sent[0])\n\n\nasyncio.run(main())\n```\n\nOutput:\n\n```\nproperties: ['petType', 'name']\nsent body: b'{\"petType\":\"Dog\",\"name\":\"rex\"}'\n```\n\nExpected `properties` to include `meowVolume` and `barkVolume`, and the body to include `\"barkVolume\":11`, as it does when `\"mapping\": {\"Cat\": \"#/components/schemas/Cat\", \"Dog\": \"#/components/schemas/Dog\"}` is added to the discriminator.\n\nEarlier reports in this area (#4626, #5029) used an explicit `mapping`.\n\n### Version Information\n\n```Text\nFastMCP version: 4.2.7a1 (main at fbdb50f8)\nMCP version: 2.3.0\nPython version: 3.11.17\nPlatform: Windows-10-10.0.26300-SP0\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6908",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-29T11:36:45Z"
+}

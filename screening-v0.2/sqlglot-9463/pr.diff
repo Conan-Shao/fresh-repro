@@ -1,0 +1,120 @@
+diff --git a/sqlglot/parsers/clickhouse.py b/sqlglot/parsers/clickhouse.py
+index c84118d8c6..68ae38a3ed 100644
+--- a/sqlglot/parsers/clickhouse.py
++++ b/sqlglot/parsers/clickhouse.py
+@@ -44,6 +44,28 @@ def _build_count_if(args: list) -> exp.CountIf | exp.CombinedAggFunc:
+     return exp.CombinedAggFunc(this="countIf", expressions=args)
+ 
+ 
++def _build_date_diff(args: list) -> exp.DateDiff:
++    if len(args) < 3:
++        return exp.DateDiff.from_arg_list(args)
++
++    unit = args[0]
++    name = unit.name.upper()
++    # U and US are microsecond aliases only in strings. Quoted identifiers are always columns.
++    if unit.is_string or (
++        isinstance(unit, exp.Column)
++        and not unit.table
++        and not unit.this.quoted
++        and name not in ("U", "US")
++    ):
++        if mapped := DATE_DIFF_UNIT_MAPPING.get(name):
++            unit = exp.var(mapped)
++
++    diff = exp.DateDiff(this=args[2], expression=args[1], zone=seq_get(args, 3))
++    # TimeUnit would otherwise turn an unqualified column into a Var.
++    diff.set("unit", unit)
++    return diff
++
++
+ def _build_str_to_date(args: list) -> exp.Cast | exp.Anonymous:
+     if len(args) == 3:
+         return exp.Anonymous(this="STR_TO_DATE", expressions=args)
+@@ -108,6 +130,25 @@ def _build_split(exp_class: Type[E]) -> t.Callable[[list], E]:
+     "YEAR",
+ }
+ 
++# https://clickhouse.com/docs/sql-reference/functions/date-time-functions#dateDiff
++DATE_DIFF_UNIT_MAPPING = {
++    alias: unit
++    for unit, abbreviations in {
++        "NANOSECOND": ("NS",),
++        "MICROSECOND": ("US", "U"),
++        "MILLISECOND": ("MS",),
++        "SECOND": ("SS", "S"),
++        "MINUTE": ("MI", "N"),
++        "HOUR": ("HH", "H"),
++        "DAY": ("DD", "D"),
++        "WEEK": ("WK", "WW"),
++        "MONTH": ("MM", "M"),
++        "QUARTER": ("QQ", "Q"),
++        "YEAR": ("YYYY", "YY"),
++    }.items()
++    for alias in (unit, f"{unit}S", *abbreviations)
++}
++
+ 
+ _AGG_FUNCTIONS = {
+     "count",
+@@ -305,8 +346,9 @@ class ClickHouseParser(parser.Parser):
+         "VERSION": exp.CurrentVersion.from_arg_list,
+         "DATE_ADD": build_date_delta(exp.DateAdd, default_unit=None),
+         "DATEADD": build_date_delta(exp.DateAdd, default_unit=None),
+-        "DATE_DIFF": build_date_delta(exp.DateDiff, default_unit=None, supports_timezone=True),
+-        "DATEDIFF": build_date_delta(exp.DateDiff, default_unit=None, supports_timezone=True),
++        **dict.fromkeys(
++            ("DATE_DIFF", "DATEDIFF", "TIMESTAMP_DIFF", "TIMESTAMPDIFF"), _build_date_diff
++        ),
+         "DATE_FORMAT": _build_datetime_format(exp.TimeToStr),
+         "DATE_SUB": build_date_delta(exp.DateSub, default_unit=None),
+         "DATESUB": build_date_delta(exp.DateSub, default_unit=None),
+diff --git a/tests/dialects/test_clickhouse.py b/tests/dialects/test_clickhouse.py
+index e5433b47b2..75897205cc 100644
+--- a/tests/dialects/test_clickhouse.py
++++ b/tests/dialects/test_clickhouse.py
+@@ -2091,6 +2091,44 @@ def test_datetime_funcs(self):
+                         f"SELECT {func_name}(SECOND, 1, bar, 'UTC')",
+                     )
+ 
++    def test_date_diff_units(self):
++        dates = "CAST('2024-01-31' AS DATE), CAST('2024-02-29' AS DATE)"
++        for alias, unit in (
++            ("ns", "NANOSECOND"),
++            ("u", "MICROSECOND"),
++            ("ms", "MILLISECOND"),
++            ("ss", "SECOND"),
++            ("n", "MINUTE"),
++            ("hh", "HOUR"),
++            ("dd", "DAY"),
++            ("wk", "WEEK"),
++            ("weeks", "WEEK"),
++            ("m", "MONTH"),
++            ("M", "MONTH"),
++            ("mm", "MONTH"),
++            ("q", "QUARTER"),
++            ("yy", "YEAR"),
++        ):
++            with self.subTest(alias=alias):
++                self.validate_identity(
++                    f"SELECT dateDiff('{alias}', {dates})", f"SELECT DATE_DIFF({unit}, {dates})"
++                )
++
++        for name in ("date_diff", "timestampDiff", "TIMESTAMP_DIFF"):
++            self.validate_all(
++                f"SELECT {name}(m, {dates})",
++                write={
++                    "clickhouse": f"SELECT DATE_DIFF(MONTH, {dates})",
++                    "duckdb": f"SELECT DATE_DIFF('MONTH', {dates})",
++                },
++            )
++
++        self.validate_identity(f"SELECT DATE_DIFF(CONCAT('m', 'm'), {dates}, 'UTC')")
++        for column in ('"m"', "t.m", "us", "u"):
++            self.validate_identity(
++                f"SELECT DATE_DIFF({column}, {dates}) FROM (SELECT 'day' AS m, 'day' AS us, 'day' AS u) AS t"
++            )
++
+     def test_convert(self):
+         self.assertEqual(
+             convert(date(2020, 1, 1)).sql(dialect=self.dialect), "toDate('2020-01-01')"

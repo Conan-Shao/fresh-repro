@@ -1,0 +1,8 @@
+{
+ "number": 9221,
+ "title": "SQLite: date('now') is transpiled to CAST('now' AS DATE)",
+ "body": "`'now'` is a special time value in SQLite's date functions, but sqlglot treats it as a regular string, so the output fails at runtime:\n\n```python\nimport sqlglot\n\nsqlglot.transpile(\"SELECT date('now'), strftime('%Y', 'now')\", read=\"sqlite\", write=\"duckdb\")\n# [\"SELECT CAST('now' AS DATE), STRFTIME(CAST('now' AS TIMESTAMP), '%Y')\"]\n# DuckDB: Conversion Error: invalid date field format: \"now\"\n```\n\nExpected something like `SELECT CURRENT_DATE, STRFTIME(CURRENT_TIMESTAMP, '%Y')`. The one-argument `strftime(fmt)` path already fills in `CURRENT_TIMESTAMP`, so mapping the `'now'` literal the same way seems consistent.\n\nOne caveat: SQLite's `'now'` is UTC, while `CURRENT_DATE` in most targets follows the session time zone.\n\nTested on main (`87bb5d3d`).\n\n**Official Documentation**\nhttps://www.sqlite.org/lang_datefunc.html#time_values (\"The string 'now' is converted into the current date and time\")\n",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9221",
+ "labels": [],
+ "created_at": "2026-11-19T11:51:45Z"
+}

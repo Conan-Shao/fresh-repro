@@ -1,0 +1,172 @@
+diff --git a/docs/clients/transports.mdx b/docs/clients/transports.mdx
+index 74c01ef618..4fb567b3d1 100644
+--- a/docs/clients/transports.mdx
++++ b/docs/clients/transports.mdx
+@@ -118,6 +118,17 @@ Clients connected to the transport at the same time share its subprocess, which
+ 
+ A persisted session belongs to the event loop that created it, so reuse from a different loop transparently starts a fresh subprocess instead. Sharing one transport between loops still works, but only reuses the subprocess within a single loop — and it raises if two loops try to hold overlapping sessions on the same transport, which needs one transport per loop. The old subprocess is shut down on the loop that started it, so that loop must still be running or already closed: if it is stopped but still open (as after `loop.run_until_complete(...)`), reuse from another loop raises until you close the client on the original loop.
+ 
++When the client infers a stdio transport from a script path, there is no transport to configure, so pass `keep_alive` to the `Client` instead. It sets the option on the transport, overriding any value the transport was created with:
++
++```python
++from pathlib import Path
++from fastmcp import Client
++
++client = Client(Path("server.py"), keep_alive=False)
++```
++
++Only stdio transports keep a subprocess alive, so passing `keep_alive` with an HTTP, SSE, in-memory, or MCP config transport raises a `ValueError`. In an [MCP config](/integrations/mcp-json-configuration), set `keep_alive` on each stdio server entry instead.
++
+ ## HTTP Transport
+ 
+ <VersionBadge version="2.3.0" />
+diff --git a/fastmcp_slim/fastmcp/client/client.py b/fastmcp_slim/fastmcp/client/client.py
+index b36cbca0b3..af5ef5e7a6 100644
+--- a/fastmcp_slim/fastmcp/client/client.py
++++ b/fastmcp_slim/fastmcp/client/client.py
+@@ -114,6 +114,7 @@
+     SDKServer,
+     SessionKwargs,
+     SSETransport,
++    StdioTransport,
+     StreamableHttpTransport,
+     infer_transport,
+ )
+@@ -359,6 +360,10 @@ class Client(
+             extension's own claims. Rarely needed directly; prefer declaring claims on
+             the extension itself. Claimed shapes are modern-only and inert on a legacy
+             connection.
++        keep_alive: Whether a stdio transport keeps its subprocess running between
++            connections. Only stdio transports have this option, so passing it with
++            any other transport raises `ValueError`. `None` (the default) leaves the
++            transport's own setting in place, which is `True` for stdio.
+ 
+     Examples:
+         ```python
+@@ -461,6 +466,7 @@ def __init__(
+         cache: CacheConfig | bool | None = None,
+         extensions: Sequence[ClientExtension] | None = None,
+         result_claims: Mapping[str, Sequence[ResultClaim[Any]]] | None = None,
++        keep_alive: bool | None = None,
+     ) -> None:
+         self.name = name or self.generate_name()
+ 
+@@ -507,6 +513,14 @@ def __init__(
+                     "The 'verify' parameter is only supported for HTTP transports."
+                 )
+ 
++        if keep_alive is not None:
++            if isinstance(self.transport, StdioTransport):
++                self.transport.keep_alive = keep_alive
++            else:
++                raise ValueError(
++                    "The 'keep_alive' parameter is only supported for stdio transports."
++                )
++
+         if auth is not None:
+             self.transport._set_auth(auth)
+ 
+diff --git a/tests/client/test_stdio.py b/tests/client/test_stdio.py
+index fc81e30312..b045c3d372 100644
+--- a/tests/client/test_stdio.py
++++ b/tests/client/test_stdio.py
+@@ -497,6 +497,24 @@ async def test_keep_alive_false_starts_new_session_across_multiple_calls(
+ 
+         assert pid1 != pid2
+ 
++    async def test_client_keep_alive_false_applies_to_inferred_transport(
++        self, stdio_script
++    ):
++        client = Client(stdio_script, keep_alive=False)
++        assert isinstance(client.transport, PythonStdioTransport)
++
++        async with client:
++            result1 = await client.call_tool("pid")
++            pid1: int = result1.data
++
++        await wait_for_process_exit(pid1)
++
++        async with client:
++            result2 = await client.call_tool("pid")
++            pid2: int = result2.data
++
++        assert pid1 != pid2
++
+     # https://github.com/PrefectHQ/fastmcp/issues/4471
+     @pytest.mark.timeout(30)
+     async def test_keep_alive_reconnects_on_a_different_event_loop(self, stdio_script):
+diff --git a/tests/client/transports/test_transports.py b/tests/client/transports/test_transports.py
+index 1f1ac4e40e..74584b40b5 100644
+--- a/tests/client/transports/test_transports.py
++++ b/tests/client/transports/test_transports.py
+@@ -1,6 +1,7 @@
+ import contextlib
+ import ssl
+-from collections.abc import AsyncGenerator
++from collections.abc import AsyncGenerator, Callable
++from pathlib import Path
+ from ssl import VerifyMode
+ from typing import Any, cast
+ from unittest.mock import Mock
+@@ -9,12 +10,14 @@
+ import pytest
+ from mcp.shared._httpx_utils import McpHttpClientFactory
+ 
+-from fastmcp import Client
++from fastmcp import Client, FastMCP
+ from fastmcp.client.auth.oauth import OAuth
+ from fastmcp.client.transports import (
+     ClientTransport,
+     MCPConfigTransport,
++    PythonStdioTransport,
+     SSETransport,
++    StdioTransport,
+     StreamableHttpTransport,
+ )
+ 
+@@ -429,3 +432,45 @@ def test_multi_server_config_transport_has_no_session_id():
+     )
+ 
+     assert transport.get_session_id() is None
++
++
++class TestClientKeepAlive:
++    def test_client_passes_keep_alive_to_inferred_stdio_transport(self, tmp_path: Path):
++        script = tmp_path / "server.py"
++        script.write_text("")
++
++        client = Client(script, keep_alive=False)
++
++        assert isinstance(client.transport, PythonStdioTransport)
++        assert client.transport.keep_alive is False
++
++    def test_client_keep_alive_overrides_transport_setting(self):
++        transport = StdioTransport(command="python", args=[""], keep_alive=False)
++
++        client = Client(transport, keep_alive=True)
++
++        assert client.transport.keep_alive is True
++
++    def test_client_keep_alive_none_leaves_transport_setting(self):
++        transport = StdioTransport(command="python", args=[""], keep_alive=False)
++
++        client = Client(transport)
++
++        assert client.transport.keep_alive is False
++
++    @pytest.mark.parametrize(
++        "make_transport",
++        [
++            lambda: "https://example.com/mcp",
++            lambda: "https://example.com/sse",
++            lambda: FastMCP("test"),
++            lambda: {"mcpServers": {"local": {"command": "python", "args": [""]}}},
++            BasicTransport,
++        ],
++        ids=["streamable_http", "sse", "in_memory", "mcp_config", "custom"],
++    )
++    def test_client_keep_alive_raises_for_non_stdio_transport(
++        self, make_transport: Callable[[], Any]
++    ):
++        with pytest.raises(ValueError, match="only supported for stdio transports"):
++            Client(make_transport(), keep_alive=False)

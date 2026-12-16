@@ -1,0 +1,31 @@
+{
+ "number": 9545,
+ "title": "Spurious detections of cyclic references",
+ "body": "### Description\r\n\r\nWhen executing `Model.model_validate(json.loads(…))`, I get spurious detections of cyclic references.\r\n\r\n### Example Code\r\n\r\nCode: [main.py](https://github.com/user-attachments/files/15526020/main.py.log).\r\nData: [x.json](https://github.com/user-attachments/files/15526022/x.json).\r\nOutput: [out.log](https://github.com/user-attachments/files/15526023/out.log).\r\n\r\n### Python, Pydantic & OS Version\r\n\r\n```\r\n             pydantic version: 2.7.2\r\n        pydantic-core version: 2.18.3\r\n          pydantic-core build: profile=release pgo=true\r\n                 install path: /tmp/tmp.FatuH39eQH/venv/lib/python3.12/site-packages/pydantic\r\n               python version: 3.12.3 (main, Apr 23 2024, 09:16:07) [GCC 13.2.1 20240417]\r\n                     platform: Linux-6.5.5-arch1-1-x86_64-with-glibc2.39\r\n             related packages: typing_extensions-4.12.1\r\n                       commit: unknown\r\n```",
+ "html_url": "https://github.com/pydantic/pydantic/issues/9545",
+ "labels": [
+  {
+   "id": 5233082176,
+   "node_id": "LA_kwDOBWBCuM8AAAABN-p_QA",
+   "url": "https://api.github.com/repos/pydantic/pydantic/labels/bug%20V2",
+   "name": "bug V2",
+   "color": "ee0701",
+   "default": false,
+   "description": "Bug related to Pydantic V2",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 6042246548,
+   "node_id": "LA_kwDOBWBCuM8AAAABaCVdlA",
+   "url": "https://api.github.com/repos/pydantic/pydantic/labels/awaiting%20author%20response",
+   "name": "awaiting author response",
+   "color": "FBCA04",
+   "default": false,
+   "description": "awaiting response from issue opener",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2024-06-02T16:21:00Z"
+}

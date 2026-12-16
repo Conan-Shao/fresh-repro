@@ -1,0 +1,217 @@
+diff --git a/src/datamodel_code_generator/_generation.py b/src/datamodel_code_generator/_generation.py
+index a0d19943d5..fbbd14cca8 100644
+--- a/src/datamodel_code_generator/_generation.py
++++ b/src/datamodel_code_generator/_generation.py
+@@ -457,13 +457,17 @@ def get_first_file(path: Path, encoding: str = "utf-8") -> Path:
+ 
+     A directory is read shallowest files first, each depth in file-name order (files of one name in path order), so a
+     single top-level file comes first; its hidden files are read as text in ``encoding`` (``is_hidden_binary``).
++    A path that does not exist raises ``FileNotFoundError("File not found: <path>")``, a directory without a file
++    ``FileNotFoundError("No file found in: <path>")``.
+     """
+     if path.is_dir():
+         if (first := next(iter_input_files(path, encoding=encoding, order="shallow"), None)) is not None:
+             return first
++        msg = f"No file found in: {path}"
+     elif path.exists():
+         return path
+-    msg = f"No file found in: {path}"
++    else:
++        msg = f"File not found: {path}"
+     raise FileNotFoundError(msg)
+ 
+ 
+@@ -1745,8 +1749,7 @@ def _prepare_generation_input(  # noqa: PLR0912, PLR0914, PLR0915
+                 case _:
+                     input_text_ = input_text
+         except FileNotFoundError as exc:
+-            msg = f"File not found: {input_}"
+-            raise Error(msg) from exc
++            raise Error(str(exc)) from exc
+ 
+         try:
+             with _warn_on_input_string_path_failure(input_):
+diff --git a/src/datamodel_code_generator/dynamic.py b/src/datamodel_code_generator/dynamic.py
+index e61a30a851..a3f28deb0c 100644
+--- a/src/datamodel_code_generator/dynamic.py
++++ b/src/datamodel_code_generator/dynamic.py
+@@ -155,15 +155,20 @@ def _execute_single_module(
+ ) -> dict[str, type]:
+     """Execute single module code and extract models.
+ 
+-    A named module is registered while its code runs, unless a module of that name exists, because Pydantic looks
+-    up the module that parameterizes a generic model. The caller has imported a module of that name that can be
+-    imported, so that the code imports from it, not from a registered empty module. With ``register``, the caller has
+-    checked that the name is free, and the module, with a spec, stays registered once its code ran.
++    Without ``module_name`` the module has a new name of this process, as split output has: classes of module
++    ``builtins`` would make Pydantic evaluate their annotations in the interpreter's ``builtins`` module, which adds
++    ``__builtins__`` to it. A named module is registered while its code runs, unless a module of that name exists,
++    because Pydantic looks up the module that parameterizes a generic model. The caller has imported a module of that
++    name that can be imported, so that the code imports from it, not from a registered empty module. With
++    ``register``, the caller has checked that the name is free, and the module, with a spec, stays registered once its
++    code ran.
+     """
+-    namespace: dict[str, Any] = {"__builtins__": builtins.__dict__}
+-    if module_name is None:
+-        return _run_module_code(code, namespace, include_private_models=include_private_models)
+-    namespace |= {"__name__": module_name, "__package__": module_name.rpartition(".")[0]}
++    module_name = _dynamic_package_name(module_name)
++    namespace: dict[str, Any] = {
++        "__builtins__": builtins.__dict__,
++        "__name__": module_name,
++        "__package__": module_name.rpartition(".")[0],
++    }
+     if not register and module_name in sys.modules:
+         return _run_module_code(code, namespace, include_private_models=include_private_models)
+     module = sys.modules[module_name] = types.ModuleType(module_name)
+@@ -356,11 +361,7 @@ def register_module(name: str, module: types.ModuleType, *, is_package: bool) ->
+ 
+ def _extract_models(namespace: dict[str, Any], *, code: str = "", include_private: bool = False) -> dict[str, type]:
+     """Extract model and enum classes from namespace."""
+-    match namespace.get("__name__"):
+-        case str() as module_name:
+-            pass
+-        case _:
+-            module_name = "builtins"
++    module_name = namespace["__name__"]
+ 
+     models: dict[str, type] = {}
+     assigned_names: set[str] | None = None
+diff --git a/tests/main/test_dynamic_models.py b/tests/main/test_dynamic_models.py
+index 75d4e202ec..aad1de7c07 100644
+--- a/tests/main/test_dynamic_models.py
++++ b/tests/main/test_dynamic_models.py
+@@ -2,6 +2,7 @@
+ 
+ from __future__ import annotations
+ 
++import builtins
+ import gc
+ import importlib
+ import importlib.util
+@@ -172,6 +173,41 @@ def test_asyncapi_dynamic_models() -> None:
+     assert models["User"].model_validate({"name": "Alice"}).model_dump(mode="json") == {"name": "Alice"}
+ 
+ 
++@pytest.mark.parametrize("cache_size", [0, 128])
++@pytest.mark.parametrize("module_split_mode", [None, ModuleSplitMode.Single])
++@pytest.mark.parametrize("generate_module", [False, True], ids=["models", "module"])
++def test_generation_without_module_name_leaves_builtins_unchanged(
++    generate_module: bool, module_split_mode: ModuleSplitMode | None, cache_size: int, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """Test the generated classes do not get the ``builtins`` module, whose namespace Pydantic would change."""
++    schema = {
++        "$defs": {
++            "Node": {
++                "type": "object",
++                "properties": {"children": {"type": "array", "items": {"$ref": "#/$defs/Node"}}},
++            }
++        },
++        "$ref": "#/$defs/Node",
++    }
++    config = make_config(module_split_mode=module_split_mode)
++    builtins_namespace = vars(builtins)
++    monkeypatch.delitem(builtins_namespace, "__builtins__", raising=False)
++    before = dict(builtins_namespace)
++
++    def generate_classes() -> dict[str, type]:
++        if generate_module:
++            return dict(generate_dynamic_module(schema, config=config, cache_size=cache_size).models)
++        return generate_dynamic_models(schema, config=config, cache_size=cache_size)
++
++    models = generate_classes()
++    generate_classes()
++
++    assert builtins_namespace.keys() ^ before.keys() == set()
++    node = pydantic.TypeAdapter(models["Node"]).validate_python({"children": [{}]})
++    assert node.model_dump(mode="json") == {"children": [{"children": None}]}
++    assert models["Node"].__module__ != "builtins"
++
++
+ def test_enum_model() -> None:
+     """Test generating model with enum and validating enum values."""
+     schema = make_object_schema({"status": {"type": "string", "enum": ["active", "inactive"]}})
+@@ -270,8 +306,8 @@ def test_generated_root_model_aliases(
+         "shared_root_identity_matches": (models["ZNumber"] is ImportedIntegerRoot) == use_aliases,
+         "shared_root_module_unchanged": ImportedIntegerRoot.__module__ == original_module,
+         "regular_module_matches": models["PlainObject"].__module__
+-        == (f"{module_name}.plain_object" if module_split_mode and module_name else module_name or "builtins")
+-        if module_split_mode is None or module_name
++        == (f"{module_name}.plain_object" if module_split_mode and module_name else module_name)
++        if module_name
+         else models["PlainObject"].__module__.startswith("_dcg_dynamic_"),
+         "imported_target_error": str(error.value),
+         "registered_module_restored": sys.modules.get(module_name or "") is registered_module,
+diff --git a/tests/main/test_error_messages.py b/tests/main/test_error_messages.py
+index 619739313c..78b9a8c453 100644
+--- a/tests/main/test_error_messages.py
++++ b/tests/main/test_error_messages.py
+@@ -594,7 +594,7 @@ def test_directory_auto_input_does_not_infer_from_generated_files(
+         output_path=source_path,
+         expected_exit=Exit.ERROR,
+         capsys=capsys,
+-        expected_stderr_contains="File not found:",
++        expected_stderr_contains=f"No file found in: {source_path}",
+         extra_args=["--formatters", "builtin"],
+     )
+ 
+@@ -608,11 +608,58 @@ def test_directory_auto_input_without_files(tmp_path: Path, capsys: pytest.Captu
+         output_path=tmp_path / "models",
+         expected_exit=Exit.ERROR,
+         capsys=capsys,
+-        expected_stderr_contains="File not found:",
++        expected_stderr_contains=f"No file found in: {source_path}",
+         extra_args=["--formatters", "builtin"],
+     )
+ 
+ 
++def test_empty_directory_auto_input_is_not_reported_as_missing(
++    tmp_path: Path, capsys: pytest.CaptureFixture[str]
++) -> None:
++    """A directory that exists without a file is reported as one without a file, not as not found (#7798)."""
++    source_path = tmp_path / "emptydir"
++    source_path.mkdir()
++    run_main_and_assert(
++        input_path=source_path,
++        output_path=tmp_path / "models.py",
++        expected_exit=Exit.ERROR,
++        capsys=capsys,
++        expected_stderr_contains=f"No file found in: {source_path}",
++        extra_args=["--formatters", "builtin"],
++        output_should_not_exist=True,
++    )
++
++
++def test_missing_auto_input_is_reported_as_not_found(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
++    """A path that does not exist keeps the not found message when the input type is detected (#7798)."""
++    missing_path = tmp_path / "missing.json"
++    run_main_and_assert(
++        input_path=missing_path,
++        output_path=tmp_path / "models.py",
++        expected_exit=Exit.ERROR,
++        capsys=capsys,
++        expected_stderr_contains=f"File not found: {missing_path}",
++        extra_args=["--formatters", "builtin"],
++        output_should_not_exist=True,
++    )
++
++
++@pytest.mark.parametrize(
++    ("create_directory", "message"),
++    [(False, "File not found: {first}"), (True, "No file found in: {first}")],
++    ids=["missing-path", "empty-directory"],
++)
++def test_generate_names_the_first_input_of_a_list_that_has_no_file(
++    tmp_path: Path, create_directory: bool, message: str
++) -> None:
++    """A list of inputs reports its first path with the message of what is wrong with it, not the list (#7798)."""
++    first = tmp_path / "first"
++    if create_directory:
++        first.mkdir()
++    with pytest.raises(Error, match=rf"^{re.escape(message.format(first=first))}$"):
++        generate([first, tmp_path / "second.json"], output=tmp_path / "models.py")
++
++
+ @pytest.mark.parametrize(
+     ("directory_name", "extra_args"),
+     [

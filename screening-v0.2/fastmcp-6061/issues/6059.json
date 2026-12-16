@@ -1,0 +1,31 @@
+{
+ "number": 6059,
+ "title": "Resource templates with multiple query expressions lose parameters, and {&...} continuation templates never match",
+ "body": "### What happened?\n\nResource templates whose URI template contains more than one query expression misbehave in two ways, both silent at registration time.\n\nWith two `{?...}` blocks, parameters from every block after the first are dropped when a resource is read. With the RFC 6570 query continuation form `{&...}`, the template is listed but no URI ever matches it, so every read fails.\n\n`expand_uri_template` shows the same single-block assumption from the other direction: expanding `data://{id}{?x}{?y}` produces `data://1?x=1?y=2`, a URI whose second `?` lands inside the first parameter's value, so it does not round-trip through `match_uri_template`.\n\nExpected: all query expressions in a template are honored — parameters from every block are extracted on a match, `{&...}` templates match, and expansion joins blocks into a single query string.\n\n### Example Code\n\n```Python\nfrom fastmcp import FastMCP, Client\n\nmcp = FastMCP(\"demo\")\n\n@mcp.resource(\"data://{id}{?x}{?y}\")\ndef get_data(id: str, x: str = \"dx\", y: str = \"dy\") -> str:\n    return f\"id={id} x={x} y={y}\"\n\nasync with Client(mcp) as client:\n    result = await client.read_resource(\"data://7?x=1&y=2\")\n    print(result[0].text)  # \"id=7 x=1 y=dy\" — the y=2 argument never arrives\n\n\n\n@mcp.resource(\"data://{id}{?x}{&y}\")\ndef get_data2(id: str, x: str = \"dx\", y: str = \"dy\") -> str:\n    return f\"id={id} x={x} y={y}\"\n\n# read_resource(\"data://7?x=1&y=2\") -> MCPError: Resource not found\n```\n\n### Version Information\n\n```Text\nObserved on main (57ff608e).\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6059",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-26T14:48:23Z"
+}

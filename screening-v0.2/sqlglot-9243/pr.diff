@@ -1,0 +1,322 @@
+diff --git a/sqlglot/dialects/snowflake.py b/sqlglot/dialects/snowflake.py
+index b7438ed2a8..69180eefed 100644
+--- a/sqlglot/dialects/snowflake.py
++++ b/sqlglot/dialects/snowflake.py
+@@ -141,7 +141,6 @@ class Tokenizer(tokens.Tokenizer):
+             **tokens.Tokenizer.KEYWORDS,
+             "(+)": TokenType.JOIN_MARKER,
+             "BYTEINT": TokenType.INT,
+-            "FILE://": TokenType.URI_START,
+             "FILE FORMAT": TokenType.FILE_FORMAT,
+             "GET": TokenType.GET,
+             "INTEGRATION": TokenType.INTEGRATION,
+@@ -187,6 +186,14 @@ class Tokenizer(tokens.Tokenizer):
+ 
+         VAR_SINGLE_TOKENS = {"$"}
+ 
++        # https://docs.snowflake.com/en/user-guide/querying-stage
++        UNQUOTED_PATH_STARTS = {
++            "@": TokenType.STAGE_PATH,
++            "@~": TokenType.STAGE_PATH,
++            "FILE://": TokenType.URI_START,
++        }
++        UNQUOTED_PATH_TERMINATORS = {",", ";", "(", ")", "'", "`", "~", "<", ">", "|"}
++
+         COMMANDS = tokens.Tokenizer.COMMANDS - {TokenType.SHOW}
+ 
+     Generator = SnowflakeGenerator
+diff --git a/sqlglot/parsers/snowflake.py b/sqlglot/parsers/snowflake.py
+index 50065b33a0..cf34de31c8 100644
+--- a/sqlglot/parsers/snowflake.py
++++ b/sqlglot/parsers/snowflake.py
+@@ -800,6 +800,11 @@ class SnowflakeParser(parser.Parser):
+         TokenType.UNDROP: lambda self: self._parse_undrop(),
+     }
+ 
++    PRIMARY_PARSERS = {
++        **parser.Parser.PRIMARY_PARSERS,
++        TokenType.STAGE_PATH: lambda self, token: self.expression(exp.var(token.text), token),
++    }
++
+     PROPERTY_PARSERS = {
+         **parser.Parser.PROPERTY_PARSERS,
+         "CREDENTIALS": lambda self: self._parse_credentials_property(),
+@@ -1174,7 +1179,7 @@ def _parse_table_parts(
+         # https://docs.snowflake.com/en/user-guide/querying-stage
+         if self._match(TokenType.STRING, advance=False):
+             table = self._parse_string()
+-        elif self._match_text_seq("@", advance=False):
++        elif self._match(TokenType.STAGE_PATH, advance=False):
+             table = self._parse_location_path()
+         else:
+             table = None
+@@ -1356,6 +1361,9 @@ def _parse_file_location(self) -> exp.Expr | None:
+         )
+ 
+     def _parse_location_path(self) -> exp.Var:
++        if self._match_set((TokenType.STAGE_PATH, TokenType.URI_START)):
++            return self.expression(exp.var(self._prev.text), self._prev)
++
+         start = self._curr
+         self._advance_any(ignore_reserved=True)
+ 
+diff --git a/sqlglot/tokenizer_core.py b/sqlglot/tokenizer_core.py
+index cde8782c57..93d4436ca8 100644
+--- a/sqlglot/tokenizer_core.py
++++ b/sqlglot/tokenizer_core.py
+@@ -87,6 +87,7 @@ class TokenType(IntEnum):
+     EXCLAMATION = auto()
+ 
+     URI_START = auto()
++    STAGE_PATH = auto()
+ 
+     BLOCK_START = auto()
+     BLOCK_END = auto()
+@@ -590,6 +591,8 @@ class TokenizerCore:
+         "numeric_escapes_are_bytes",
+         "byte_strings_are_bytes",
+         "lone_surrogate_replacement",
++        "unquoted_path_starts",
++        "unquoted_path_terminators",
+     )
+ 
+     def __init__(
+@@ -627,6 +630,8 @@ def __init__(
+         numeric_escapes_are_bytes: bool,
+         byte_strings_are_bytes: bool,
+         lone_surrogate_replacement: str,
++        unquoted_path_starts: dict[str, TokenType],
++        unquoted_path_terminators: set[str],
+     ) -> None:
+         self.single_tokens = single_tokens
+         self.keywords = keywords
+@@ -661,6 +666,8 @@ def __init__(
+         self.numeric_escapes_are_bytes = numeric_escapes_are_bytes
+         self.byte_strings_are_bytes = byte_strings_are_bytes
+         self.lone_surrogate_replacement = lone_surrogate_replacement
++        self.unquoted_path_starts = unquoted_path_starts
++        self.unquoted_path_terminators = unquoted_path_terminators
+         self.sql = ""
+         self.size = 0
+         self.tokens: list[Token] = []
+@@ -892,13 +899,22 @@ def _scan_keywords(self) -> None:
+                 return
+             if prev_space or single_token or not char:
+                 word = word.upper()
++                path_type = self.unquoted_path_starts.get(word)
++                if path_type is not None:
++                    self._advance(size - 1)
++                    self._scan_unquoted_path(path_type)
++                    return
+                 if word in self.keywords:
+                     self._advance(size - 1)
+                     self._add(self.keywords[word], text=word)
+                     return
+ 
+         if self._char in single_tokens:
+-            self._add(single_tokens[self._char], text=self._char)
++            path_type = self.unquoted_path_starts.get(self._char)
++            if path_type is not None and not self._is_unquoted_path_end(self._peek):
++                self._scan_unquoted_path(path_type)
++            else:
++                self._add(single_tokens[self._char], text=self._char)
+             return
+ 
+         self._scan_var()
+@@ -1175,6 +1191,48 @@ def _scan_identifier(self, identifier_end: str) -> None:
+         )
+         self._add(TokenType.IDENTIFIER, text)
+ 
++    def _is_unquoted_path_end(self, char: str) -> bool:
++        return not char or char.isspace() or char in self.unquoted_path_terminators
++
++    def _scan_unquoted_path(self, token_type: TokenType) -> None:
++        sql = self.sql
++        size = self.size
++        identifiers = self.identifiers
++        end = self._current
++        in_name = token_type == TokenType.STAGE_PATH
++        quoted = False
++
++        while end < size:
++            char = sql[end]
++            if self._is_unquoted_path_end(char):
++                break
++
++            end += 1
++            if char == "/":
++                in_name = False
++            elif in_name and char in identifiers:
++                # Quoted name parts, e.g. @"my stage"/path, may contain whitespace or terminators
++                quote_end = identifiers[char]
++                quoted = True
++                while True:
++                    if end >= size:
++                        raise TokenError(f"Missing {quote_end} from {self._line}:{self._start}")
++                    end += 1
++                    if sql[end - 1] == quote_end:
++                        if end < size and sql[end] == quote_end:
++                            end += 1
++                        else:
++                            break
++
++        if quoted:
++            # Advance one char at a time so that newlines in quoted names update the line and column
++            while self._current < end:
++                self._advance()
++        elif end > self._current:
++            self._advance(end - self._current)
++
++        self._add(token_type)
++
+     def _scan_var(self) -> None:
+         var_single_tokens = self.var_single_tokens
+         single_tokens = self.single_tokens
+diff --git a/sqlglot/tokens.py b/sqlglot/tokens.py
+index 7806999a12..4cf3c708e9 100644
+--- a/sqlglot/tokens.py
++++ b/sqlglot/tokens.py
+@@ -68,6 +68,8 @@ class _TokenizerBase:
+     NESTED_COMMENTS: t.ClassVar[bool]
+     DASH_COMMENT_REQUIRES_BOUNDARY: t.ClassVar[bool]
+     COMMENTS_TERMINATE_AT_NEWLINE_ONLY: t.ClassVar[bool]
++    UNQUOTED_PATH_STARTS: t.ClassVar[dict[str, TokenType]]
++    UNQUOTED_PATH_TERMINATORS: t.ClassVar[set[str]]
+     TOKENS_PRECEDING_HINT: t.ClassVar[set[TokenType]]
+     HEREDOC_STRING_ALTERNATIVE: t.ClassVar[TokenType]
+     COMMENTS: t.ClassVar[list[str | tuple[str, str]]]
+@@ -120,6 +122,7 @@ def __init_subclass__(cls, **kwargs: t.Any) -> None:
+                 *cls._COMMENTS,
+                 *cls._QUOTES,
+                 *cls._FORMAT_STRINGS,
++                *(start for start in cls.UNQUOTED_PATH_STARTS if len(start) > 1),
+             )
+             if " " in key or any(single in key for single in cls.SINGLE_TOKENS)
+         )
+@@ -212,6 +215,12 @@ class Tokenizer(_TokenizerBase):
+     # Whether "--"/"#" line comments are terminated only by "\n", and not also by "\r"
+     COMMENTS_TERMINATE_AT_NEWLINE_ONLY = False
+ 
++    # Maps prefixes that start an unquoted path (e.g. Snowflake's @stage/path) to its token type.
++    # The path is consumed verbatim up to whitespace or one of UNQUOTED_PATH_TERMINATORS.
++    # Single-char prefixes must also be SINGLE_TOKENS and only start a path if one follows them
++    UNQUOTED_PATH_STARTS: t.ClassVar[dict[str, TokenType]] = {}
++    UNQUOTED_PATH_TERMINATORS: t.ClassVar[set[str]] = set()
++
+     HINT_START = "/*+"
+ 
+     TOKENS_PRECEDING_HINT = {TokenType.SELECT, TokenType.INSERT, TokenType.UPDATE, TokenType.DELETE}
+@@ -608,6 +617,8 @@ def _init_core(self) -> TokenizerCore:
+             numeric_escapes_are_bytes=self.NUMERIC_ESCAPES_ARE_BYTES,
+             byte_strings_are_bytes=self.dialect.BYTE_STRING_IS_BYTES_TYPE,
+             lone_surrogate_replacement=self.LONE_SURROGATE_REPLACEMENT,
++            unquoted_path_starts=self.UNQUOTED_PATH_STARTS,
++            unquoted_path_terminators=self.UNQUOTED_PATH_TERMINATORS,
+         )
+ 
+     def tokenize(self, sql: str) -> list[Token]:
+diff --git a/tests/dialects/test_snowflake.py b/tests/dialects/test_snowflake.py
+index 8421336ad5..1f9877fd21 100644
+--- a/tests/dialects/test_snowflake.py
++++ b/tests/dialects/test_snowflake.py
+@@ -1,11 +1,12 @@
+ from unittest import mock
+ 
+-from sqlglot import ParseError, UnsupportedError, exp, parse_one
++from sqlglot import ParseError, UnsupportedError, exp, parse_one, tokenize
+ from sqlglot.optimizer.annotate_types import annotate_types
+ from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
+ from sqlglot.optimizer.qualify import qualify
+ from sqlglot.optimizer.qualify_columns import quote_identifiers
+ from sqlglot.parser import logger as parser_logger
++from sqlglot.tokens import TokenType
+ from tests.dialects.test_dialect import Validator
+ 
+ 
+@@ -3847,6 +3848,86 @@ def test_staged_files(self):
+             "SELECT * FROM @test.public.thing/location/somefile.csv (FILE_FORMAT => 'fmt')",
+         )
+ 
++    def test_stage_path_tokenization(self):
++        for sql, token_type, text in (
++            ("SELECT $1 FROM @s/a--b", TokenType.STAGE_PATH, "@s/a--b"),
++            ("SELECT $1 FROM @s/a//b", TokenType.STAGE_PATH, "@s/a//b"),
++            ("SELECT $1 FROM @s/a/*b", TokenType.STAGE_PATH, "@s/a/*b"),
++            ("SELECT $1 FROM @s/a/*b*/c", TokenType.STAGE_PATH, "@s/a/*b*/c"),
++            ("LIST @s/a--b", TokenType.STAGE_PATH, "@s/a--b"),
++            ("LIST @~/a--b", TokenType.STAGE_PATH, "@~/a--b"),
++            ('LIST @stg/p"x"', TokenType.STAGE_PATH, '@stg/p"x"'),
++            ('LIST @"my stage"/a--b', TokenType.STAGE_PATH, '@"my stage"/a--b'),
++            ("COPY INTO t FROM @s/a--b/c", TokenType.STAGE_PATH, "@s/a--b/c"),
++            ("COPY INTO t FROM file:///tmp/a--b", TokenType.URI_START, "file:///tmp/a--b"),
++        ):
++            with self.subTest(sql):
++                tokens = tokenize(sql, read="snowflake")
++                token = tokens[-1]
++                self.assertEqual(token.token_type, token_type)
++                self.assertEqual(token.text, text)
++                self.assertEqual((token.start, token.end), (len(sql) - len(text), len(sql) - 1))
++                self.assertFalse(any(t.comments for t in tokens))
++
++        token = tokenize("SELECT $1 FROM @s/a -- note", read="snowflake")[-1]
++        self.assertEqual((token.token_type, token.text), (TokenType.STAGE_PATH, "@s/a"))
++        self.assertEqual(token.comments, [" note"])
++
++        tokens = tokenize("LIST @stg/ppattern='.*'", read="snowflake")
++        self.assertEqual(
++            [(t.token_type, t.text) for t in tokens[1:]],
++            [(TokenType.STAGE_PATH, "@stg/ppattern="), (TokenType.STRING, ".*")],
++        )
++
++        self.assertEqual(tokenize("SELECT @", read="snowflake")[-1].token_type, TokenType.PARAMETER)
++
++        tokens = tokenize('PUT file://a"b.csv @stg; SELECT 1 -- "', read="snowflake")
++        self.assertEqual(
++            [(t.token_type, t.text) for t in tokens[:4]],
++            [
++                (TokenType.PUT, "PUT"),
++                (TokenType.URI_START, 'file://a"b.csv'),
++                (TokenType.STAGE_PATH, "@stg"),
++                (TokenType.SEMICOLON, ";"),
++            ],
++        )
++        self.assertEqual(tokens[-1].comments, [' "'])
++
++        tokens = tokenize('LIST @"a\nb"/x; SELECT 1', read="snowflake")
++        self.assertEqual(tokens[1].text, '@"a\nb"/x')
++        self.assertEqual([(t.line, t.col) for t in tokens[2:]], [(2, 5), (2, 12), (2, 14)])
++
++        for sql in (
++            "SELECT $1 FROM @s/a--b",
++            "SELECT $1 FROM @s/a//b",
++            "SELECT $1 FROM @s/a/*b",
++            "SELECT $1 FROM @~/a--b",
++            "SELECT $1 FROM @%t/a--b",
++            "SELECT $1 FROM @db.sch.stg/a--b",
++            "SELECT * FROM @s/a--b (FILE_FORMAT => 'f')",
++            "SELECT * FROM (SELECT $1 FROM @s/a--b) AS x",
++            "SELECT * FROM @s/a--b, @t/c--d",
++            "SELECT $1 FROM '@s/a--b'",
++            "LIST @s/a--b",
++            "COPY INTO t FROM @s/a--b/c",
++            "COPY INTO t FROM 's3://b/p'",
++            "LIST @s/a /* keep */",
++            "SELECT $1 FROM @s/a /* keep */ WHERE 1 = 1",
++            "SELECT * FROM @s /* keep */ (PATTERN => 'x')",
++            "SELECT * FROM DIRECTORY(@s /* keep */)",
++            "SELECT BUILD_SCOPED_FILE_URL(@s /* keep */, 'x')",
++        ):
++            with self.subTest(sql):
++                self.validate_identity(sql)
++
++        self.validate_identity("SELECT $1 FROM @s/a -- note", "SELECT $1 FROM @s/a /* note */")
++        self.validate_identity(
++            "PUT file:///tmp/a--b @s/p", "PUT 'file:///tmp/a--b' @s/p"
++        ).assert_is(exp.Put)
++        self.validate_identity(
++            'PUT file:///dir/a"b.csv @stg', "PUT 'file:///dir/a\"b.csv' @stg"
++        ).assert_is(exp.Put)
++
+     def test_sample(self):
+         self.validate_identity("SELECT * FROM testtable TABLESAMPLE BERNOULLI (20.3)")
+         self.validate_identity("SELECT * FROM testtable TABLESAMPLE SYSTEM (3) SEED (82)")
