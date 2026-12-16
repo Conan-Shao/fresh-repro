@@ -1,0 +1,20 @@
+{
+ "number": 7798,
+ "title": "An existing directory without schema files as --input is reported as not found",
+ "body": "`--input` pointing at a directory that exists but holds no schema file reports the directory as not found.\n\n```console\n$ mkdir emptydir\n$ datamodel-codegen --input emptydir\n```\n\n### Actual\n\n```\nFile not found: \n```\n\n(followed by the absolute path of `emptydir`)\n\nThe directory is there. `get_first_file` raises `FileNotFoundError(\"No file found in: ...\")` for this case, and the `except FileNotFoundError` around input reading in `_generation.py` replaces that message with `File not found: <input>`. With `--input-file-type jsonschema` the same input reports `Models not found in the input data`, so the two paths disagree too.\n\nExpected: the message of the callee, for example `No file found in: emptydir`.\n\nWho hits it: someone who points `--input` at a schema directory before the files are in it, or at a directory whose files have extensions the auto file type does not pick up.\n\nSame handler as #6214 (a named pipe reported as not found), which was fixed for that one shape.\n\nRelated: #6214\n",
+ "html_url": "https://github.com/datamodel-code-generator/datamodel-code-generator/issues/7798",
+ "labels": [
+  {
+   "id": 1381673233,
+   "node_id": "MDU6TGFiZWwxMzgxNjczMjMz",
+   "url": "https://api.github.com/repos/datamodel-code-generator/datamodel-code-generator/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-05T21:13:54Z"
+}

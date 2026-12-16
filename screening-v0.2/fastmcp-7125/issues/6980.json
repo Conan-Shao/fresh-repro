@@ -1,0 +1,42 @@
+{
+ "number": 6980,
+ "title": "Generated CLIs replace omitted Python defaults with serialized schema defaults",
+ "body": "### What happened?\n\nA generated CLI sends a JSON Schema default even when I omit that option. For a `SecretStr` Python default, this sends its masked `\"**********\"` representation and replaces the real server value. A generated CLI also keeps sending stale defaults after the server changes them. Direct Client calls that omit the argument work. I expected omitted optional values to remain omitted, with advertised defaults still shown in help.\n\n### Example Code\n\nSave as `server.py`:\n\n```python\nfrom pydantic import SecretStr\nfrom fastmcp import FastMCP\n\nmcp = FastMCP(\"defaults\")\n\n@mcp.tool\ndef configured(token: SecretStr = SecretStr(\"example-value\")) -> bool:\n    return token.get_secret_value() == \"example-value\"\n```\n\nStart `fastmcp run server.py --transport http --port 8000`, then in another terminal:\n\n```sh\nfastmcp generate-cli http://127.0.0.1:8000/mcp cli.py --no-skill --auth none\npython cli.py call-tool configured\n```\n\nActual: `{\"result\": false}`. Expected: `{\"result\": true}`, using the server's omitted-argument default. Only a synthetic example value is used.\n\n### Version Information\n\nUpstream main 55b1ece430e16274aa92d701906f9ea27765c0e8; MCP 2.3.0; Python 3.12.14; macOS arm64. Reproduced with in-memory generated commands and real HTTP/CLI subprocesses. This report concerns generated CLI argument handling, independently of Tool.from_tool defaults in #6499.\n\n🤖 Prepared with OpenAI Codex. A focused fix and regression tests are ready.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6980",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-02T16:47:56Z"
+}

@@ -1,0 +1,687 @@
+diff --git a/scripts/test_sleep_allowlist.toml b/scripts/test_sleep_allowlist.toml
+index 86bd549a26..5e4555504d 100644
+--- a/scripts/test_sleep_allowlist.toml
++++ b/scripts/test_sleep_allowlist.toml
+@@ -27,5 +27,5 @@ count = 1
+ reason = "polling pause while another process writes a case chunk"
+ 
+ ["tests/main/test_main_watch.py"]
+-count = 15
++count = 11
+ reason = "polling pauses of the watch CLI tests (ready delay, change retries, poll step)"
+diff --git a/src/datamodel_code_generator/watch.py b/src/datamodel_code_generator/watch.py
+index b9b73b8106..1bb896bcd1 100644
+--- a/src/datamodel_code_generator/watch.py
++++ b/src/datamodel_code_generator/watch.py
+@@ -14,7 +14,6 @@
+ 
+ if TYPE_CHECKING:
+     from collections.abc import Callable, Iterator
+-    from collections.abc import Set as AbstractSet
+ 
+     from datamodel_code_generator._cli_config import Config
+     from datamodel_code_generator.watch_dependencies import WatchDependencies
+@@ -32,6 +31,11 @@ def _get_watchfiles() -> Any:
+     return watchfiles
+ 
+ 
++def _changed_since_generation(dependencies: WatchDependencies) -> bool:
++    """Return whether a dependency differs from what the last generation read."""
++    return dependencies._changed_since_generation()  # noqa: SLF001
++
++
+ def _watch_filter(
+     dependencies: WatchDependencies, *, accept_directory_events: bool = False
+ ) -> Callable[[Any, str], bool]:
+@@ -62,6 +66,7 @@ class _WatchContext:
+     config: Config
+     dependencies: WatchDependencies
+     regenerate: Callable[[], Exit]
++    watch_path: Path
+     watch_delay: float | None = None
+ 
+     @property
+@@ -79,6 +84,7 @@ class _WatcherState:
+     pending_paths: set[str] = field(default_factory=set)
+     error: BaseException | None = None
+     exhausted: bool = False
++    started: bool = False
+ 
+     def add_changes(self, changes: set[tuple[Any, str]]) -> None:
+         """Keep a diagnostic sample and the distinct changed paths without retaining an unbounded event stream."""
+@@ -103,11 +109,8 @@ def is_ready(self) -> bool:
+         return self.has_pending_changes or self.error is not None or self.exhausted
+ 
+ 
+-def _regenerate_after_change(changes: AbstractSet[tuple[Any, str]] | None, regenerate: Callable[[], Exit]) -> None:
+-    if changes is None:
+-        print("\nDetected changes while restarting the watcher.")
+-    else:
+-        print(f"\nDetected changes: {changes}")
++def _regenerate_after_change(announcement: str, regenerate: Callable[[], Exit]) -> None:
++    print(f"\n{announcement}")
+     print("Regenerating...")
+     try:
+         _regenerate(regenerate)
+@@ -143,6 +146,11 @@ def _watch_changes(
+     check that notices a missing dependency appearing. A batch whose changes the last generation already saw, such as
+     the late events of a change a fingerprint fallback regenerated, starts no generation; the regeneration loop judges
+     the changes again once a generation that started meanwhile has published what it saw.
++
++    The first batch, empty after a timeout or not, marks the watcher started: watchfiles creates the watcher when the
++    stream is first iterated and keeps every event from then on. It sleeps one step, the watch delay, before it checks
++    for a timeout, so the first batch comes up to one watch delay after the watcher exists, two on macOS, where the
++    native watcher reports recent events such as the last generation's writes and the batch waits out their debounce.
+     """
+     force_polling = _force_polling()
+     includes_dependency = _watch_filter(context.dependencies, accept_directory_events=True)
+@@ -158,14 +166,18 @@ def _watch_changes(
+             force_polling=force_polling,
+             poll_delay_ms=poll_delay_ms,
+             recursive=True,
+-            rust_timeout=poll_delay_ms if force_polling else 5000,
++            rust_timeout=poll_delay_ms,
+             stop_event=stop_event,
+             watch_filter=None,
+-            yield_on_timeout=force_polling,
++            yield_on_timeout=True,
+         ):
++            if not state.started:
++                with condition:
++                    state.started = True
++                    condition.notify()
+             changes = {(change, path) for change, path in raw_changes if includes_dependency(change, path)}
+             if not changes:
+-                if not context.dependencies._polling_dependencies_changed():  # noqa: SLF001
++                if not force_polling or not _changed_since_generation(context.dependencies):
+                     pending_polling_fallback = False
+                     continue
+                 if not pending_polling_fallback:
+@@ -188,6 +200,16 @@ def _watch_changes(
+             condition.notify()
+ 
+ 
++def _wait_for_start(condition: threading.Condition, state: _WatcherState) -> bool:
++    """Block until the watcher has started, failed or ended, and return whether it has not failed.
++
++    A failure is left for ``_wait_for_changes`` to raise, the one place that surfaces what the watcher raised.
++    """
++    with condition:
++        condition.wait_for(lambda: state.started or state.is_ready)
++        return state.error is None
++
++
+ def _wait_for_changes(
+     condition: threading.Condition, state: _WatcherState
+ ) -> tuple[set[tuple[Any, str]], set[str]] | None:
+@@ -222,8 +244,11 @@ def _watch_once(
+ ) -> bool:
+     """Run one watcher on ``watch_roots`` and return whether to restart it on the current roots.
+ 
+-    watchfiles raises ``FileNotFoundError`` only while it creates the watcher, for a root that vanished after the
+-    dependency graph was published: the roots are computed again and the watcher restarts.
++    Nothing runs before the watcher has started, so a change made from then on is reported: a restarted watcher catches
++    up on what changed while no watcher ran, and the first one announces that it watches and regenerates once if a
++    dependency changed after the last generation read it. watchfiles raises ``FileNotFoundError`` only while it creates
++    the watcher, for a root that vanished after the dependency graph was published: the roots are computed again and
++    the watcher restarts.
+     """
+     stop_event = threading.Event()
+     condition = threading.Condition()
+@@ -236,8 +261,13 @@ def _watch_once(
+     )
+     watcher.start()
+     try:
+-        if catch_up:
+-            _regenerate_after_change(None, context.regenerate)
++        not_failed = _wait_for_start(condition, state)
++        if not catch_up:
++            print(f"Watching {context.watch_path} for changes... (Ctrl+C to stop)")
++        if not_failed and (catch_up or _changed_since_generation(context.dependencies)):
++            _regenerate_after_change(
++                f"Detected changes while {'restarting' if catch_up else 'starting'} the watcher.", context.regenerate
++            )
+             if _misses_a_root(context.dependencies, watch_roots):
+                 return True
+ 
+@@ -245,7 +275,7 @@ def _watch_once(
+             changes, paths = pending
+             if context.dependencies._saw_changes(paths):  # noqa: SLF001
+                 continue
+-            _regenerate_after_change(changes, context.regenerate)
++            _regenerate_after_change(f"Detected changes: {changes}", context.regenerate)
+             if _misses_a_root(context.dependencies, watch_roots):
+                 return True
+     except FileNotFoundError:
+@@ -281,13 +311,12 @@ def watch_and_regenerate(
+     if force_polling := _force_polling():
+         dependencies.enable_polling_fingerprints()
+ 
+-    print(f"Watching {watch_path} for changes... (Ctrl+C to stop)")
+-
+     watch_context = _WatchContext(
+         watchfiles,
+         config,
+         dependencies,
+         regenerate,
++        watch_path,
+         watch_delay,
+     )
+     catch_up = False
+diff --git a/src/datamodel_code_generator/watch_dependencies.py b/src/datamodel_code_generator/watch_dependencies.py
+index 3e6d2d585f..7ac2a3b1a1 100644
+--- a/src/datamodel_code_generator/watch_dependencies.py
++++ b/src/datamodel_code_generator/watch_dependencies.py
+@@ -74,7 +74,7 @@ class _DependencySnapshot:
+     output: Path | None
+     outputs: dict[Path, bool]
+     recovery_paths: frozenset[Path]
+-    polling_fingerprints: dict[Path, tuple[int, int, int]] | None
++    fingerprints: dict[Path, tuple[int, int, int]]
+     watch_roots: tuple[Path, ...]
+ 
+ 
+@@ -124,6 +124,37 @@ def _resolved_path(path: Path) -> Path:
+     return resolved(lexical(path))
+ 
+ 
++def _is_written_output(
++    path: Path,
++    path_variants: frozenset[Path],
++    outputs: Mapping[Path, bool],
++    files: frozenset[Path],
++    recovery_paths: frozenset[Path],
++) -> bool:
++    """Return whether a path is one the run writes, so no change to it is the user's.
++
++    That is an output, such as a lock the run updates, or a path in an output directory that is no dependency file. A
++    recovery candidate, a file a failed generation read, never is: the next generation must notice its repair.
++    """
++    if path_variants & recovery_paths:
++        return False
++    try:
++        location = resolved(path)
++    except (OSError, ValueError):
++        location = path
++    return any(
++        location == output or (is_directory and location.is_relative_to(output) and not path_variants & files)
++        for output, is_directory in outputs.items()
++    )
++
++
++def _read_files(files: frozenset[Path], outputs: Mapping[Path, bool], recovery_paths: frozenset[Path]) -> set[Path]:
++    """Return the dependency files whose fingerprints count: those the run does not write itself."""
++    return {
++        path for path in files if not _is_written_output(path, _path_variants(path), outputs, files, recovery_paths)
++    }
++
++
+ def _path_fingerprint(path: Path) -> tuple[int, int, int]:
+     try:
+         status = path.stat()
+@@ -241,17 +272,11 @@ def _create_snapshot(self) -> _DependencySnapshot:
+         collector = _current_collector.get()
+         generation_fingerprints = (
+             collector.polling_fingerprints if collector is not None and collector.owner is self else None
+-        )
+-        polling_fingerprints = (
+-            {
+-                path: generation_fingerprints[path]
+-                if generation_fingerprints is not None and path in generation_fingerprints
+-                else _path_fingerprint(path)
+-                for path in files | directories
+-            }
+-            if self._polling_fingerprints_enabled
+-            else None
+-        )
++        ) or {}
++        fingerprints = {
++            path: generation_fingerprints[path] if path in generation_fingerprints else _path_fingerprint(path)
++            for path in _read_files(files, outputs, recovery_paths) | directories
++        }
+         output = next(iter(self._outputs)) if len(self._outputs) == 1 else None
+         return _DependencySnapshot(
+             files,
+@@ -260,7 +285,7 @@ def _create_snapshot(self) -> _DependencySnapshot:
+             output,
+             outputs,
+             recovery_paths,
+-            polling_fingerprints,
++            fingerprints,
+             watch_roots,
+         )
+ 
+@@ -268,18 +293,18 @@ def _publish(self) -> None:
+         self._snapshot = self._create_snapshot()
+ 
+     def enable_polling_fingerprints(self) -> None:
+-        """Track exact dependencies only while a polling watcher needs directory events."""
++        """Judge events and polls by the fingerprints every generation records, as a polling watcher needs."""
+         with self._lock:
+             if not self._polling_fingerprints_enabled:
+                 self._polling_fingerprints_enabled = True
+-                self._publish()
++                self.refresh_watch_roots()
+ 
+     @staticmethod
+     def _add_path(
+         path: Path,
+         paths: set[Path],
+         symlink_events: set[Path],
+-        polling_fingerprints: dict[Path, tuple[int, int, int]] | None = None,
++        fingerprints: dict[Path, tuple[int, int, int]] | None = None,
+     ) -> None:
+         try:
+             path_variants = _path_variants(path)
+@@ -287,10 +312,10 @@ def _add_path(
+             symlink_events.update(_symlink_event_paths(path))
+         except (OSError, ValueError):
+             return
+-        if polling_fingerprints is not None:
++        if fingerprints is not None:
+             for dependency in path_variants:
+-                if dependency not in polling_fingerprints:
+-                    polling_fingerprints[dependency] = _path_fingerprint(dependency)
++                if dependency not in fingerprints:
++                    fingerprints[dependency] = _path_fingerprint(dependency)
+ 
+     @staticmethod
+     def _add_output(path: Path | None, outputs: dict[Path, bool], *, is_directory: bool | None = None) -> None:
+@@ -399,12 +424,11 @@ def generation(self) -> Generator[_CollectedGeneration]:
+         """Collect one generation privately, publishing a complete graph only at its end."""
+         collected = _CollectedGeneration(self)
+         # A completed generation must acknowledge the inputs it observed, not later edits.
+-        if self._polling_fingerprints_enabled:
+-            snapshot = self._snapshot
+-            observed = snapshot.files | {
+-                directory for directory in snapshot.directories if not _holds_output(directory, snapshot.outputs)
+-            }
+-            collected.polling_fingerprints = {path: _path_fingerprint(path) for path in observed}
++        snapshot = self._snapshot
++        observed = _read_files(snapshot.files, snapshot.outputs, snapshot.recovery_paths) | {
++            directory for directory in snapshot.directories if not _holds_output(directory, snapshot.outputs)
++        }
++        collected.polling_fingerprints = {path: _path_fingerprint(path) for path in observed}
+         with context_values({_current_collector: collected}):
+             try:
+                 yield collected
+@@ -539,18 +563,16 @@ def _includes_snapshot(snapshot: _DependencySnapshot, path_variants: frozenset[P
+         )
+ 
+     @staticmethod
+-    def _snapshot_polling_dependencies_changed(
+-        snapshot: _DependencySnapshot, path_variants: frozenset[Path] | None = None
+-    ) -> bool:
++    def _dependencies_changed(snapshot: _DependencySnapshot, path_variants: frozenset[Path] | None = None) -> bool:
+         return any(
+             _path_fingerprint(dependency) != fingerprint
+-            for dependency, fingerprint in (snapshot.polling_fingerprints or {}).items()
++            for dependency, fingerprint in snapshot.fingerprints.items()
+             if path_variants is None or any(dependency.is_relative_to(path_variant) for path_variant in path_variants)
+         )
+ 
+-    def _polling_dependencies_changed(self) -> bool:
+-        """Return whether a polling watcher missed an exact dependency event."""
+-        return self._snapshot_polling_dependencies_changed(self._snapshot)
++    def _changed_since_generation(self) -> bool:
++        """Return whether a dependency differs from what the last generation read."""
++        return self._dependencies_changed(self._snapshot)
+ 
+     def _saw_changes(self, paths: Collection[str]) -> bool:
+         """Return whether every changed path is as the last generation found it when it started.
+@@ -559,10 +581,11 @@ def _saw_changes(self, paths: Collection[str]) -> bool:
+         whose entries report their own changes, and one below a dependency that was missing then: when no fingerprint
+         changed since, such a path is unchanged. Any other path, and any path without fingerprints, may have changed.
+         """
+-        snapshot = self._snapshot
+-        if (fingerprints := snapshot.polling_fingerprints) is None:
++        if not self._polling_fingerprints_enabled:
+             return not paths
+-        return not self._snapshot_polling_dependencies_changed(snapshot) and all(
++        snapshot = self._snapshot
++        fingerprints = snapshot.fingerprints
++        return not self._dependencies_changed(snapshot) and all(
+             _is_directory(Path(path))
+             or any(
+                 path_variant in fingerprints
+@@ -577,20 +600,10 @@ def includes(self, path: Path) -> bool:
+         return self._includes_snapshot(self._snapshot, _path_variants(path))
+ 
+     def accepts_event(self, path: Path, *, accept_directory_events: bool = False) -> bool:
+-        """Accept recovery candidates before output exclusions and optional directory events."""
++        """Accept dependency events, and optional directory events, except on paths the run writes."""
+         snapshot = self._snapshot
+-        try:
+-            resolved_path = resolved(path)
+-        except (OSError, ValueError):
+-            resolved_path = path
+         path_variants = _path_variants(path)
+-        if path_variants & snapshot.recovery_paths:
+-            return True
+-        if any(
+-            resolved_path == output
+-            or (is_directory and resolved_path.is_relative_to(output) and not path_variants & snapshot.files)
+-            for output, is_directory in snapshot.outputs.items()
+-        ):
++        if _is_written_output(path, path_variants, snapshot.outputs, snapshot.files, snapshot.recovery_paths):
+             return False
+         includes_dependency = self._includes_snapshot(snapshot, path_variants)
+         if includes_dependency or not accept_directory_events:
+@@ -607,7 +620,9 @@ def accepts_event(self, path: Path, *, accept_directory_events: bool = False) ->
+         has_output_below = any(
+             output.is_relative_to(path_variant) for path_variant in path_variants for output in snapshot.outputs
+         )
+-        return not has_output_below or self._snapshot_polling_dependencies_changed(snapshot, path_variants)
++        return not has_output_below or (
++            self._polling_fingerprints_enabled and self._dependencies_changed(snapshot, path_variants)
++        )
+ 
+ 
+ def collector_is_active() -> bool:
+diff --git a/tests/main/test_main_watch.py b/tests/main/test_main_watch.py
+index bf484d6379..de2946f124 100644
+--- a/tests/main/test_main_watch.py
++++ b/tests/main/test_main_watch.py
+@@ -294,32 +294,23 @@ def _write_watch_cli_input_and_wait(
+     condition: Callable[[], bool],
+     description: str,
+ ) -> None:
+-    """Replace the watched file with the content and wait for the condition, touching it again while it is unmet.
++    """Replace the watched file with the content and wait for the condition.
+ 
+     Windows refuses to replace a file while the watch process has it open for reading, which only means the watcher is
+     still reading the previous version: the replacement is retried on each poll of the wait, within its timeout.
+     """
+     pending_input = input_file.with_name(f".{input_file.name}.pending")
+     pending_input.write_text(content, encoding="utf-8")
+-    last_write = time.monotonic()
+     replaced = False
+ 
+     def condition_after_write() -> bool:
+-        nonlocal last_write, replaced
++        nonlocal replaced
+ 
+         if not replaced:
+             with suppress(PermissionError):
+                 pending_input.replace(input_file)
+                 replaced = True
+-                last_write = time.monotonic()
+-        if replaced and condition():
+-            return True
+-
+-        now = time.monotonic()
+-        if replaced and now - last_write >= WATCH_CLI_CHANGE_RETRY_SECONDS:
+-            input_file.touch()
+-            last_write = now
+-        return False
++        return replaced and condition()
+ 
+     _wait_for_watch_cli(process, stdout_lines, stderr_lines, condition_after_write, description)
+ 
+@@ -430,7 +421,6 @@ def _wait_for_watch_cli_ready(
+             "watch mode to start",
+             timeout=WATCH_CLI_STARTUP_TIMEOUT_SECONDS,
+         )
+-        time.sleep(WATCH_CLI_READY_DELAY_SECONDS)
+     except BaseException:
+         _stop_watch_cli(process, stdout_thread, stderr_thread)
+         raise
+@@ -1101,7 +1091,6 @@ def test_watch_cli_regenerates_for_consecutive_input_changes_without_restart(
+     )
+ 
+     try:
+-        time.sleep(WATCH_CLI_CHANGE_RETRY_SECONDS)
+         completed_before_first_change = sum(line.strip() == "Done." for line in stdout_lines)
+         first_update = tmp_path / "schema-first-update.json"
+         first_update.write_text((file_change_data_path / "changed.json").read_text(encoding="utf-8"), encoding="utf-8")
+@@ -1156,7 +1145,6 @@ def test_watch_cli_regenerates_when_a_symlinked_input_is_repointed(tmp_path: Pat
+     )
+ 
+     try:
+-        time.sleep(WATCH_CLI_CHANGE_RETRY_SECONDS)
+         replacement_link = tmp_path / "input-replacement.json"
+         replacement_link.symlink_to(second_input.relative_to(tmp_path))
+         replacement_link.replace(input_link)
+@@ -1197,7 +1185,6 @@ def test_watch_cli_regenerates_when_a_symlinked_input_directory_is_repointed(tmp
+     )
+ 
+     try:
+-        time.sleep(WATCH_CLI_CHANGE_RETRY_SECONDS)
+         input_link.unlink()
+         input_link.symlink_to(second_directory.relative_to(tmp_path), target_is_directory=True)
+         _wait_for_watch_cli(
+@@ -1402,7 +1389,7 @@ def publish_stale_timeout(
+             condition.notify()
+ 
+     monkeypatch.setattr(watch_module, "_watch_changes", publish_stale_timeout)
+-    context = watch_module._WatchContext(SimpleNamespace(), config, dependencies, lambda: Exit.OK)
++    context = watch_module._WatchContext(SimpleNamespace(), config, dependencies, lambda: Exit.OK, input_file)
+ 
+     assert not watch_module._watch_once(context, dependencies.watch_roots(), catch_up=False)
+ 
+@@ -2239,7 +2226,7 @@ def watch(*_paths: object, **watch_kwargs: object) -> object:
+     condition = threading.Condition()
+     state = watch_module._WatcherState(set())
+     watch_module._watch_changes(
+-        watch_module._WatchContext(PollingEvents(), config, dependencies, lambda: Exit.OK),
++        watch_module._WatchContext(PollingEvents(), config, dependencies, lambda: Exit.OK, input_file),
+         dependencies.watch_roots(),
+         threading.Event(),
+         condition,
+@@ -2262,7 +2249,7 @@ def watch(*_paths: object, **_kwargs: object) -> object:
+     monkeypatch.setattr(watch_module.sys, "platform", "linux")
+     native_state = watch_module._WatcherState(set())
+     watch_module._watch_changes(
+-        watch_module._WatchContext(NativeEvents(), config, dependencies, lambda: Exit.OK),
++        watch_module._WatchContext(NativeEvents(), config, dependencies, lambda: Exit.OK, input_file),
+         dependencies.watch_roots(),
+         threading.Event(),
+         threading.Condition(),
+@@ -2309,18 +2296,18 @@ def test_watch_dependencies_accepts_polling_parent_events_for_changed_inputs(tmp
+     dependencies.enable_polling_fingerprints()
+ 
+     assert _path_fingerprint(tmp_path / "missing.json") == (-1, -1, -1)
+-    assert not dependencies._polling_dependencies_changed()
++    assert not dependencies._changed_since_generation()
+     assert not dependencies.accepts_event(project_directory, accept_directory_events=True)
+     replacement = project_directory / "schema-replacement.json"
+     replacement.write_text(WATCH_SCHEMA_CHANGED, encoding="utf-8")
+     replacement.replace(input_file)
+-    assert dependencies._polling_dependencies_changed()
++    assert dependencies._changed_since_generation()
+     assert dependencies.accepts_event(project_directory, accept_directory_events=True)
+ 
+     with dependencies.generation():
+         pass
+     output_file.touch()
+-    assert not dependencies._polling_dependencies_changed()
++    assert not dependencies._changed_since_generation()
+     assert not dependencies.accepts_event(project_directory, accept_directory_events=True)
+ 
+     dependencies.add_directory(project_directory)
+@@ -2342,10 +2329,10 @@ def test_watch_dependencies_accepts_polling_parent_events_for_changed_inputs(tmp
+         assert_output(output_file.read_text(), suffix=".py")
+         replacement.write_text("generated output\n", encoding="utf-8")
+         replacement.replace(output_file)
+-    assert not dependencies._polling_dependencies_changed()
++    assert not dependencies._changed_since_generation()
+     assert not dependencies.accepts_event(output_file, accept_directory_events=True)
+     child_file.write_text(WATCH_SCHEMA_INITIAL, encoding="utf-8")
+-    assert dependencies._polling_dependencies_changed()
++    assert dependencies._changed_since_generation()
+     assert dependencies.accepts_event(project_directory, accept_directory_events=True)
+ 
+     template_directory = tmp_path / "templates"
+@@ -2355,10 +2342,10 @@ def test_watch_dependencies_accepts_polling_parent_events_for_changed_inputs(tmp
+     )
+     with dependencies.generation():
+         pass
+-    assert not dependencies._polling_dependencies_changed()
++    assert not dependencies._changed_since_generation()
+     with dependencies.generation():
+         template_directory.rmdir()
+-    assert dependencies._polling_dependencies_changed()
++    assert dependencies._changed_since_generation()
+ 
+ 
+ @pytest.mark.allow_direct_assert
+@@ -2941,9 +2928,13 @@ def _watch_in_steps(
+     watch_delay: float = 0.05,
+     *,
+     late_events: bool = False,
++    timeline: list[str] | None = None,
+ ) -> list[bool]:
+     """Watch with real watchfiles as on ``platform`` and return, per generation, whether ``observed_path`` existed.
+ 
++    ``timeline`` receives ``live`` when a watcher yields its first batch, which it does only once it watches, and
++    ``generation`` when a generation ends.
++
+     Each generation runs the next step after it ends (an ``_OnceHandled`` step starts in the background), and the
+     generation after the last step stops watch mode. With ``late_events``, each batch of events arrives after two polls
+     without events, as on a slow runner: when a dependency changed, those polls start a fingerprint fallback, and the
+@@ -2967,6 +2958,7 @@ def _watch_in_steps(
+     ]
+     dropped_paths = {path for _index, path in announced_paths}
+     pending_announcements: set[Path] = set()
++    events: list[str] = [] if timeline is None else timeline
+ 
+     def wait_for_a_generation_after(ended_generations: int) -> None:
+         with handled:
+@@ -2978,7 +2970,7 @@ def deliver(changes: set[tuple[watchfiles.Change, str]]) -> Iterator[set[tuple[w
+         if late_events and changes:
+             with handled:
+                 ended_generations = len(generations)
+-            falls_back = dependencies._polling_dependencies_changed()
++            falls_back = dependencies._changed_since_generation()
+             yield set()
+             yield set()
+             if falls_back:
+@@ -2989,7 +2981,11 @@ def deliver(changes: set[tuple[watchfiles.Change, str]]) -> Iterator[set[tuple[w
+             handled.notify_all()
+ 
+     def observed_watch(*paths: Path, **options: object) -> Iterator[set[tuple[watchfiles.Change, str]]]:
++        live = False
+         for reported in prompt_watch(*paths, **options):
++            if not live:
++                live = True
++                events.append("live")
+             with handled:
+                 announcement = {
+                     (watchfiles.Change.added if path.exists() else watchfiles.Change.deleted, str(path))
+@@ -3022,6 +3018,7 @@ def regenerate() -> Exit:
+             observed = observed_path.exists()
+         with handled:
+             generations.append(observed)
++            events.append("generation")
+             handled.notify_all()
+         if (pending := next(pending_steps, None)) is None:
+             raise KeyboardInterrupt
+@@ -3246,7 +3243,7 @@ def test_watch_restarts_when_a_root_vanishes_before_the_watcher_starts(
+     """A root removed after the graph was published restarts the watcher on the current roots and catches up.
+ 
+     The input restored in a new directory is a new root again: the watcher restarts once more and catches up the edit
+-    made before it started.
++    made before it started. Each catch-up runs once its watcher is live.
+     """
+     from datamodel_code_generator.watch_dependencies import WatchDependencies
+ 
+@@ -3263,6 +3260,7 @@ def test_watch_restarts_when_a_root_vanishes_before_the_watcher_starts(
+     shutil.rmtree(schema_directory)
+     restored_directory.mkdir()
+     (restored_directory / input_file.name).write_text(WATCH_SCHEMA_INITIAL, encoding="utf-8")
++    timeline: list[str] = []
+ 
+     generations = _watch_in_steps(
+         monkeypatch,
+@@ -3273,13 +3271,39 @@ def test_watch_restarts_when_a_root_vanishes_before_the_watcher_starts(
+             lambda: restored_directory.rename(schema_directory),
+             lambda: _write_atomically(input_file, WATCH_SCHEMA_CHANGED),
+         ],
++        timeline=timeline,
+     )
+ 
+     assert published_roots
+     assert generations == [False, True, True]
++    assert timeline == ["live", "generation", "generation", "live", "generation"]
+     assert capsys.readouterr().out.count("Detected changes while restarting the watcher.") == 2
+ 
+ 
++@pytest.mark.parametrize("platform", ["darwin", "linux"])
++@pytest.mark.allow_direct_assert("a watch run is checked by the generations it made, which no output file records")
++def test_watch_regenerates_an_edit_made_before_the_watcher_starts(
++    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], platform: str
++) -> None:
++    """An edit made after the last generation read the input and before watch mode starts is regenerated at once.
++
++    No watcher exists yet, so no event reports the edit and a polling watcher's first scan already holds it; only
++    what the generation read tells it changed.
++    """
++    from datamodel_code_generator.watch_dependencies import WatchDependencies
++
++    input_file = tmp_path / "schema.json"
++    input_file.write_text(WATCH_SCHEMA_INITIAL, encoding="utf-8")
++    dependencies = WatchDependencies()
++    dependencies.add_file(input_file)
++    with dependencies.generation():
++        input_file.read_text(encoding="utf-8")
++    _write_atomically(input_file, WATCH_SCHEMA_CHANGED)
++
++    assert _watch_in_steps(monkeypatch, platform, dependencies, input_file, []) == [True]
++    assert "Detected changes while starting the watcher." in capsys.readouterr().out
++
++
+ @pytest.mark.allow_direct_assert("a watch run is checked by the generations it made, which no output file records")
+ def test_watch_polling_roots_leave_out_unrelated_project_trees(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+     """With the configuration in the project's pyproject.toml, a poll scans the dependencies, not the project tree."""
+@@ -4636,7 +4660,7 @@ def test_watch_dependencies_track_symlink_parent_events(tmp_path: Path) -> None:
+ 
+ 
+ def test_watch_cli_reports_generation_error_after_change(tmp_path: Path) -> None:
+-    """Watch mode reports generation errors after a watched file change."""
++    """Watch mode reports generation errors after a watched file change, and again when the invalid file is retried."""
+     input_file = tmp_path / "schema.json"
+     output_file = tmp_path / "output.py"
+     input_file.write_text(WATCH_SCHEMA_INITIAL, encoding="utf-8")
+@@ -4645,21 +4669,8 @@ def test_watch_cli_reports_generation_error_after_change(tmp_path: Path) -> None
+         output_file,
+     )
+ 
+-    first_modified_time: int | None = None
+-    first_error_count = 0
+-
+-    def error_after_retry() -> bool:
+-        nonlocal first_modified_time, first_error_count
+-
+-        modified_time = input_file.stat().st_mtime_ns
+-        if first_modified_time is None:
+-            first_modified_time = modified_time
+-            return False
+-        error_count = sum("Error:" in line for line in stderr_lines)
+-        if not first_error_count:
+-            first_error_count = error_count
+-            return False
+-        return modified_time != first_modified_time and error_count > first_error_count
++    def error_count() -> int:
++        return sum("Error:" in line for line in stderr_lines)
+ 
+     try:
+         _write_watch_cli_input_and_wait(
+@@ -4668,7 +4679,17 @@ def error_after_retry() -> bool:
+             stderr_lines,
+             input_file,
+             WATCH_SCHEMA_INVALID,
+-            error_after_retry,
++            lambda: error_count() > 0,
++            "the invalid input's generation error to be reported",
++        )
++        first_error_count = error_count()
++        _write_watch_cli_input_and_wait(
++            process,
++            stdout_lines,
++            stderr_lines,
++            input_file,
++            WATCH_SCHEMA_INVALID,
++            lambda: error_count() > first_error_count,
+             "the invalid input to be retried and its generation error reported",
+         )
+         assert_output(output_file.read_text(encoding="utf-8"), suffix=".py")

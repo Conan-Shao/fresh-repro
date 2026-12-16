@@ -1,0 +1,31 @@
+{
+ "number": 6298,
+ "title": "`Client(mode=\"legacy\", cache=CacheConfig(default_ttl_ms=...))` serves cached listings, although the cache is documented as inert on legacy connections",
+ "body": "### What happened?\n\nI created a client with `mode=\"legacy\"` and a `CacheConfig` that sets `default_ttl_ms`. On that legacy connection, a second `list_tools()` call is answered from the cache, so a tool added after the first listing does not show up. `list_resources()`, `list_resource_templates()` and `list_prompts()` behave the same way.\n\nThe docs (docs/clients/client.mdx, \"Response caching\") say \"a cache is inert on a legacy connection\", and the `Client` docstring for `cache` says \"Honoring is modern-only, so a cache is inert on legacy connections\". I expected the second listing to show both tools, as it does with `cache=None`, with `cache=True`, and with the same `CacheConfig` in the default mode.\n\nFound with an automated property-based tester. This report was written with AI assistance.\n\n### Example Code\n\n```Python\nimport asyncio\n\nfrom mcp.client.caching import CacheConfig\n\nfrom fastmcp import Client, FastMCP\n\nmcp = FastMCP(\"demo\")\nmcp.tool(lambda: 1, name=\"first\")\n\n\nasync def main():\n    cache = CacheConfig(target_id=\"demo\", default_ttl_ms=60_000)\n    async with Client(mcp, mode=\"legacy\", cache=cache) as client:\n        print(\"protocol:\", client.session.protocol_version)\n        print(\"before:\", [t.name for t in await client.list_tools()])\n        mcp.tool(lambda: 2, name=\"second\")\n        print(\"after: \", [t.name for t in await client.list_tools()])\n\n\nasyncio.run(main())\n```\n\nOutput:\n\n```\nprotocol: 2025-11-25\nbefore: ['first']\nafter:  ['first']\n```\n\nExpected `after:  ['first', 'second']`.\n\n### Version Information\n\n```Text\nFastMCP version:   4.1.6 (also reproduces on main at f32d524c)\nMCP version:       2.3.0\nPython version:    3.12.15\nPlatform:          macOS-26.7-arm64-arm-64bit\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6298",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-03T20:34:16Z"
+}

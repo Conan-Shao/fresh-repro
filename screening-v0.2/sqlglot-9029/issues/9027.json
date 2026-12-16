@@ -1,0 +1,8 @@
+{
+ "number": 9027,
+ "title": "Snowflake ASOF JOIN MATCH_CONDITION emits invalid SQL in DuckDB and ClickHouse",
+ "body": "### Summary\nTranspiling a Snowflake `ASOF JOIN` with `MATCH_CONDITION (...)` to DuckDB or ClickHouse currently emits `MATCH_CONDITION (...)` verbatim, which is invalid syntax in both target dialects (DuckDB and ClickHouse place the inequality condition directly inside the `ON` clause). Other dialects that do not support `MATCH_CONDITION` (such as Postgres) also emit it verbatim without flagging it as unsupported.\n\n### Steps to reproduce\n```python\nimport sqlglot\n\nsqlglot.transpile(\n    \"SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.ts >= u.ts) ON t.id = u.id\",\n    read=\"snowflake\",\n    write=\"duckdb\",\n)\n```\n\n### Expected\n```sql\nSELECT * FROM t ASOF JOIN u ON t.id = u.id AND t.ts >= u.ts\n```\n- When `ON` is omitted (`SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.ts >= u.ts)`), DuckDB should emit `ON t.ts >= u.ts`.\n- When `USING (...)` is combined with `MATCH_CONDITION (...)`, DuckDB and ClickHouse cannot combine `USING` and `ON`, so it should be flagged via `self.unsupported`.\n- Dialects without `MATCH_CONDITION` / `ASOF JOIN` support (e.g., Postgres) should flag `MATCH_CONDITION` via `self.unsupported`.\n\n### Actual\n```sql\nSELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.ts >= u.ts) ON t.id = u.id\n```\nRunning the generated query in DuckDB 1.5.5 fails with a parser syntax error at `MATCH_CONDITION`.\n\n### Notes\nI investigated this in `sqlglot/generator.py` (`join_sql`) and have a small, tested fix ready if this behavior looks good to you.\n",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9027",
+ "labels": [],
+ "created_at": "2026-11-12T12:03:28Z"
+}

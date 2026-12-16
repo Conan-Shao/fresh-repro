@@ -1,0 +1,8 @@
+{
+ "number": 8944,
+ "title": "Trino/Presto DATE_TRUNC doesn't preserve its input type when transpiling to DuckDB",
+ "body": "Since #8817 (released in 30.26.0), Snowflake `DATE_TRUNC` is parsed with `input_type_preserved=True`, so DuckDB output wraps it in `CAST(... AS DATE)` for date inputs. This keeps Snowflake's result type on DuckDB versions where `DATE_TRUNC` on a `DATE` returns `TIMESTAMP` (duckdb/duckdb#20120).\n\nTrino and Presto have the same semantics. The [Trino docs](https://trino.io/docs/current/functions/datetime.html) list `date_trunc(unit, x) → [same as input]`. But their parsers don't set the flag, so the same expression transpiles differently depending on the source dialect:\n\n```python\n>>> import sqlglot  # 30.30.0\n>>> for d in (\"snowflake\", \"trino\", \"presto\"):\n...     print(d, sqlglot.transpile(\"SELECT DATE_TRUNC('MONTH', CAST('2024-05-09' AS DATE))\", read=d, write=\"duckdb\")[0])\nsnowflake SELECT CAST(DATE_TRUNC('MONTH', CAST('2024-05-09' AS DATE)) AS DATE)\ntrino SELECT DATE_TRUNC('MONTH', CAST('2024-05-09' AS DATE))\npresto SELECT DATE_TRUNC('MONTH', CAST('2024-05-09' AS DATE))\n```\n\nOn a DuckDB that includes duckdb/duckdb#20120, the Trino/Presto output returns `TIMESTAMP` where Trino returns `DATE`.\n\nExpected: Trino/Presto `DATE_TRUNC` also sets `input_type_preserved=True`, the same way the Snowflake parser does since #8817, so a date input gets the same `CAST(... AS DATE)` on DuckDB.\n",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/8944",
+ "labels": [],
+ "created_at": "2026-11-09T07:10:34Z"
+}

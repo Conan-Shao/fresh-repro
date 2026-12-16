@@ -1,0 +1,53 @@
+{
+ "number": 5828,
+ "title": "[Bug] CIMD clients bypass OAuthProxy valid_scopes",
+ "body": "## Summary\n\nCIMD clients can bypass the OAuth proxy's scope policy. `CIMDClientManager` builds the synthetic `ProxyDCRClient` with `scope=cimd_doc.scope or self.default_scope`, taking the scope verbatim from the client-hosted metadata document. `OAuthProxy` never passes its `valid_scopes` allowlist to the manager, so a CIMD document declaring `scope=\"admin\"` passes the SDK's `client.validate_scope()` gate, is recorded in the OAuth transaction, and is forwarded to the upstream IdP — even when the proxy is configured with `valid_scopes=[\"read\"]`. The equivalent DCR registration/authorization for `admin` is rejected with `invalid_scope`.\n\n## Reproduction (offline, current `main` adf90b66)\n\n`OAuthProxy(valid_scopes=[\"read\"], required_scopes=[\"read\"], require_authorization_consent=False)` with the CIMD fetcher stubbed to return a document declaring `scope=\"admin\"`; a `GET /authorize` for that CIMD client yields:\n\n```\nadvertised / registerable valid_scopes: ['read']\nDCR scope check rejects 'admin': True\nCIMD client accepted by get_client: https://client.example.com/oauth-client.json\nclient.scope granted from document: 'admin'\nvalidate_scope('admin') result: ['admin']\nstored transaction scopes: ['admin']\nupstream authorize URL: https://idp.example.com/authorize?...&scope=admin&...\nRESULT: CIMD client can request and forward a scope outside valid_scopes (DCR clients cannot)\n```\n\nExpected: `invalid_scope` for the CIMD client as well, and `admin` must never be recorded or forwarded. The synthetic client's allowed scope set should be the intersection of the document's declared scope and the server's `valid_scopes` (or `required_scopes` when `valid_scopes` is absent), not the document's scope alone.\n\n## Suggested fix\n\nThread the server's allowlist into `CIMDClientManager` (all construction sites, including `OAuthProxy`) and intersect the document scope when constructing the client. Keep the existing `default_scope` fallback when the document omits `scope`, and refresh the allowlist in `update_default_scopes()`.\n\nThe same constraint must also apply to the legacy stored-CIMD-client fallback in `OAuthProxy.get_client()`: when the CIMD refresh fetch fails, the persisted client carries its verbatim document scope, so it must be sanitized with the same allowlist before being returned.\n\n## Tests\n\nA fix with manager-level and HTTP-level regression tests is ready: an out-of-allowlist document scope now fails the scope gate with `invalid_scope` and forwards no scope upstream, while a document scope inside the allowlist still authorizes and is recorded. I'll open the linked PR with the red/green evidence.\n\n\n<!-- oss-candidate:4fced9bffc7256f660ecb097 -->",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5828",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10434063695,
+   "node_id": "LA_kwDONWxnec8AAAACbestTw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/security",
+   "name": "security",
+   "color": "d73a4a",
+   "default": false,
+   "description": "Security fixes: input validation, SSRF/LFI prevention, auth hardening, injection defenses.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11760309236,
+   "node_id": "LA_kwDONWxnec8AAAACvPgT9A",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/high-priority",
+   "name": "high-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T03:16:55Z"
+}

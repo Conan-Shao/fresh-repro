@@ -1,0 +1,43 @@
+diff --git a/pydantic-core/src/validators/complex.rs b/pydantic-core/src/validators/complex.rs
+index c1613d8ca8b..f801e54e96b 100644
+--- a/pydantic-core/src/validators/complex.rs
++++ b/pydantic-core/src/validators/complex.rs
+@@ -54,7 +54,7 @@ impl Validator for ComplexValidator {
+         input: &(impl Input<'py> + ?Sized),
+         state: &mut ValidationState<'_, 'py>,
+     ) -> ValResult<Py<PyAny>> {
+-        let res = input.validate_complex(self.strict, py)?.unpack(state);
++        let res = input.validate_complex(state.strict_or(self.strict), py)?.unpack(state);
+         Ok(res.into_pyobject(py)?.into())
+     }
+ 
+diff --git a/tests/types/test_complex.py b/tests/types/test_complex.py
+index e810a5852bc..d9c512cddd7 100644
+--- a/tests/types/test_complex.py
++++ b/tests/types/test_complex.py
+@@ -65,3 +65,25 @@ def test_strict_complex():
+         ta.validate_python(1.0)
+     with pytest.raises(ValidationError):
+         ta.validate_python(5)
++
++
++def test_strict_complex_runtime() -> None:
++    ta = TypeAdapter(complex)
++
++    assert ta.validate_python(5) == complex(5, 0)
++    assert ta.validate_python(complex(1, 2), strict=True) == complex(1, 2)
++
++    with pytest.raises(ValidationError) as exc_info:
++        ta.validate_python(5, strict=True)
++    assert exc_info.value.errors(include_url=False) == [
++        {
++            'type': 'is_instance_of',
++            'loc': (),
++            'msg': 'Input should be an instance of complex',
++            'input': 5,
++            'ctx': {'class': 'complex'},
++        }
++    ]
++
++    with pytest.raises(ValidationError):
++        ta.validate_json('5', strict=True)

@@ -1,0 +1,31 @@
+{
+ "number": 5884,
+ "title": "fastmcp-remote does not forward elicitation, logs or progress from the remote server to the host",
+ "body": "`fastmcp-remote` bridges a remote MCP server to a local stdio process, which is how most MCP hosts reach hosted servers. When a tool on the remote server asks the user a question with `ctx.elicit`, the call fails instead of reaching the host, and `ctx.info` messages and `ctx.report_progress` updates are not delivered either. The same remote server behaves correctly when proxied with `create_proxy(url)`, which is what `fastmcp run <url>` uses.\r\n\r\nThe reproduction below uses an in-memory server in place of the remote one and a handshake-era front client, the kind a stdio host is. The bridge is built with `build_proxy` the way `fastmcp_remote.cli.run` builds it.\r\n\r\n```python\r\nimport asyncio\r\n\r\nfrom fastmcp import Client, Context, FastMCP\r\nfrom fastmcp.client.elicitation import ElicitResult\r\nfrom fastmcp.server import create_proxy\r\nfrom fastmcp_remote.cli import build_proxy\r\n\r\nremote = FastMCP(\"remote\")\r\n\r\n\r\n@remote.tool\r\nasync def confirm(ctx: Context) -> str:\r\n    await ctx.info(\"hello from remote\")\r\n    await ctx.report_progress(1, 2)\r\n    result = await ctx.elicit(\"Proceed?\", response_type=bool)\r\n    return f\"elicit action={result.action}\"\r\n\r\n\r\nasync def front(label: str, proxy) -> None:\r\n    seen = {\"elicit\": 0, \"log\": 0, \"progress\": 0}\r\n\r\n    async def on_elicit(message, response_type, params, context):\r\n        seen[\"elicit\"] += 1\r\n        return ElicitResult(action=\"accept\", content={\"value\": True})\r\n\r\n    async def on_log(message):\r\n        seen[\"log\"] += 1\r\n\r\n    async def on_progress(progress, total, message):\r\n        seen[\"progress\"] += 1\r\n\r\n    async with Client(\r\n        proxy,\r\n        mode=\"legacy\",\r\n        elicitation_handler=on_elicit,\r\n        log_handler=on_log,\r\n        progress_handler=on_progress,\r\n    ) as client:\r\n        result = await client.call_tool(\"confirm\", {}, raise_on_error=False)\r\n        print(label, result.content[0].text, seen)\r\n\r\n\r\nasync def main() -> None:\r\n    await front(\"fastmcp-remote:\", build_proxy(Client(remote), []))\r\n    await front(\"create_proxy:  \", create_proxy(remote))\r\n\r\n\r\nasyncio.run(main())\r\n```\r\n\r\nRun it with `uv run python repro.py`.\r\n\r\nActual output:\r\n\r\n```\r\nfastmcp-remote: elicitation via server-initiated requests is unavailable on 2026-07-28 connections. {'elicit': 0, 'log': 0, 'progress': 0}\r\ncreate_proxy:   elicit action=accept {'elicit': 1, 'log': 1, 'progress': 1}\r\n```\r\n\r\nExpected: the bridge relays the remote server's elicitation, log and progress messages to the connected host, as `create_proxy` does.\r\n\r\n`fastmcp_remote.cli.run` wraps its transport in a plain `Client` before handing it to `create_proxy`, and `fastmcp-remote <url>` shows the same result over real Streamable HTTP; the in-memory repro is equivalent and needs no network.\r\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5884",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T22:17:44Z"
+}

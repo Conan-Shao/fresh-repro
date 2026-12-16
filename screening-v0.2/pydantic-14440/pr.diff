@@ -1,0 +1,146 @@
+diff --git a/pydantic-core/src/serializers/infer.rs b/pydantic-core/src/serializers/infer.rs
+index 9dcfa1fff74..e98a247d6d1 100644
+--- a/pydantic-core/src/serializers/infer.rs
++++ b/pydantic-core/src/serializers/infer.rs
+@@ -139,7 +139,7 @@ pub(crate) fn infer_to_python_known<'py>(
+                     None => v.into_py_any(py)?,
+                 }
+             }
+-            ObType::Decimal | ObType::Fraction => value.to_string().into_py_any(py)?,
++            ObType::Decimal | ObType::Fraction => value.str()?.into_any().unbind(),
+             ObType::StrSubclass => PyString::new(py, value.cast::<PyString>()?.to_str()?).into(),
+             ObType::Bytes => state
+                 .config
+@@ -309,7 +309,7 @@ pub(crate) fn infer_to_python_known<'py>(
+                 let v = value.cast::<PyComplex>()?;
+                 v.into_py_any(py)?
+             }
+-            ObType::Fraction => value.to_string().into_py_any(py)?,
++            ObType::Fraction => value.str()?.into_any().unbind(),
+             ObType::Unknown => {
+                 if let Some(fallback) = &state.extra.fallback {
+                     let next_value = fallback.call1((value,))?;
+@@ -448,7 +448,10 @@ fn infer_serialize_known_unguarded<'py, S: Serializer>(
+             let v = value.extract::<f64>().map_err(py_err_se_err)?;
+             type_serializers::float::serialize_f64(v, serializer, state.config.inf_nan_mode)
+         }
+-        ObType::Decimal | ObType::Fraction => value.to_string().serialize(serializer),
++        ObType::Decimal | ObType::Fraction => {
++            let s = value.str().map_err(py_err_se_err)?;
++            serializer.serialize_str(s.to_str().map_err(py_err_se_err)?)
++        }
+         ObType::Str | ObType::StrSubclass => {
+             let py_str = value.cast::<PyString>().map_err(py_err_se_err)?;
+             serialize_to_json(serializer)
+@@ -598,7 +601,9 @@ pub(crate) fn infer_json_key_known<'a, 'py>(
+ ) -> PyResult<Cow<'a, str>> {
+     match ob_type {
+         ObType::None => super::type_serializers::simple::none_json_key(),
+-        ObType::Int | ObType::IntSubclass => super::type_serializers::simple::to_str_json_key(key),
++        ObType::Int | ObType::IntSubclass | ObType::Decimal | ObType::Fraction => {
++            super::type_serializers::simple::to_str_json_key(key)
++        }
+         ObType::Float | ObType::FloatSubclass => {
+             let v = key.extract::<f64>()?;
+             if (v.is_nan() || v.is_infinite()) && state.config.inf_nan_mode == InfNanMode::Null {
+@@ -607,7 +612,6 @@ pub(crate) fn infer_json_key_known<'a, 'py>(
+                 super::type_serializers::simple::to_str_json_key(key)
+             }
+         }
+-        ObType::Decimal | ObType::Fraction => Ok(Cow::Owned(key.to_string())),
+         ObType::Bool => super::type_serializers::simple::bool_json_key(key),
+         ObType::Str | ObType::StrSubclass => key.cast::<PyString>()?.to_cow(),
+         ObType::Bytes => state
+diff --git a/tests/types/test_decimal.py b/tests/types/test_decimal.py
+index ada1b531a79..2cc95ab4c24 100644
+--- a/tests/types/test_decimal.py
++++ b/tests/types/test_decimal.py
+@@ -1,8 +1,8 @@
+ from decimal import Decimal
+-from typing import Annotated
++from typing import Annotated, Any
+ 
+ import pytest
+-from pydantic_core import SchemaError
++from pydantic_core import PydanticSerializationError, SchemaError
+ 
+ from pydantic import AfterValidator, AllowInfNan, BaseModel, Field, TypeAdapter, ValidationError
+ 
+@@ -441,3 +441,29 @@ def test_decimal_multiple_of_invalid_constraint(multiple_of: Decimal) -> None:
+ 
+     with pytest.raises(SchemaError, match="'multiple_of' must be a finite number greater than 0"):
+         TypeAdapter(Annotated[Decimal, Field(multiple_of=multiple_of)])
++
++
++class BrokenStrDecimal(Decimal):
++    def __str__(self) -> str:
++        raise RuntimeError('str() failed')
++
++
++@pytest.mark.parametrize('tp', [Decimal, Any])
++def test_decimal_serialization_str_error_propagates(tp: Any) -> None:
++    """https://github.com/pydantic/pydantic/issues/14397"""
++
++    value = BrokenStrDecimal('1.5')
++    ta = TypeAdapter(tp)
++    key_ta = TypeAdapter(dict[tp, int])
++
++    with pytest.raises(PydanticSerializationError, match=r'RuntimeError: str\(\) failed'):
++        ta.dump_json(value)
++
++    with pytest.raises(RuntimeError, match=r'str\(\) failed'):
++        ta.dump_python(value, mode='json')
++
++    with pytest.raises(PydanticSerializationError, match=r'RuntimeError: str\(\) failed'):
++        key_ta.dump_json({value: 1})
++
++    with pytest.raises(RuntimeError, match=r'str\(\) failed'):
++        key_ta.dump_python({value: 1}, mode='json')
+diff --git a/tests/types/test_fraction.py b/tests/types/test_fraction.py
+index 3ba207a4ef4..f3a76feb36a 100644
+--- a/tests/types/test_fraction.py
++++ b/tests/types/test_fraction.py
+@@ -1,11 +1,11 @@
+ import json
+ from decimal import Decimal
+ from fractions import Fraction
+-from typing import Annotated
++from typing import Annotated, Any
+ 
+ import annotated_types
+ import pytest
+-from pydantic_core import SchemaError
++from pydantic_core import PydanticSerializationError, SchemaError
+ 
+ from pydantic import Field, TypeAdapter, ValidationError
+ 
+@@ -313,3 +313,29 @@ def test_fraction_json_schema():
+     ta = TypeAdapter(Annotated[Fraction, Field(ge=Fraction(1))])
+ 
+     assert ta.json_schema() == {'anyOf': [{'minimum': 1.0, 'type': 'number'}, {'format': 'fraction', 'type': 'string'}]}
++
++
++class BrokenStrFraction(Fraction):
++    def __str__(self) -> str:
++        raise RuntimeError('str() failed')
++
++
++@pytest.mark.parametrize('tp', [Fraction, Any])
++def test_fraction_serialization_str_error_propagates(tp: Any) -> None:
++    """https://github.com/pydantic/pydantic/issues/14397"""
++
++    value = BrokenStrFraction(1, 3)
++    ta = TypeAdapter(tp)
++    key_ta = TypeAdapter(dict[tp, int])
++
++    with pytest.raises(PydanticSerializationError, match=r'RuntimeError: str\(\) failed'):
++        ta.dump_json(value)
++
++    with pytest.raises(RuntimeError, match=r'str\(\) failed'):
++        ta.dump_python(value, mode='json')
++
++    with pytest.raises(PydanticSerializationError, match=r'RuntimeError: str\(\) failed'):
++        key_ta.dump_json({value: 1})
++
++    with pytest.raises(RuntimeError, match=r'str\(\) failed'):
++        key_ta.dump_python({value: 1}, mode='json')

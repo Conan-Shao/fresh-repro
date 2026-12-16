@@ -1,0 +1,54 @@
+diff --git a/sqlglot-integration-tests b/sqlglot-integration-tests
+index 558955de67..df31ace8d2 160000
+--- a/sqlglot-integration-tests
++++ b/sqlglot-integration-tests
+@@ -1 +1 @@
+-Subproject commit 558955de679ac9952f4d105b855709181ff23497
++Subproject commit df31ace8d2956c9dab2308ea58f12e7a6f55bf03
+diff --git a/sqlglot/generators/postgres.py b/sqlglot/generators/postgres.py
+index ad99b19658..e268b3a322 100644
+--- a/sqlglot/generators/postgres.py
++++ b/sqlglot/generators/postgres.py
+@@ -379,7 +379,6 @@ def star_sql(self, expression: exp.Star) -> str:
+             "CONVERT", e.this, e.args.get("source"), e.args["dest"]
+         ),
+         exp.CurrentDate: no_paren_current_date_sql,
+-        exp.CurrentTimestamp: lambda *_: "CURRENT_TIMESTAMP",
+         exp.CurrentUser: lambda *_: "CURRENT_USER",
+         exp.CurrentVersion: rename_func("VERSION"),
+         exp.DateAdd: _date_add_sql("+"),
+@@ -690,6 +689,17 @@ def regexplike_sql(self, expression: exp.RegexpLike) -> str:
+     def currentschema_sql(self, expression: exp.CurrentSchema) -> str:
+         return "CURRENT_SCHEMA"
+ 
++    def currenttime_sql(self, expression: exp.CurrentTime) -> str:
++        precision = expression.this
++        return self.func("CURRENT_TIME", precision) if precision else "CURRENT_TIME"
++
++    def currenttimestamp_sql(self, expression: exp.CurrentTimestamp) -> str:
++        # Other dialects can use this argument for a time zone instead of a precision.
++        precision = expression.this
++        if precision and precision.is_int:
++            return self.func("CURRENT_TIMESTAMP", precision)
++        return "CURRENT_TIMESTAMP"
++
+     def interval_sql(self, expression: exp.Interval) -> str:
+         unit = expression.text("unit").lower()
+ 
+diff --git a/tests/dialects/test_postgres.py b/tests/dialects/test_postgres.py
+index 7e90d81540..f903a73c9e 100644
+--- a/tests/dialects/test_postgres.py
++++ b/tests/dialects/test_postgres.py
+@@ -172,6 +172,12 @@ def test_star_except(self):
+             with self.assertRaises(UnsupportedError):
+                 expression.sql("postgres", unsupported_level=unsupported_level)
+ 
++    def test_current_time_precision(self):
++        self.validate_identity("SELECT CURRENT_TIME, CURRENT_TIME(0), CURRENT_TIME(3)")
++        self.validate_identity(
++            "SELECT CURRENT_TIMESTAMP, CURRENT_TIMESTAMP(0), CURRENT_TIMESTAMP(3)"
++        )
++
+     def test_datetime_arithmetic(self):
+         self.validate_all(
+             "SELECT CAST('2024-01-01 12:00:00' AS TIMESTAMP) + INTERVAL '30 SECOND' - (CAST('2024-01-01 12:00:00' AS TIMESTAMP) + INTERVAL '30 SECOND')",

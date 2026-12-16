@@ -1,0 +1,42 @@
+{
+ "number": 6690,
+ "title": "Client redirect repeats `state` when the registered redirect URI already has one",
+ "body": "`build_client_redirect` collapses a repeated `iss`, but other response parameters (`state`, `code`, `error`) are appended after the registered query, so a parameter already in the registered URI appears twice.\n\n```python\nfrom fastmcp.server.auth.redirect_validation import build_client_redirect\n\nbuild_client_redirect(\"https://c.example/cb?state=a\", {\"state\": \"b\"}, iss=\"i\")\n# 'https://c.example/cb?state=a&state=b&iss=i'\n```\n\nRFC 6749 §3.1 says a response parameter \"MUST NOT be included more than once\". typescript-sdk 1.32.2 uses `searchParams.set` and sends one `state=b`. Only a client that registers a redirect URI carrying one of these parameters is affected.\n\nFound by property-based testing (`tests/pbt/test_auth_url_guards.py::test_client_redirect_carries_each_parameter_once`).",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6690",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-23T00:23:00Z"
+}

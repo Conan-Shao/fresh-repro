@@ -1,0 +1,160 @@
+diff --git a/fastmcp_slim/fastmcp/cli/client.py b/fastmcp_slim/fastmcp/cli/client.py
+index 577ac3d332..20d7ffa178 100644
+--- a/fastmcp_slim/fastmcp/cli/client.py
++++ b/fastmcp_slim/fastmcp/cli/client.py
+@@ -27,12 +27,14 @@
+ from fastmcp.client.auth.oauth import OAuth
+ from fastmcp.client.client import CallToolResult, Client
+ from fastmcp.client.elicitation import ElicitResult
++from fastmcp.client.mixins.tools import _wrapped_result_schema
+ from fastmcp.client.transports.base import ClientTransport
+ from fastmcp.client.transports.http import StreamableHttpTransport
+ from fastmcp.client.transports.sse import SSETransport
+ from fastmcp.client.transports.stdio import NodeStdioTransport, StdioTransport
+ from fastmcp.skills.client import SkillsClientExtension
+ from fastmcp.skills.models import MCPSkill
++from fastmcp.utilities.json_schema import dereference_refs
+ from fastmcp.utilities.logging import get_logger
+ 
+ logger = get_logger("cli.client")
+@@ -527,11 +529,22 @@ def parse_tool_arguments(
+ # ---------------------------------------------------------------------------
+ 
+ 
+-def _json_schema_type_to_str(schema: dict[str, Any]) -> str:
++def _json_schema_type_to_str(
++    schema: dict[str, Any] | bool, defs: dict[str, Any] | None = None
++) -> str:
+     """Produce a short Python-style type string from a JSON-Schema fragment."""
+ 
++    if isinstance(schema, bool):
++        return "any"
++
++    # Recursive models keep a local $ref; read the target's type without
++    # following refs inside it.
++    ref = schema.get("$ref")
++    if defs and isinstance(ref, str) and ref.startswith("#/$defs/"):
++        return _json_schema_type_to_str(defs.get(ref.removeprefix("#/$defs/"), {}))
++
+     if "anyOf" in schema:
+-        parts = [_json_schema_type_to_str(s) for s in schema["anyOf"]]
++        parts = [_json_schema_type_to_str(s, defs) for s in schema["anyOf"]]
+         return " | ".join(parts)
+ 
+     schema_type = schema.get("type", "any")
+@@ -561,7 +574,13 @@ def format_tool_signature(tool: mcp_types.Tool) -> str:
+     sig = f"{tool.name}({', '.join(params)})"
+ 
+     if tool.output_schema:
+-        ret = _json_schema_type_to_str(tool.output_schema)
++        # Resolve refs while the root's $defs are in reach, then show the
++        # type that non-object returns carry as {"result": ...}.
++        output_schema = dereference_refs(tool.output_schema)
++        defs = output_schema.get("$defs")
++        if output_schema.get("x-fastmcp-wrap-result"):
++            output_schema = _wrapped_result_schema(output_schema)
++        ret = _json_schema_type_to_str(output_schema, defs)
+         sig += f" -> {ret}"
+ 
+     return sig
+diff --git a/tests/cli/test_client_commands.py b/tests/cli/test_client_commands.py
+index 866fe5cba5..33cddd7817 100644
+--- a/tests/cli/test_client_commands.py
++++ b/tests/cli/test_client_commands.py
+@@ -369,6 +369,19 @@ def test_with_output_schema(self):
+         )
+         assert format_tool_signature(tool) == "my_tool(q: str) -> dict"
+ 
++    def test_wrapped_output_schema_shows_result_type(self):
++        tool = self._make_tool(
++            output_schema={
++                "type": "object",
++                "properties": {
++                    "result": {"type": "array", "items": {"type": "integer"}}
++                },
++                "required": ["result"],
++                "x-fastmcp-wrap-result": True,
++            },
++        )
++        assert format_tool_signature(tool) == "my_tool() -> list"
++
+     def test_anyof_type(self):
+         tool = self._make_tool(
+             properties={"value": {"anyOf": [{"type": "string"}, {"type": "integer"}]}},
+@@ -781,6 +794,10 @@ class Dog(BaseModel):
+     good: bool = True
+ 
+ 
++class Node(BaseModel):
++    children: list["Node"] = []
++
++
+ def _build_test_server() -> FastMCP:
+     """Create a minimal FastMCP server for integration tests."""
+     server = FastMCP("TestServer")
+@@ -855,6 +872,65 @@ async def test_list_tools(self, capsys: pytest.CaptureFixture[str]):
+         assert "greet" in captured.out
+         assert "add" in captured.out
+ 
++    @pytest.mark.usefixtures("_patch_client")
++    async def test_list_shows_return_type_of_wrapped_results(
++        self, capsys: pytest.CaptureFixture[str]
++    ):
++        await list_command("fake://server")
++        captured = capsys.readouterr()
++        assert "greet(name: str) -> str" in captured.out
++        assert "add(a: int, b: int) -> int" in captured.out
++
++    async def test_list_wrapped_results_with_refs_and_boolean_schemas(
++        self, capsys: pytest.CaptureFixture[str]
++    ):
++        class Item(BaseModel):
++            sku: str
++
++        server = FastMCP("RefServer", dereference_schemas=False)
++
++        @server.tool
++        def find(sku: str) -> Item | None:
++            return Item(sku=sku)
++
++        @server.tool(
++            output_schema={
++                "type": "object",
++                "properties": {"result": {"anyOf": [True, {"type": "null"}]}},
++                "x-fastmcp-wrap-result": True,
++            }
++        )
++        def anything() -> Any:
++            return None
++
++        with (
++            patch.object(client_module, "resolve_server_spec", return_value="fake"),
++            patch.object(client_module, "_build_client", return_value=Client(server)),
++        ):
++            await list_command("fake://server")
++
++        captured = capsys.readouterr()
++        assert "find(sku: str) -> dict | None" in captured.out
++        assert "anything() -> any | None" in captured.out
++
++    @pytest.mark.parametrize("dereference_schemas", [True, False])
++    async def test_list_wrapped_recursive_model_return(
++        self, dereference_schemas: bool, capsys: pytest.CaptureFixture[str]
++    ):
++        server = FastMCP("TreeServer", dereference_schemas=dereference_schemas)
++
++        @server.tool
++        def tree() -> Node | None:
++            return Node()
++
++        with (
++            patch.object(client_module, "resolve_server_spec", return_value="fake"),
++            patch.object(client_module, "_build_client", return_value=Client(server)),
++        ):
++            await list_command("fake://server")
++
++        assert "tree() -> dict | None" in capsys.readouterr().out
++
+     @pytest.mark.usefixtures("_patch_client")
+     async def test_list_json(self, capsys: pytest.CaptureFixture[str]):
+         await list_command("fake://server", json_output=True)

@@ -1,0 +1,42 @@
+{
+ "number": 6906,
+ "title": "CodeMode call_tool() invokes CodeMode meta-tools instead of backend tools named search, get_schema, or execute",
+ "body": "### What happened?\n\nWhen a server with `CodeMode()` registers backend tools whose names match CodeMode's meta-tools (such as `search`, `get_schema`, or `execute`), discovery tools (`search` and `get_schema`) list those backend tools and their schemas, but calling them from inside `execute` via `call_tool(...)` routes to CodeMode's own meta-tools instead of the backend tools. If the backend tool shares a parameter name (e.g. `search(query: str)`), `call_tool(\"search\", {\"query\": ...})` silently runs CodeMode's discovery `search` and returns tool-listing text instead of the backend result. If parameter names differ (e.g. `execute(sql: str)`), it fails with a contradictory validation error complaining about `code` being missing while listing `sql*` as the valid parameter. Expected `call_tool(...)` inside `execute` to invoke the discovered backend tool while external calls continue to hit CodeMode's meta-tools.\n\n### Example Code\n\n```Python\nimport asyncio\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.experimental.transforms.code_mode import CodeMode\n\nmcp = FastMCP(\"demo\", transforms=[CodeMode()])\n\n\n@mcp.tool\ndef search(query: str) -> str:\n    \"\"\"Search documents.\"\"\"\n    return f\"docs:{query}\"\n\n\n@mcp.tool\ndef execute(sql: str) -> str:\n    \"\"\"Run a SQL query.\"\"\"\n    return f\"rows:{sql}\"\n\n\nasync def demo():\n    async with Client(mcp) as client:\n        # Actual: {\"result\": \"0 of 2 tools:\\n\\nNo tools matched the query.\"}\n        # Expected: {\"result\": \"docs:invoices\"}\n        res = await client.call_tool(\n            \"execute\",\n            {\"code\": 'return await call_tool(\"search\", {\"query\": \"invoices\"})'},\n        )\n        print(\"search result:\", res.content[0].text)\n\n        # Actual: ToolError: ... code: Missing required argument; sql: Unexpected keyword argument\n        #         Valid parameters for execute (* = required): sql*\n        # Expected: {\"result\": \"rows:SELECT 1\"}\n        res2 = await client.call_tool(\n            \"execute\",\n            {\"code\": 'return await call_tool(\"execute\", {\"sql\": \"SELECT 1\"})'},\n        )\n        print(\"execute result:\", res2.content[0].text)\n\n\nif __name__ == \"__main__\":\n    asyncio.run(demo())\n```\n\n### Version Information\n\n```Text\nFastMCP version: main (commit fafcb73d)\nMCP version: 2.3.0\nPython version: 3.12.15\nPlatform: Windows-11-10.0.26200-SP0\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6906",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-29T10:31:12Z"
+}

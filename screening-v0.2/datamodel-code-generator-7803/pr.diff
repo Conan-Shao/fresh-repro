@@ -1,0 +1,832 @@
+diff --git a/scripts/fix_expected.py b/scripts/fix_expected.py
+index f3dda42e13..d8e4ae2d8d 100644
+--- a/scripts/fix_expected.py
++++ b/scripts/fix_expected.py
+@@ -64,6 +64,7 @@
+     RefLine,
+     RefsIndex,
+     UnsafeWriteError,
++    ci_variable,
+     decode_payload,
+     deduplicate,
+     duplicates,
+@@ -412,13 +413,6 @@ def deduplicate_expected(paths: Sequence[str], root: Path = ROOT) -> int:
+     return 0
+ 
+ 
+-def ci_variable() -> str | None:
+-    """Return the variable that marks this run as CI, as the test suite decides it, or None."""
+-    from inline_snapshot._core._snapshot_session import is_ci_run  # noqa: PLC0415, PLC2701
+-
+-    return is_ci_run() or None
+-
+-
+ class GhError(RuntimeError):
+     """A gh command failed, for example because a run's logs are not available until the run finishes."""
+ 
+@@ -570,11 +564,12 @@ def main(argv: Sequence[str] | None = None) -> int:
+         ),
+         "deduplicate": lambda paths: deduplicate_expected([*paths, *arguments.selection], root),
+     }
+-    if chosen := next((name for name in commands if getattr(arguments, name) is not None), None):
+-        if chosen in {"apply", "from_ci", "repair", "deduplicate"} and (variable := ci_variable()):
+-            option = f"--{chosen.replace('_', '-')}"
+-            print(f"{variable} is set: {option} writes expected files, which CI never does. Run it on your machine.")
+-            return 2
++    chosen = next((name for name in commands if getattr(arguments, name) is not None), None)
++    if chosen != "where" and not arguments.observe_only and (variable := ci_variable(os.environ)):
++        option = f"--{(chosen or 'all_environments').replace('_', '-')}"
++        print(f"{variable} is set: {option} writes expected files, which CI never does. Run it on your machine.")
++        return 2
++    if chosen:
+         return commands[chosen](getattr(arguments, chosen))
+     output = arguments.output or Path(tempfile.mkdtemp(prefix="dcg-expected-"))
+     names = arguments.environment or sorted(ENVIRONMENTS)
+diff --git a/tests/conftest.py b/tests/conftest.py
+index 991e907811..052b96b44c 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -29,7 +29,6 @@
+ import pytest
+ import time_machine
+ from coverage.config import CoverageConfig
+-from inline_snapshot._core._global_state import state as inline_snapshot_state
+ from typing_extensions import Required
+ 
+ from datamodel_code_generator import MIN_VERSION
+@@ -54,9 +53,12 @@
+     Problem,
+     RefLine,
+     RefsIndex,
++    SnapshotMode,
++    SnapshotModeError,
+     UnsafeWriteError,
+     applicable_lines,
+     apply_payloads,
++    ci_variable,
+     clauses_hold,
+     clauses_problem,
+     conflicting_payloads,
+@@ -65,8 +67,10 @@
+     derived_siblings,
+     encode_payload,
+     facts_fit,
++    find_inline_snapshot_pyproject,
+     format_refs,
+     holding_clauses,
++    inline_snapshot_default_flags,
+     item_problem,
+     label_path,
+     label_problem,
+@@ -77,6 +81,7 @@
+     read_unit,
+     refused_with_items,
+     resolve,
++    snapshot_mode,
+     split_label,
+     tree_label,
+     tree_member,
+@@ -314,12 +319,15 @@ def pytest_addoption(parser: pytest.Parser) -> None:
+     )
+ 
+ 
++@pytest.hookimpl(tryfirst=True)
+ def pytest_configure(config: pytest.Config) -> None:
+     """Register the cli_doc marker and turn on every debug check area that is not set, except in CodSpeed benchmarks.
+ 
+     The finality sweep is turned on only from `SWEEP_PYTHON`. `--skip-value-checks` leaves `VALUE_CHECK_AREA_ENVS`
+-    unset.
++    unset. It runs before inline-snapshot configures itself, so the option `_snapshot_mode` writes on CI (and only
++    there; elsewhere inline-snapshot decides from the same inputs) is the one inline-snapshot reads.
+     """
++    mode = _snapshot_mode(config)
+     benchmarks = config.getoption("codspeed", default=False)
+     skipped = VALUE_CHECK_AREA_ENVS if config.getoption("--skip-value-checks") else ()
+     for name in () if benchmarks else (name for name in CHECK_AREA_ENVS if name not in skipped):
+@@ -341,11 +349,35 @@ def pytest_configure(config: pytest.Config) -> None:
+         "aliases: list of alternative option names (e.g., ['--capitalise-enum-members']).",
+     )
+     config.stash[CLI_DOC_ITEMS] = []
+-    ledger = config.stash[_LEDGER] = _Ledger(config)
++    ledger = config.stash[_LEDGER] = _Ledger(config, mode)
+     config.pluginmanager.register(_LedgerPlugin(ledger), "expected-ledger")
+     config.pluginmanager.register(SlowTestOrdering(_os_selection(config)), "slow-test-ordering")
+ 
+ 
++def _snapshot_mode(config: pytest.Config) -> SnapshotMode:
++    """Decide what the run may write; on CI hand the flags to inline-snapshot through its public ``--inline-snapshot``.
++
++    The inputs are the ones inline-snapshot documents: the option, ``INLINE_SNAPSHOT_DEFAULT_FLAGS``, the CI variables
++    and ``default-flags`` in ``[tool.inline-snapshot]`` of the pyproject.toml it finds (from the working directory
++    when the rootdir is below it, else from the rootdir, up the parents; none found: no defaults). The option is
++    written only where this decision can differ from inline-snapshot's own: on CI, where dcg's CI variables decide
++    ``disable`` and an update flag is a usage error. Elsewhere the flags from the environment or the pyproject stay
++    inline-snapshot's (same precedence, same inputs), so its trim guard and its "trim was disabled" message stay;
++    the ledger reads the mode from here either way. Under xdist inline-snapshot is off on its own, and refuses
++    explicit flags there itself, so the option is left as given.
++    """
++    pyproject = find_inline_snapshot_pyproject(config.rootpath, Path.cwd())
++    xdist = "PYTEST_XDIST_WORKER" in os.environ or bool(getattr(config.option, "numprocesses", None))
++    try:
++        defaults = inline_snapshot_default_flags(pyproject.read_text(encoding="utf-8") if pyproject else None)
++        mode = snapshot_mode(config.getoption("inline_snapshot", None), os.environ, defaults, xdist=xdist)
++    except SnapshotModeError as error:
++        raise pytest.UsageError(str(error)) from error
++    if mode.written:
++        config.option.inline_snapshot = ",".join(sorted(mode.flags))
++    return mode
++
++
+ @pytest.hookimpl(wrapper=True)
+ def pytest_sessionstart(session: pytest.Session) -> Generator[None, None, None]:
+     """Measure in a started Python what this process measures, and leave the xdist workers to pytest-cov.
+@@ -965,7 +997,6 @@ def _format_diff(expected: str, actual: str, expected_path: Path | str) -> str:
+ _CURRENT_ITEMS: list[pytest.Item] = []
+ _LEDGER = pytest.StashKey["_Ledger"]()
+ CLI_DOC_ITEMS = pytest.StashKey[list[dict[str, Any]]]()
+-_UPDATE_CATEGORIES = frozenset({"create", "fix", "fix-assert", "trim", "update"})
+ 
+ 
+ class CiEnvironment(NamedTuple):
+@@ -979,13 +1010,11 @@ class CiEnvironment(NamedTuple):
+ def _ci_environment() -> CiEnvironment:
+     """Return how this run relates to CI; every CI decision about expected output goes through this function.
+ 
+-    CI runs never create or fix expected output, even with an explicit ``--inline-snapshot=create`` or ``fix``, and
++    CI runs never create or fix expected output: an update flag on CI is a usage error (``units.snapshot_mode``), and
+     their failures print the payload that applies CI's output locally. tox passes the variables on (``pass_env``).
+     """
+-    from inline_snapshot._core._snapshot_session import is_ci_run
+-
+     github = bool(os.environ.get("GITHUB_ACTIONS"))
+-    return CiEnvironment(is_ci_run() or None, github, os.environ.get("GITHUB_RUN_ID") if github else None)
++    return CiEnvironment(ci_variable(os.environ), github, os.environ.get("GITHUB_RUN_ID") if github else None)
+ 
+ 
+ def _item_key(item: pytest.Item) -> tuple[str, str]:
+@@ -1085,8 +1114,9 @@ def broken(self) -> list[Problem]:
+ class _Ledger:
+     """Per-session state of the expected-output comparisons: the index, what the run observed, and what to write."""
+ 
+-    def __init__(self, config: pytest.Config) -> None:
++    def __init__(self, config: pytest.Config, mode: SnapshotMode) -> None:
+         self.config = config
++        self.mode = mode
+         root = config.getini("expected_tests_root")
+         self.tests_root = (config.rootpath / root).resolve() if root else Path(__file__).parent
+         self.expected_root = self.tests_root / "data" / "expected"
+@@ -1301,16 +1331,10 @@ def sidecar(self, path: Path) -> _Sidecar:
+         return state
+ 
+     def start(self) -> None:
+-        state = inline_snapshot_state()
+-        if self.ci.variable is not None:
+-            from inline_snapshot._core._flags import Flags
+-
+-            state.update_flags = Flags()
+-            state.flags -= _UPDATE_CATEGORIES
+         explicit = self.apply_file is not None
+-        self.can_fix = explicit or bool(state.active and state.update_flags.fix)
+-        self.can_create = self.can_fix or bool(state.active and state.update_flags.create)
+-        self.disabled_reason = None if state.active else state.disable_reason
++        self.can_fix = explicit or "fix" in self.mode.updates
++        self.can_create = self.can_fix or "create" in self.mode.updates
++        self.disabled_reason = None if self.mode.active else self.mode.reason
+         if self.can_fix and not explicit:
+             self.named = self.named_nodes()
+             self.widen()
+diff --git a/tests/main/jsonschema/test_allof_constraint_intersections.py b/tests/main/jsonschema/test_allof_constraint_intersections.py
+index be178cd8c3..59df7cccce 100644
+--- a/tests/main/jsonschema/test_allof_constraint_intersections.py
++++ b/tests/main/jsonschema/test_allof_constraint_intersections.py
+@@ -25,8 +25,6 @@
+ if TYPE_CHECKING:
+     from pathlib import Path
+ 
+-    from _pytest.recwarn import WarningsRecorder
+-
+ 
+ @pytest.mark.parametrize("entry_point", ["api", "cli"])
+ @pytest.mark.parametrize(
+@@ -279,7 +277,7 @@ def test_allof_property_named_like_schema_keyword(output_file: Path) -> None:
+ 
+ @pytest.mark.parametrize("order", ["child_first", "parent_first"])
+ def test_allof_unsatisfiable_inherited_property_warning(
+-    output_file: Path, recwarn: WarningsRecorder, order: str
++    output_file: Path, recwarn: pytest.WarningsRecorder, order: str
+ ) -> None:
+     """Warn once that no value satisfies a property two allOf members declare, whether its child comes first or not.
+ 
+diff --git a/tests/main/jsonschema/test_closed_pattern_properties.py b/tests/main/jsonschema/test_closed_pattern_properties.py
+index f3dd4d7c24..f96c4eaa28 100644
+--- a/tests/main/jsonschema/test_closed_pattern_properties.py
++++ b/tests/main/jsonschema/test_closed_pattern_properties.py
+@@ -12,8 +12,6 @@
+ if TYPE_CHECKING:
+     from pathlib import Path
+ 
+-    from _pytest.recwarn import WarningsRecorder
+-
+ 
+ @pytest.mark.parametrize(
+     "extra_args",
+@@ -27,7 +25,9 @@
+         pytest.param(["--output-model-type", "pydantic_v2.BaseModel", "--extra-fields", "allow"], id="extra_allow"),
+     ],
+ )
+-def test_closed_pattern_properties_warning(output_file: Path, recwarn: WarningsRecorder, extra_args: list[str]) -> None:
++def test_closed_pattern_properties_warning(
++    output_file: Path, recwarn: pytest.WarningsRecorder, extra_args: list[str]
++) -> None:
+     """Warn that a closed model rejects the keys its patterns admit, and name the option that checks them."""
+     run_main_and_assert(
+         input_path=JSON_SCHEMA_DATA_PATH / "closed_pattern_properties.json",
+@@ -41,7 +41,7 @@ def test_closed_pattern_properties_warning(output_file: Path, recwarn: WarningsR
+     )
+ 
+ 
+-def test_closed_false_pattern_properties_no_warning(output_file: Path, recwarn: WarningsRecorder) -> None:
++def test_closed_false_pattern_properties_no_warning(output_file: Path, recwarn: pytest.WarningsRecorder) -> None:
+     """Write no warning where every pattern's schema is false, since the patterns admit no key the model rejects."""
+     run_main_and_assert(
+         input_path=JSON_SCHEMA_DATA_PATH / "closed_false_pattern_properties.json",
+@@ -55,7 +55,9 @@ def test_closed_false_pattern_properties_no_warning(output_file: Path, recwarn:
+     )
+ 
+ 
+-def test_closed_pattern_properties_warning_once_per_location(output_file: Path, recwarn: WarningsRecorder) -> None:
++def test_closed_pattern_properties_warning_once_per_location(
++    output_file: Path, recwarn: pytest.WarningsRecorder
++) -> None:
+     """Warn once for a closed schema parsed twice, as a property and through a ``$ref`` to that property."""
+     run_main_and_assert(
+         input_path=JSON_SCHEMA_DATA_PATH / "closed_pattern_properties_property_ref.json",
+diff --git a/tests/main/jsonschema/test_schema_validator_required_groups.py b/tests/main/jsonschema/test_schema_validator_required_groups.py
+index 2eb59d7223..46b307669d 100644
+--- a/tests/main/jsonschema/test_schema_validator_required_groups.py
++++ b/tests/main/jsonschema/test_schema_validator_required_groups.py
+@@ -22,7 +22,6 @@
+     from collections.abc import Callable
+     from pathlib import Path
+ 
+-    from _pytest.recwarn import WarningsRecorder
+ 
+ INPUT_PATH = JSON_SCHEMA_DATA_PATH / "schema_validator_required_groups.json"
+ READ_ONLY_PATH = JSON_SCHEMA_DATA_PATH / "schema_validator_required_groups_read_only.json"
+@@ -191,7 +190,7 @@ def _json_schema_conditional_any(cls, value: Any, expected: Any) -> bool:
+ 
+ 
+ def test_schema_validator_required_groups_custom_helper(
+-    output_file: Path, tmp_path: Path, recwarn: WarningsRecorder
++    output_file: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
+ ) -> None:
+     """A helper override gets what 0.106.0 wrote, and a warning that the group checks of this release are left out.
+ 
+diff --git a/tests/main/openapi/test_main_openapi.py b/tests/main/openapi/test_main_openapi.py
+index e7f5434589..01a2afc55c 100644
+--- a/tests/main/openapi/test_main_openapi.py
++++ b/tests/main/openapi/test_main_openapi.py
+@@ -101,7 +101,6 @@
+     from collections.abc import Callable
+     from contextlib import AbstractContextManager
+ 
+-    from _pytest.recwarn import WarningsRecorder
+     from pytest_mock import MockerFixture
+ 
+ EXTERNAL_REF_MAPPING_DATA_PATH = OPEN_API_DATA_PATH / "external_ref_mapping"
+@@ -12338,7 +12337,9 @@ def test_main_openapi_read_only_write_only_allof_member_declarations(output_file
+         )
+ 
+ 
+-def test_main_openapi_read_only_write_only_extra_items_patterns(output_file: Path, recwarn: WarningsRecorder) -> None:
++def test_main_openapi_read_only_write_only_extra_items_patterns(
++    output_file: Path, recwarn: pytest.WarningsRecorder
++) -> None:
+     """Warn once about the patterns of a map's values that one regular expression cannot check together.
+ 
+     The request/response walk of ``Account`` reads the values of ``Passwords`` as the TypedDict extra items type with
+diff --git a/tests/main/test_memory.py b/tests/main/test_memory.py
+index 84100c07e4..8db7bd532b 100644
+--- a/tests/main/test_memory.py
++++ b/tests/main/test_memory.py
+@@ -7,7 +7,7 @@
+ import subprocess
+ import sys
+ from pathlib import Path
+-from typing import TYPE_CHECKING, TypedDict, cast
++from typing import TypedDict, cast
+ 
+ import pytest
+ 
+@@ -15,9 +15,6 @@
+ from scripts.measure_generation_memory import main as measure_generation_memory
+ from tests.capabilities import needs
+ 
+-if TYPE_CHECKING:
+-    from _pytest.tmpdir import TempPathFactory
+-
+ CATASTROPHIC_PEAK_RSS_LIMIT_BYTES = 768 * 1024 * 1024
+ MINIMUM_LARGE_SCHEMA_BYTES = 700 * 1024
+ REPO_ROOT = Path(__file__).resolve().parents[2]
+@@ -90,7 +87,7 @@ def test_append_step_summary(tmp_path: Path) -> None:
+ @needs("posix")
+ @pytest.mark.parametrize("output_model_type", MEMORY_MODEL_TYPES)
+ def test_perf_extreme_large_schema_peak_rss(
+-    tmp_path_factory: TempPathFactory,
++    tmp_path_factory: pytest.TempPathFactory,
+     extreme_large_schema: Path,
+     output_model_type: str,
+ ) -> None:
+diff --git a/tests/test_conftest_helpers.py b/tests/test_conftest_helpers.py
+index b367d7bc53..df30dea5d4 100644
+--- a/tests/test_conftest_helpers.py
++++ b/tests/test_conftest_helpers.py
+@@ -4,6 +4,7 @@
+ 
+ import base64
+ import json
++import re
+ import shutil
+ import subprocess
+ import sys
+@@ -586,25 +587,14 @@ def test_collection_runs_measured_slow_tests_first(request: pytest.FixtureReques
+ pytest_plugins = ("pytester",)
+ 
+ _ISOLATED_VARIABLES = (
+-    "CI",
++    *units.CI_VARIABLES,
++    units.SNAPSHOT_FLAGS_ENV,
+     "DATAMODEL_CODE_GENERATOR_TEST_DEFAULT_FORMATTER",
+-    "bamboo.buildKey",
+-    "BUILD_ID",
+-    "BUILD_NUMBER",
+-    "BUILDKITE",
+-    "CIRCLECI",
+-    "CONTINUOUS_INTEGRATION",
+-    "GITHUB_ACTIONS",
+     "GITHUB_RUN_ID",
+-    "HUDSON_URL",
+-    "INLINE_SNAPSHOT_DEFAULT_FLAGS",
+-    "JENKINS_URL",
+     "PYCHARM_HOSTED",
+     "PYTEST_ADDOPTS",
+     "PYTEST_XDIST_WORKER",
+-    "TEAMCITY_VERSION",
+     "TOX_ENV_NAME",
+-    "TRAVIS",
+ )
+ 
+ 
+@@ -3621,9 +3611,18 @@ def _message(output: str, start: str) -> list[str]:
+     return lines[first : next(index for index in range(first, len(lines)) if lines[index].startswith("dcg-"))]
+ 
+ 
+-@pytest.mark.parametrize("flag", ["create", "fix"])
+-def test_ledger_ci_never_writes_even_with_explicit_flags(ledger: LedgerProject, flag: str) -> None:
+-    """CI neither creates nor fixes expected output or inline snapshots, even when the flag is passed explicitly."""
++@pytest.mark.parametrize(
++    ("args", "env", "flags"),
++    [
++        pytest.param(("--inline-snapshot=create",), GITHUB, "create", id="create"),
++        pytest.param(("--inline-snapshot=fix",), GITHUB, "fix", id="fix"),
++        pytest.param((), {**GITHUB, units.SNAPSHOT_FLAGS_ENV: "short-report,create"}, "create", id="env-create"),
++    ],
++)
++def test_ledger_ci_refuses_update_flags(
++    ledger: LedgerProject, args: tuple[str, ...], env: dict[str, str], flags: str
++) -> None:
++    """CI neither creates nor fixes expected output or inline snapshots: a run that asks to is a usage error."""
+     ledger.write(
+         "test_m.py",
+         """
+@@ -3641,14 +3640,166 @@ def test_snapshot():
+         """,
+     )
+     source = (ledger.suite / "test_m.py").read_text(encoding="utf-8")
+-    result = ledger.run("suite", f"--inline-snapshot={flag}", env=GITHUB)
+-    assert result.parseoutcomes()["failed"] == 2
+-    assert "dcg-expected-fix: " in result.stdout.str()
++    result = ledger.run("suite", *args, env=env)
++    assert (result.ret, result.stderr.str().strip()) == (
++        pytest.ExitCode.USAGE_ERROR,
++        (
++            f"ERROR: CI is set: the inline-snapshot flags {flags} write expected output, which CI never does. "
++            "Run it on your machine."
++        ),
++    )
+     assert (ledger.files(), ledger.refs()) == ({}, "")
+     assert (ledger.suite / "test_m.py").read_text(encoding="utf-8") == source
+     assert shared_conftest._ci_environment() == shared_conftest.CiEnvironment(None, False, None)
+ 
+ 
++_DEFAULT_FLAGS = ("short-report", "create")
++_ALL_UPDATES = sorted(units.SNAPSHOT_UPDATE_FLAGS)
++_LOCAL = (["create", "short-report"], None, None, True, ["create"], False)
++
++
++@pytest.mark.parametrize(
++    ("option", "environ", "xdist", "expected"),
++    [
++        pytest.param(None, {}, False, _LOCAL, id="local"),
++        pytest.param("", {}, False, _LOCAL, id="empty-option"),
++        pytest.param(",", {}, False, ([], None, None, True, [], False), id="comma-only"),
++        pytest.param("fix", {}, False, (["fix"], None, None, True, ["fix"], False), id="local-fix"),
++        pytest.param("review", {}, False, (["review"], None, None, True, _ALL_UPDATES, False), id="review"),
++        pytest.param("disable", {}, False, (["disable"], None, None, False, [], False), id="disable"),
++        pytest.param(
++            None, {units.SNAPSHOT_FLAGS_ENV: "report"}, False, (["report"], None, None, True, [], False), id="env-flags"
++        ),
++        pytest.param(
++            "fix",
++            {units.SNAPSHOT_FLAGS_ENV: "report"},
++            False,
++            (["fix"], None, None, True, ["fix"], False),
++            id="option-wins",
++        ),
++        pytest.param(None, {"CI": "true"}, False, (["disable"], "ci", "CI", False, [], True), id="ci"),
++        pytest.param(
++            None,
++            {"BUILD_ID": "1", "GITHUB_ACTIONS": "true"},
++            False,
++            (["disable"], "ci", "BUILD_ID", False, [], True),
++            id="ci-first-variable",
++        ),
++        pytest.param(
++            "disable",
++            {"GITHUB_ACTIONS": "true"},
++            False,
++            (["disable"], None, "GITHUB_ACTIONS", False, [], True),
++            id="ci-disable",
++        ),
++        pytest.param(
++            None,
++            {"CI": "1", units.SNAPSHOT_FLAGS_ENV: "short-report"},
++            False,
++            (["short-report"], "ci", "CI", True, [], True),
++            id="ci-env-report",
++        ),
++        pytest.param(None, {"TEAMCITY_VERSION": "1", "PYCHARM_HOSTED": "1"}, False, _LOCAL, id="pycharm"),
++        pytest.param(None, {"CI": ""}, False, _LOCAL, id="ci-empty"),
++        pytest.param(None, {}, True, (["disable"], "xdist", None, False, [], False), id="xdist"),
++        pytest.param("disable", {}, True, (["disable"], None, None, False, [], False), id="xdist-disable"),
++        pytest.param(None, {"CI": "1"}, True, (["disable"], "ci", "CI", False, [], False), id="xdist-ci"),
++        pytest.param("fix", {"CI": "1"}, False, "CI is set: the inline-snapshot flags fix write", id="ci-fix"),
++        pytest.param(
++            "create,trim",
++            {"CI": "1"},
++            True,
++            "CI is set: the inline-snapshot flags create,trim write",
++            id="xdist-ci-create",
++        ),
++        pytest.param(
++            "review",
++            {"GITHUB_ACTIONS": "1"},
++            False,
++            f"GITHUB_ACTIONS is set: the inline-snapshot flags {','.join(_ALL_UPDATES)} write",
++            id="ci-review",
++        ),
++        pytest.param(
++            None,
++            {"CI": "1", units.SNAPSHOT_FLAGS_ENV: "update"},
++            False,
++            "CI is set: the inline-snapshot flags update",
++            id="ci-env-update",
++        ),
++    ],
++)
++def test_snapshot_mode(
++    option: str | None, environ: dict[str, str], xdist: bool, expected: tuple[object, ...] | str
++) -> None:
++    """The flags, why inline-snapshot is off, the CI variable, what the run may write and whether the flags are written.
++
++    Every flag that writes is refused on CI, wherever it comes from, instead of being dropped.
++    """
++    if isinstance(expected, str):
++        with pytest.raises(units.SnapshotModeError, match=re.escape(expected)):
++            units.snapshot_mode(option, environ, _DEFAULT_FLAGS, xdist=xdist)
++        return
++    mode = units.snapshot_mode(option, environ, _DEFAULT_FLAGS, xdist=xdist)
++    assert (
++        sorted(mode.flags),
++        mode.reason,
++        mode.ci_variable,
++        mode.active,
++        sorted(mode.updates),
++        mode.written,
++    ) == expected
++
++
++@pytest.mark.parametrize(
++    ("pyproject", "expected"),
++    [
++        pytest.param(None, ("short-report",), id="no-file"),
++        pytest.param("[tool.other]\nx = 1\n", ("short-report",), id="no-section"),
++        pytest.param('[tool.inline-snapshot]\ndefault-flags = ["create"]\n', ("create",), id="flags"),
++        pytest.param(
++            '[tool.inline-snapshot]\ndefault-flags = ["create"]\ndefault-flags-tui = ["create"]\n',
++            ("create",),
++            id="tui-equal",
++        ),
++        pytest.param(
++            '[tool.inline-snapshot]\ndefault-flags = ["create"]\ndefault-flags-tui = ["create", "review"]\n',
++            "default-flags-tui differs from default-flags",
++            id="tui-differs",
++        ),
++    ],
++)
++def test_inline_snapshot_default_flags(pyproject: str | None, expected: tuple[str, ...] | str) -> None:
++    """A missing pyproject has no defaults; a ``default-flags-tui`` that differs is refused."""
++    if isinstance(expected, str):
++        with pytest.raises(units.SnapshotModeError, match=re.escape(expected)):
++            units.inline_snapshot_default_flags(pyproject)
++        return
++    assert units.inline_snapshot_default_flags(pyproject) == expected
++
++
++@pytest.mark.parametrize(
++    ("root", "cwd", "found"),
++    [
++        pytest.param("repo", "repo", "repo", id="rootdir-holds-it"),
++        pytest.param("repo/tests", "repo", "repo", id="rootdir-below-the-working-directory"),
++        pytest.param("repo/tests", "repo/tests", "repo", id="walks-up-from-the-rootdir"),
++        pytest.param("repo", "repo/tests", "repo", id="working-directory-below-the-rootdir"),
++        pytest.param("repo/tests", "elsewhere", "repo", id="unrelated-working-directory"),
++        pytest.param("other", "other", None, id="no-pyproject"),
++    ],
++)
++def test_find_inline_snapshot_pyproject(tmp_path: Path, root: str, cwd: str, found: str | None) -> None:
++    """The pyproject is searched up from the working directory if it holds the rootdir, else from the rootdir."""
++    for directory in ("repo/tests", "elsewhere", "other"):
++        (tmp_path / directory).mkdir(parents=True, exist_ok=True)
++    (tmp_path / "repo" / "pyproject.toml").write_text("", encoding="utf-8")
++    result = units.find_inline_snapshot_pyproject(tmp_path / root, tmp_path / cwd)
++    if found is None:
++        assert result is None or tmp_path not in result.parents
++    else:
++        assert result == tmp_path / found / "pyproject.toml"
++
++
+ def test_ledger_ci_mismatch_leads_with_the_lane_fix(ledger: LedgerProject) -> None:
+     """A CI lane's content mismatch names its environment and how to fix it; colour follows --color.
+ 
+@@ -4645,11 +4796,14 @@ def test_unrecorded_expected_files_are_units(tmp_path: Path) -> None:
+     )
+ 
+ 
+-@pytest.mark.parametrize("option", ["--apply", "--from-ci", "--repair", "--deduplicate"])
++@pytest.mark.parametrize(
++    "option",
++    ["--apply", "--from-ci", "--repair", "--deduplicate", "--observations", "--drop-uncollected", "--all-environments"],
++)
+ def test_fix_expected_refuses_to_write_in_ci(
+     ledger: LedgerProject, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], option: str
+ ) -> None:
+-    """The commands that write expected files refuse to run while a CI variable is set."""
++    """Every command that writes expected files refuses to run while a CI variable is set."""
+     monkeypatch.setenv("CI", "true")
+     assert _fix_expected(ledger, monkeypatch, option, "x") == 2
+     assert f"CI is set: {option} writes expected files, which CI never does. Run it on your machine." in (
+diff --git a/tests/test_http_https.py b/tests/test_http_https.py
+index cb5f03a600..355d9541ea 100644
+--- a/tests/test_http_https.py
++++ b/tests/test_http_https.py
+@@ -23,7 +23,6 @@
+ if TYPE_CHECKING:
+     from collections.abc import Iterator
+ 
+-    from _pytest.monkeypatch import MonkeyPatch
+ 
+ HTTP_DATA_PATH = Path(__file__).parent / "data"
+ PET_SCHEMA_PATH = HTTP_DATA_PATH / "jsonschema" / "pet_simple.json"
+@@ -75,7 +74,7 @@ def log_message(self, _format: str, *_args: object) -> None:
+ 
+ 
+ @pytest.fixture
+-def local_https_server(tmp_path: Path, monkeypatch: MonkeyPatch) -> Iterator[tuple[str, Path]]:
++def local_https_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, Path]]:
+     """Run a local TLS server and expose its private CA certificate."""
+     for environment_variable in (
+         "ALL_PROXY",
+@@ -138,7 +137,7 @@ def test_pinned_https_rejects_untrusted_certificate(local_https_server: tuple[st
+ 
+ def test_https_ignore_tls_fetches_real_schema(
+     local_https_server: tuple[str, Path],
+-    monkeypatch: MonkeyPatch,
++    monkeypatch: pytest.MonkeyPatch,
+     tmp_path: Path,
+ ) -> None:
+     """Fetch through a real TLS handshake when certificate checks are explicitly disabled."""
+@@ -244,7 +243,7 @@ def test_cli_https_updates_and_verifies_remote_lock(
+ def test_https_trusted_ca_verifies_and_generates_model(
+     local_https_server: tuple[str, Path],
+     ca_source: str,
+-    monkeypatch: MonkeyPatch,
++    monkeypatch: pytest.MonkeyPatch,
+     tmp_path: Path,
+     request: pytest.FixtureRequest,
+ ) -> None:
+@@ -293,7 +292,7 @@ def ca_directory(local_https_server: tuple[str, Path], tmp_path: Path) -> Path:
+ def test_https_explicit_ca_file_excludes_ca_directory(
+     local_https_server: tuple[str, Path],
+     ca_directory: Path,
+-    monkeypatch: MonkeyPatch,
++    monkeypatch: pytest.MonkeyPatch,
+     tmp_path: Path,
+ ) -> None:
+     """An explicit CA file must replace other roots, just as it does in HTTPX."""
+diff --git a/tests/test_http_regressions.py b/tests/test_http_regressions.py
+index 693540c419..0fbd8efa4a 100644
+--- a/tests/test_http_regressions.py
++++ b/tests/test_http_regressions.py
+@@ -14,7 +14,6 @@
+ from datamodel_code_generator.http import _get_http_stack, _HTTPStack, _load_http_stack, get_body
+ 
+ if TYPE_CHECKING:
+-    from _pytest.monkeypatch import MonkeyPatch
+     from pytest_mock import MockerFixture
+ 
+     from datamodel_code_generator.http import _HTTPTransport, _HTTPTransportFactory
+@@ -48,7 +47,7 @@ def load_transport(_: int) -> _HTTPTransportFactory[_HTTPTransport]:
+ 
+ 
+ @pytest.mark.allow_direct_assert
+-def test_http_stack_is_process_cached_during_concurrent_cold_start(monkeypatch: MonkeyPatch) -> None:
++def test_http_stack_is_process_cached_during_concurrent_cold_start(monkeypatch: pytest.MonkeyPatch) -> None:
+     """Create only one real stack when threads select the same backend concurrently."""
+     worker_count = 8
+     barrier = Barrier(worker_count)
+diff --git a/tests/units.py b/tests/units.py
+index 566be5ccad..168f8e58b8 100644
+--- a/tests/units.py
++++ b/tests/units.py
+@@ -30,12 +30,15 @@
+ from pathlib import Path, PurePosixPath, PureWindowsPath
+ from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict, TypeVar
+ 
++import tomllib
++
+ if TYPE_CHECKING:
+     from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+ 
+ __all__ = [
+     "AT_HOME",
+     "BROKEN",
++    "CI_VARIABLES",
+     "CONFLICT",
+     "FACTS",
+     "INPUT_TREES",
+@@ -45,6 +48,8 @@
+     "PAYLOAD_DECODED_LIMIT",
+     "REFS_HEADER",
+     "REFS_SUFFIX",
++    "SNAPSHOT_FLAGS_ENV",
++    "SNAPSHOT_UPDATE_FLAGS",
+     "VERSION_FACTS",
+     "Desired",
+     "Event",
+@@ -55,9 +60,12 @@
+     "Problem",
+     "RefLine",
+     "RefsIndex",
++    "SnapshotMode",
++    "SnapshotModeError",
+     "UnsafeWriteError",
+     "applicable_lines",
+     "apply_payloads",
++    "ci_variable",
+     "class_lines",
+     "clause_facts",
+     "clauses_hold",
+@@ -82,6 +90,7 @@
+     "format_refs",
+     "historical_clauses",
+     "holding_clauses",
++    "inline_snapshot_default_flags",
+     "input_duplicates",
+     "is_derived_label",
+     "item_problem",
+@@ -100,6 +109,7 @@
+     "refused_with_items",
+     "release",
+     "resolve",
++    "snapshot_mode",
+     "split_label",
+     "stored_digest",
+     "stored_member",
+@@ -2193,3 +2203,116 @@ def _class_output(read: Sequence[Desired]) -> frozenset[str | None]:
+     """Return what a class reads from its lines (`class_lines`): one digest, or none when they disagree or lack."""
+     digests = frozenset(want.digest for want in read)
+     return digests if len(digests) == 1 else frozenset()
++
++
++CI_VARIABLES = (
++    "CI",
++    "bamboo.buildKey",
++    "BUILD_ID",
++    "BUILD_NUMBER",
++    "BUILDKITE",
++    "CIRCLECI",
++    "CONTINUOUS_INTEGRATION",
++    "GITHUB_ACTIONS",
++    "HUDSON_URL",
++    "JENKINS_URL",
++    "TEAMCITY_VERSION",
++    "TRAVIS",
++)
++"""The variables that mark a run as CI; the first one set names it. PyCharm sets ``TEAMCITY_VERSION`` locally."""
++SNAPSHOT_UPDATE_FLAGS = frozenset({"create", "fix", "fix-assert", "trim", "update"})
++"""The ``--inline-snapshot`` flags that let a run write expected output; ``review`` turns on all of them."""
++SNAPSHOT_FLAGS_ENV = "INLINE_SNAPSHOT_DEFAULT_FLAGS"
++
++
++def ci_variable(environ: Mapping[str, str]) -> str | None:
++    """Return the variable that marks a run as CI, or None; every CI decision about expected output reads this."""
++    if environ.get("PYCHARM_HOSTED"):
++        return None
++    return next((name for name in CI_VARIABLES if environ.get(name)), None)
++
++
++class SnapshotModeError(ValueError):
++    """Flags a run may not use: CI never writes expected output or snapshots."""
++
++
++class SnapshotMode(NamedTuple):
++    """What a run may do with expected output and inline snapshots, decided from inline-snapshot's public inputs.
++
++    ``flags`` are the flags inline-snapshot runs with, ``reason`` why it is disabled (``ci`` or ``xdist``),
++    ``ci_variable`` the variable that marks the run as CI, and ``written`` whether the conftest hands the flags to
++    inline-snapshot as ``--inline-snapshot``: only on CI, where dcg's CI variables decide ``disable``. Elsewhere
++    inline-snapshot reads the same inputs itself, with its own trim guard and messages.
++    """
++
++    flags: frozenset[str]
++    reason: str | None
++    ci_variable: str | None
++    written: bool = False
++
++    @property
++    def active(self) -> bool:
++        """Whether inline-snapshot compares and may write at all."""
++        return "disable" not in self.flags
++
++    @property
++    def updates(self) -> frozenset[str]:
++        """The update flags in effect."""
++        return SNAPSHOT_UPDATE_FLAGS if "review" in self.flags else self.flags & SNAPSHOT_UPDATE_FLAGS
++
++
++def find_inline_snapshot_pyproject(rootpath: Path, cwd: Path) -> Path | None:
++    """Return the pyproject.toml inline-snapshot reads, or None when there is none.
++
++    The search starts at the working directory when the rootdir is at or below it, else at the rootdir, and walks up
++    the parents to the first pyproject.toml.
++    """
++    start = cwd if rootpath == cwd or cwd in rootpath.parents else rootpath
++    candidates = (directory / "pyproject.toml" for directory in (start, *start.parents))
++    return next((candidate for candidate in candidates if candidate.exists()), None)
++
++
++def inline_snapshot_default_flags(pyproject: str | None) -> tuple[str, ...]:
++    """Return ``default-flags`` of ``[tool.inline-snapshot]`` in a pyproject's text; None (no file) means no defaults.
++
++    dcg sets ``default-flags`` and ``default-flags-tui`` equal and ``snapshot_mode`` reads ``default-flags``: a
++    ``default-flags-tui`` that differs would be dead configuration, so it is refused.
++    """
++    settings = tomllib.loads(pyproject or "").get("tool", {}).get("inline-snapshot", {})
++    flags = tuple(settings.get("default-flags", ["short-report"]))
++    if "default-flags-tui" in settings and tuple(settings["default-flags-tui"]) != flags:
++        msg = "[tool.inline-snapshot] default-flags-tui differs from default-flags: set both to the same flags."
++        raise SnapshotModeError(msg)
++    return flags
++
++
++def snapshot_mode(
++    option: str | None, environ: Mapping[str, str], default_flags: Iterable[str], *, xdist: bool
++) -> SnapshotMode:
++    """Decide the flags of a run the way inline-snapshot documents it, and refuse update flags on CI.
++
++    A nonempty ``--inline-snapshot`` wins even when it parses to no flags (``,`` is read-only); otherwise
++    ``INLINE_SNAPSHOT_DEFAULT_FLAGS``, then ``disable`` on CI, then the ``default-flags`` of
++    ``[tool.inline-snapshot]`` (``inline_snapshot_default_flags``). Under xdist
++    inline-snapshot is off whatever the flags say. Outside CI the flags from the environment and the pyproject stay
++    inline-snapshot's own (same precedence, same inputs), so its trim guard and its "trim was disabled" message
++    stay; the ledger reads the mode from here either way.
++    """
++    ci = ci_variable(environ)
++    if option:
++        flags, reason = frozenset(flag for flag in option.split(",") if flag), None
++    elif SNAPSHOT_FLAGS_ENV in environ:
++        flags, reason = frozenset(environ[SNAPSHOT_FLAGS_ENV].split(",")), "ci" if ci else None
++    elif ci is not None:
++        flags, reason = frozenset({"disable"}), "ci"
++    else:
++        flags, reason = frozenset(default_flags), None
++    if ci is not None and (writing := sorted(SnapshotMode(flags, reason, ci).updates)):
++        msg = (
++            f"{ci} is set: the inline-snapshot flags {','.join(writing)} write expected output, which CI never does. "
++            "Run it on your machine."
++        )
++        raise SnapshotModeError(msg)
++    if xdist:
++        return SnapshotMode(frozenset({"disable"}), reason if "disable" in flags else "xdist", ci)
++    return SnapshotMode(flags, reason, ci, written=ci is not None)

@@ -1,0 +1,31 @@
+{
+ "number": 5900,
+ "title": "PingMiddleware logs a NoBackChannelError traceback on 2026-07-28 and stateless HTTP connections",
+ "body": "When a tool runs longer than `PingMiddleware`'s `interval_ms`, the server logs an ERROR with a full traceback as soon as the request finishes. This happens for every call from a default `fastmcp.Client` (which negotiates 2026-07-28) and for every call to a stateless HTTP server, whatever the client. The call itself succeeds and the client gets its result, but anyone who attaches the middleware to a server with slow tools gets error logs on each long call. The docs say the middleware \"has no effect on stateless connections\", so no error is expected. The cause is that the ping task is started for these connections too, and its first `send_ping()` raises `NoBackChannelError`, which the ping loop does not catch.\n\nReproduction, saved as `repro.py`:\n\n```python\nimport asyncio\nimport logging\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.server.middleware import PingMiddleware\n\nlogging.basicConfig(level=logging.ERROR)\n\nmcp = FastMCP(\"demo\")\nmcp.add_middleware(PingMiddleware(interval_ms=100))\n\n\n@mcp.tool\nasync def slow() -> str:\n    await asyncio.sleep(0.5)\n    return \"done\"\n\n\nasync def main() -> None:\n    async with Client(mcp) as client:\n        result = await client.call_tool(\"slow\")\n        print(result.content[0].text)\n\n\nasyncio.run(main())\n```\n\nRun it with `uv run python repro.py`.\n\nActual output:\n\n```\nERROR:mcp.server.runner:connection exit_stack cleanup raised\nTraceback (most recent call last):\n  File \".../mcp/server/runner.py\", line 138, in aclose_shielded\n    await connection.exit_stack.aclose()\n  ...\n  File \".../fastmcp/server/middleware/ping.py\", line 74, in _cancel_ping\n    await ping_task\n  File \".../fastmcp/server/middleware/ping.py\", line 95, in _ping_loop\n    await session.send_ping()\n  ...\n  File \".../mcp/server/connection.py\", line 147, in send_raw_request\n    raise NoBackChannelError(method)\nmcp.shared.exceptions.NoBackChannelError: Cannot send 'ping': this transport context has no back-channel for server-initiated requests.\ndone\n```\n\nExpected: the call returns \"done\" and nothing is logged, since there is no channel to ping over.\n\nThe same error appears with `Client(mcp, mode=\"legacy\")` against a stateless HTTP server (`mcp.http_app(stateless_http=True)`), and with a modern client against a stateful HTTP server. Legacy clients on stateful servers do not hit this error.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5900",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T22:18:17Z"
+}

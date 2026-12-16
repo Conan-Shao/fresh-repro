@@ -1,0 +1,31 @@
+{
+ "number": 5856,
+ "title": "[Bug] OpenAPI path parameters ignore style: label and style: matrix",
+ "body": "## Summary\n\nOpenAPI path parameters declared with a non-default serialization style are sent as plain path segments. For a route `GET /label/{id}` with `style: label`, the request goes to `/label/abc` instead of `/label/.abc`; for `style: matrix`, `/matrix/abc` instead of `/matrix/;id=abc`. Servers that rely on these styles route or parse incorrectly, so such endpoints are unusable through the OpenAPI provider. The default `simple` style behaves correctly.\n\n## Reproduction (current `main` adf90b66, offline)\n\nIn-memory OpenAPI 3.1 spec with three operations: `/simple/{id}` (no style), `/label/{id}` (`style: label`), `/matrix/{id}` (`style: matrix`). Call each tool through `FastMCP.from_openapi` with a MockTransport capturing the request URL and `id=abc`.\n\nObserved:\n\n```\nsimple  https://example.test/simple/abc    PASS\nlabel   https://example.test/label/abc     expected .../label/.abc\nmatrix  https://example.test/matrix/abc    expected .../matrix/;id=abc\n```\n\nExpected: label and matrix per the OAS 3.x style table, simple unchanged.\n\n## Root cause\n\n`fastmcp_slim/fastmcp/utilities/openapi/director.py`: `build()` passes only the route path, path params and base URL into `_build_url()` (base ~line 119), and `_build_url()` (~398-452) substitutes each path parameter as a plain encoded segment without consulting `ParameterInfo.style`/`explode`.\n\n## Suggested fix\n\nResolve each path parameter's `style`/`explode` from the route and serialize `label` (`.<value>`) and `matrix` (`;name=<value>`) per the OAS table, including the standard exploded forms for arrays/objects, while leaving `simple` output byte-for-byte unchanged. Keep per-value encoding safe (no double-encoding; delimiters emitted literally).\n\n## Tests\n\nA fix with 18 end-to-end tests is ready (label/matrix scalars, arrays and objects with explode false/true, encoding of special characters, multiple path params, existing prefix/suffix, simple controls and traversal pins). I'll open the linked PR with red/green evidence.\n\n\n<!-- oss-candidate:2c28d58d84b1913446676ba9 -->",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5856",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T14:29:44Z"
+}

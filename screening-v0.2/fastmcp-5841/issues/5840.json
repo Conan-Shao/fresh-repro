@@ -1,0 +1,42 @@
+{
+ "number": 5840,
+ "title": "[Bug] AuthMiddleware denies hashed FastMCPApp backend tool calls and synthesized Prefab resources",
+ "body": "## Summary\n\nWith a server-wide `AuthMiddleware`, every FastMCPApp backend tool invoked by the hashed backend name that FastMCP serializes into the Prefab payload (`<hash>_<local_name>`) is rejected with `Authorization failed for tool '<hash>_<local_name>': not found or not authorized`, even when the caller's token satisfies the required scopes. The same tool invoked by its display name succeeds. `docs/apps/architecture.mdx:98` says: \"Transforms, enabled state, and authorization apply to a hashed name exactly as they do to a name call.\"\n\nThe same gap makes synthesized Prefab renderer resources listed but unreadable: `ui://prefab/tool/<hash>/renderer.html` is advertised by `list_resources`, then every read fails authorization under `AuthMiddleware`.\n\n## Reproduction (current `main` adf90b66, offline)\n\n```python\nfrom fastmcp import FastMCP, Client\nfrom fastmcp.server.middleware.authorization import AuthMiddleware, require_scopes\n# FastMCPApp backend tool `save`, token granting the required scope\nmcp.add_middleware(AuthMiddleware(require_scopes(\"test\")))\n```\n\nObserved with a valid token:\n\n```\nhashed backend name: 10c0803009ff_save\n[by display name] OK: 'saved alice'\n[by hashed name] AuthorizationError: Authorization failed for tool '10c0803009ff_save': not found or not authorized\n[listed prefab renderer] ui://prefab/tool/e7e8170316cc/renderer.html\n[read prefab renderer] AuthorizationError: Authorization failed for resource 'ui://prefab/tool/e7e8170316cc/renderer.html': not found or not authorized\n```\n\nExpected: the hashed-name call executes the tool body and the synthesized renderer is readable when the token carries the scope.\n\n## Root cause\n\n- `fastmcp_slim/fastmcp/server/middleware/authorization.py:229` (`on_call_tool`) resolves only `self.fastmcp.get_tool(tool_name, version)`. Core routing (`server.py:1453-1461`) retries a failed display-name lookup through `parse_hashed_backend_name` + `get_tool_by_hash`. The middleware lacks that fallback, so every hashed-name call is denied before reaching core.\n- `authorization.py:312-317` (`on_read_resource`) checks only `get_resource` and `get_resource_template`. Per-tool Prefab renderer resources are synthesized on demand in core (`server.py:1592-1599`), so the middleware cannot resolve them and denies a listed resource.\n\n## Suggested fix\n\nIn `on_call_tool`, when `get_tool` returns None, parse the hashed backend name with the same helper core uses and retry `get_tool_by_hash`; deny only if both lookups fail. `get_tool_by_hash` already applies transforms, visibility, enabled state, and component auth, so refusals must stay refusals. In `on_read_resource`, fall back to `synthesize_prefab_resource_by_uri` when the stored-resource and template lookups miss, and authorize against the synthesized component.\n\n## Tests\n\nA fix with seven regression tests is ready: hashed-name call with sufficient scope executes, insufficient scope raises `InsufficientScopeError`, component-auth denial, transform-refused tool stays denied, display-name behavior unchanged, and synthesized renderer allowed/denied. I'll open the linked PR with red/green evidence.\n\n\n<!-- oss-candidate:69c16c56431090a21cb6beff -->",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5840",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10091908550,
+   "node_id": "LA_kwDONWxnec8AAAACWYZNxg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/mcp%20apps",
+   "name": "mcp apps",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to MCP Apps - user-facing applications with frontend bundles served by MCP servers.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T12:12:59Z"
+}

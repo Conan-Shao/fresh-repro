@@ -1,0 +1,60 @@
+diff --git a/sqlglot/generators/duckdb.py b/sqlglot/generators/duckdb.py
+index ed2cc7b33d..adab43a120 100644
+--- a/sqlglot/generators/duckdb.py
++++ b/sqlglot/generators/duckdb.py
+@@ -2979,6 +2979,24 @@ def currentdate_sql(self, expression: exp.CurrentDate) -> str:
+         )
+         return self.sql(expr)
+ 
++    def currentdatetime_sql(self, expression: exp.CurrentDatetime) -> str:
++        zone = expression.this or exp.Literal.string("UTC")
++        # DuckDB needs the GMT prefix to preserve minutes in offsets like UTC+05:30.
++        offset_prefix = r"^(?:UTC)?([+-])"
++        replacement = r"GMT\1"
++        if zone.is_string:
++            if (name := re.sub(offset_prefix, replacement, zone.name)) != zone.name:
++                zone = exp.Literal.string(name)
++        else:
++            zone = exp.RegexpReplace(
++                this=zone,
++                expression=exp.Literal.string(offset_prefix),
++                replacement=exp.Literal.string(replacement),
++                single_replace=True,
++            )
++
++        return self.sql(exp.AtTimeZone(this=exp.CurrentTimestamp(), zone=zone))
++
+     def checkjson_sql(self, expression: exp.CheckJson) -> str:
+         arg = expression.this
+         return self.sql(
+diff --git a/tests/dialects/test_duckdb.py b/tests/dialects/test_duckdb.py
+index ded6fccd2a..de4e37a989 100644
+--- a/tests/dialects/test_duckdb.py
++++ b/tests/dialects/test_duckdb.py
+@@ -2724,6 +2724,26 @@ def test_array_remove_at(self):
+             },
+         )
+ 
++    def test_current_datetime(self):
++        for source in ("SELECT CURRENT_DATETIME", "SELECT CURRENT_DATETIME()"):
++            self.validate_all(
++                "SELECT CURRENT_TIMESTAMP AT TIME ZONE 'UTC'", read={"bigquery": source}
++            )
++        self.validate_all(
++            "SELECT CURRENT_TIMESTAMP AT TIME ZONE 'America/Chicago'",
++            read={"bigquery": "SELECT CURRENT_DATETIME('America/Chicago')"},
++        )
++        for zone in ("+05:30", "UTC+05:30"):
++            self.validate_all(
++                "SELECT CURRENT_TIMESTAMP AT TIME ZONE 'GMT+05:30'",
++                read={"bigquery": f"SELECT CURRENT_DATETIME('{zone}')"},
++            )
++        self.validate_all(
++            r"SELECT CURRENT_TIMESTAMP AT TIME ZONE REGEXP_REPLACE(tz, '^(?:UTC)?([+-])', 'GMT\1') "
++            "FROM (SELECT 'UTC-03:30' AS tz)",
++            read={"bigquery": "SELECT CURRENT_DATETIME(tz) FROM (SELECT 'UTC-03:30' AS tz)"},
++        )
++
+     def test_time(self):
+         self.validate_identity(
+             "SELECT DATE_ADD(TIMESTAMP '2024-01-01', INTERVAL 1 DAY) - DATE_ADD(TIMESTAMP '2024-01-01', INTERVAL 1 DAY)",

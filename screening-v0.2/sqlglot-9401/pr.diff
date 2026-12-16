@@ -1,0 +1,235 @@
+diff --git a/sqlglot/dialects/materialize.py b/sqlglot/dialects/materialize.py
+index ac97377c73..54c893efa3 100644
+--- a/sqlglot/dialects/materialize.py
++++ b/sqlglot/dialects/materialize.py
+@@ -1,5 +1,7 @@
+ from __future__ import annotations
+ 
++import re
++
+ from sqlglot import exp
+ from sqlglot.dialects.postgres import Postgres
+ from sqlglot.generators.materialize import MaterializeGenerator
+@@ -17,6 +19,8 @@ class Materialize(Postgres):
+     UNESCAPED_SEQUENCES = {"\\a": "a", "\\v": "v"}
+ 
+     class Tokenizer(Postgres.Tokenizer):
++        # An ASCII digit after $ starts a parameter. Other characters can start a tag.
++        HEREDOC_TAG_PATTERN = re.compile(r"[^0-9$][^$]*")
+         UNICODE_IDENTIFIERS = []
+         NUMERIC_ESCAPES = {"u": (16, 4, 4, 0xFFFF), "U": (16, 8, 8, 0x10FFFF)}
+ 
+diff --git a/sqlglot/dialects/risingwave.py b/sqlglot/dialects/risingwave.py
+index d8a2021260..e22417163b 100644
+--- a/sqlglot/dialects/risingwave.py
++++ b/sqlglot/dialects/risingwave.py
+@@ -1,5 +1,7 @@
+ from __future__ import annotations
+ 
++import re
++
+ from sqlglot import exp
+ from sqlglot.dialects.postgres import Postgres
+ from sqlglot.generators.risingwave import RisingWaveGenerator
+@@ -21,6 +23,8 @@ class RisingWave(Postgres):
+     UNESCAPED_SEQUENCES = {"\\a": "a", "\\v": "v"}
+ 
+     class Tokenizer(Postgres.Tokenizer):
++        # RisingWave 3.0 accepts alphanumeric tags with a leading digit.
++        HEREDOC_TAG_PATTERN = re.compile(r"\w+")
+         UNICODE_IDENTIFIERS = []
+ 
+         KEYWORDS = {
+diff --git a/sqlglot/tokenizer_core.py b/sqlglot/tokenizer_core.py
+index a3c672e7d3..2dbd8ef6dd 100644
+--- a/sqlglot/tokenizer_core.py
++++ b/sqlglot/tokenizer_core.py
+@@ -588,7 +588,7 @@ class TokenizerCore:
+         "numeric_literals",
+         "var_single_tokens",
+         "string_escapes_allowed_in_raw_strings",
+-        "heredoc_tag_is_identifier",
++        "heredoc_tag_pattern",
+         "heredoc_string_alternative",
+         "keyword_trie",
+         "numbers_can_be_underscore_separated",
+@@ -626,7 +626,7 @@ def __init__(
+         numeric_literals: dict[str, str],
+         var_single_tokens: set[str],
+         string_escapes_allowed_in_raw_strings: bool,
+-        heredoc_tag_is_identifier: bool,
++        heredoc_tag_pattern: re.Pattern[str] | None,
+         heredoc_string_alternative: TokenType,
+         keyword_trie: dict,
+         numbers_can_be_underscore_separated: bool,
+@@ -661,7 +661,7 @@ def __init__(
+         self.numeric_literals = numeric_literals
+         self.var_single_tokens = var_single_tokens
+         self.string_escapes_allowed_in_raw_strings = string_escapes_allowed_in_raw_strings
+-        self.heredoc_tag_is_identifier = heredoc_tag_is_identifier
++        self.heredoc_tag_pattern = heredoc_tag_pattern
+         self.heredoc_string_alternative = heredoc_string_alternative
+         self.keyword_trie = keyword_trie
+         self.numbers_can_be_underscore_separated = numbers_can_be_underscore_separated
+@@ -1200,28 +1200,18 @@ def _scan_string(self, start: str) -> bool:
+             elif token_type == TokenType.BIT_STRING:
+                 base = 2
+             elif token_type == TokenType.HEREDOC_STRING:
+-                self._advance()
+-
+-                if self._char == end:
+-                    tag = ""
++                if self.heredoc_tag_pattern:
++                    match = self.heredoc_tag_pattern.match(self.sql, self._current)
++                    tag = match[0] if match else ""
++                    if not self.sql.startswith(end, self._current + len(tag)):
++                        self._add(self.heredoc_string_alternative)
++                        return True
++                    for _ in tag:
++                        self._advance()
++                    self._advance(len(end))
+                 else:
+-                    tag = self._extract_string(
+-                        end,
+-                        raw_string=True,
+-                        raise_unmatched=not self.heredoc_tag_is_identifier,
+-                    )
+-
+-                if (
+-                    tag
+-                    and self.heredoc_tag_is_identifier
+-                    and (self._end or tag.isdigit() or any(c.isspace() for c in tag))
+-                ):
+-                    if not self._end:
+-                        self._advance(-1)
+-
+-                    self._advance(-len(tag))
+-                    self._add(self.heredoc_string_alternative)
+-                    return True
++                    self._advance()
++                    tag = "" if self._char == end else self._extract_string(end, raw_string=True)
+ 
+                 end = f"{start}{tag}{end}"
+         else:
+@@ -1417,7 +1407,6 @@ def _extract_string(
+         delimiter: str,
+         escapes: set[str] | None = None,
+         raw_string: bool = False,
+-        raise_unmatched: bool = True,
+         bytes_literal: bool = False,
+     ) -> str:
+         """
+@@ -1527,13 +1516,11 @@ def _extract_string(
+             else:
+                 if self._chars(delim_size) == delimiter:
+                     if delim_size > 1:
+-                        self._advance(delim_size - 1)
++                        for _ in range(delim_size - 1):
++                            self._advance()
+                     break
+ 
+                 if self._end:
+-                    if not raise_unmatched:
+-                        return text + self._char
+-
+                     raise TokenError(f"Missing {delimiter} from {self._line}:{self._start}")
+ 
+                 current = self._current - 1
+diff --git a/sqlglot/tokens.py b/sqlglot/tokens.py
+index 354167bc16..34107b1f67 100644
+--- a/sqlglot/tokens.py
++++ b/sqlglot/tokens.py
+@@ -1,5 +1,6 @@
+ from __future__ import annotations
+ 
++import re
+ import typing as t
+ 
+ from sqlglot import tokenizer_core
+@@ -7,6 +8,8 @@
+ 
+ from sqlglot.tokenizer_core import Token, TokenizerCore, TokenType
+ 
++# PostgreSQL allows any non-ASCII character in a dollar-quote tag.
++_IDENTIFIER_HEREDOC_TAG = re.compile(r"[A-Za-z_\x80-\U0010ffff][A-Za-z_0-9\x80-\U0010ffff]*")
+ 
+ # The sqlglotc distribution ships no importable `sqlglotc` module; it overlays
+ # compiled .so files onto sqlglot's modules, so detect it via the compiled core.
+@@ -185,6 +188,9 @@ class Tokenizer(_TokenizerBase):
+     # Whether the heredoc tags follow the same lexical rules as unquoted identifiers
+     HEREDOC_TAG_IS_IDENTIFIER = False
+ 
++    # Overrides the identifier rule for dialects with a different tag syntax.
++    HEREDOC_TAG_PATTERN: t.ClassVar[re.Pattern[str] | None] = None
++
+     # Token that we'll generate as a fallback if the heredoc prefix doesn't correspond to a heredoc
+     HEREDOC_STRING_ALTERNATIVE = TokenType.VAR
+ 
+@@ -602,7 +608,8 @@ def _init_core(self) -> TokenizerCore:
+             numeric_literals=self.NUMERIC_LITERALS,
+             var_single_tokens=self.VAR_SINGLE_TOKENS,
+             string_escapes_allowed_in_raw_strings=self.STRING_ESCAPES_ALLOWED_IN_RAW_STRINGS,
+-            heredoc_tag_is_identifier=self.HEREDOC_TAG_IS_IDENTIFIER,
++            heredoc_tag_pattern=self.HEREDOC_TAG_PATTERN
++            or (_IDENTIFIER_HEREDOC_TAG if self.HEREDOC_TAG_IS_IDENTIFIER else None),
+             heredoc_string_alternative=self.HEREDOC_STRING_ALTERNATIVE,
+             keyword_trie=self._KEYWORD_TRIE,
+             numbers_can_be_underscore_separated=self.dialect.NUMBERS_CAN_BE_UNDERSCORE_SEPARATED,
+diff --git a/tests/dialects/test_duckdb.py b/tests/dialects/test_duckdb.py
+index 185783a876..a2eb3da039 100644
+--- a/tests/dialects/test_duckdb.py
++++ b/tests/dialects/test_duckdb.py
+@@ -3323,6 +3323,7 @@ def test_isinf(self):
+         )
+ 
+     def test_parameter_token(self):
++        self.validate_identity("SELECT $foo,$bar", "SELECT $foo, $bar")
+         self.validate_all(
+             "SELECT $foo",
+             read={"bigquery": "SELECT @foo"},
+diff --git a/tests/dialects/test_materialize.py b/tests/dialects/test_materialize.py
+index c3e5a35969..6d3c4d5bf9 100644
+--- a/tests/dialects/test_materialize.py
++++ b/tests/dialects/test_materialize.py
+@@ -4,6 +4,10 @@
+ class TestMaterialize(Validator):
+     dialect = "materialize"
+ 
++    def test_heredoc(self):
++        query = self.validate_identity("SELECT $1,$2, $a-\nb$ok$a-\nb$", "SELECT $1, $2, 'ok'")
++        self.assertEqual(query.expressions[-1].meta["line"], 3)
++
+     def test_array_length(self):
+         self.validate_identity("SELECT ARRAY_LENGTH(ARRAY[1, 2], 1)")
+         self.validate_all(
+diff --git a/tests/dialects/test_postgres.py b/tests/dialects/test_postgres.py
+index 4c177861b5..799bb40f4d 100644
+--- a/tests/dialects/test_postgres.py
++++ b/tests/dialects/test_postgres.py
+@@ -464,6 +464,9 @@ def test_postgres(self):
+         self.validate_identity("SELECT DATE_TRUNC('DAY', x, 'America/New_York')")
+         self.validate_identity("STRING_TO_ARRAY('xx~^~yy~^~zz', '~^~', 'yy')")
+         self.validate_identity("SELECT x FROM t WHERE CAST($1 AS TEXT) = 'ok'")
++        self.validate_identity("SELECT 1 IN ($1,$2)", "SELECT 1 IN ($1, $2)")
++        self.validate_identity("SELECT $1, ''")
++        self.validate_identity("SELECT $1||$_Tag2$ok$_Tag2$", "SELECT $1 || 'ok'")
+         self.validate_identity("SELECT * FROM t TABLESAMPLE SYSTEM (50) REPEATABLE (55)")
+         self.validate_identity("x @@ y")
+         self.validate_identity("doc @? '$.a[*] ? (@ > 2)'")
+diff --git a/tests/dialects/test_risingwave.py b/tests/dialects/test_risingwave.py
+index 38d6c2dfdb..8c184a72a4 100644
+--- a/tests/dialects/test_risingwave.py
++++ b/tests/dialects/test_risingwave.py
+@@ -5,6 +5,12 @@ class TestRisingWave(Validator):
+     dialect = "risingwave"
+     maxDiff = None
+ 
++    def test_heredoc(self):
++        self.validate_identity(
++            "CREATE FUNCTION f(x INT) RETURNS INT LANGUAGE SQL AS $1a$SELECT x + 1$1a$",
++            "CREATE FUNCTION f(x INT) RETURNS INT LANGUAGE SQL AS $$SELECT x + 1$$",
++        )
++
+     def test_risingwave(self):
+         self.validate_all(
+             "SELECT a FROM tbl",

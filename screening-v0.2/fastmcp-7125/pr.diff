@@ -1,0 +1,212 @@
+diff --git a/fastmcp_slim/fastmcp/cli/generate.py b/fastmcp_slim/fastmcp/cli/generate.py
+index f7ebc5eada..478ed625db 100644
+--- a/fastmcp_slim/fastmcp/cli/generate.py
++++ b/fastmcp_slim/fastmcp/cli/generate.py
+@@ -359,21 +359,19 @@ def _tool_function_source(tool: mcp_types.Tool) -> str:
+             annotation = f"Annotated[{py_type}, cyclopts.Parameter({flag_arg}help={help_text!r})]"
+             param_lines.append(f"    {safe_name}: {annotation},")
+         else:
++            # Omitted options stay omitted so the server applies its own
++            # current default; the advertised default is shown in help only.
+             default = prop_schema.get("default")
++            default_arg = ""
+             if default is not None:
+-                # For complex types with defaults, serialize to JSON string
+-                if needs_json:
+-                    default_str = pydantic_core.to_json(default, fallback=str).decode()
+-                    annotation = f"Annotated[{py_type}, cyclopts.Parameter({flag_arg}help={help_text!r})]"
+-                    param_lines.append(
+-                        f"    {safe_name}: {annotation} = {default_str!r},"
+-                    )
+-                else:
+-                    annotation = f"Annotated[{py_type}, cyclopts.Parameter({flag_arg}help={help_text!r})]"
+-                    param_lines.append(f"    {safe_name}: {annotation} = {default!r},")
+-            else:
+-                annotation = f"Annotated[{py_type} | None, cyclopts.Parameter({flag_arg}help={help_text!r})]"
+-                param_lines.append(f"    {safe_name}: {annotation} = None,")
++                display_default = (
++                    pydantic_core.to_json(default, fallback=str).decode()
++                    if needs_json
++                    else str(default)
++                )
++                default_arg = f"show_default=lambda _: {display_default!r}, "
++            annotation = f"Annotated[{py_type} | None, cyclopts.Parameter({flag_arg}{default_arg}help={help_text!r})]"
++            param_lines.append(f"    {safe_name}: {annotation} = None,")
+ 
+         call_args.append(f"{prop_name!r}: {safe_name}")
+ 
+diff --git a/tests/cli/test_generate_cli.py b/tests/cli/test_generate_cli.py
+index 75e98822f2..47128a8303 100644
+--- a/tests/cli/test_generate_cli.py
++++ b/tests/cli/test_generate_cli.py
+@@ -196,8 +196,9 @@ def test_param_with_default(self):
+             },
+         )
+         source = _tool_function_source(tool)
+-        assert "timeout: Annotated[int" in source
+-        assert "= 30" in source
++        assert "timeout: Annotated[int | None" in source
++        assert "show_default=lambda _: '30'" in source
++        assert "= None" in source
+ 
+     def test_no_params(self):
+         tool = mcp_types.Tool(
+@@ -355,10 +356,9 @@ def test_complex_type_with_default(self):
+             },
+         )
+         source = _tool_function_source(tool)
+-        # Default should be JSON string, not Python dict
+-        # pydantic_core.to_json produces compact JSON
+-        assert '= \'{"timeout":30,"retry":true}\'' in source
+-        # Should parse safely even with default
++        # The default is shown in help only; omitted options are not sent.
++        assert 'show_default=lambda _: \'{"timeout":30,"retry":true}\'' in source
++        assert "= None" in source
+         assert "isinstance(_arguments['options'], str)" in source
+         compile(source, "<test>", "exec")
+ 
+diff --git a/tests/cli/test_generate_cli_arguments.py b/tests/cli/test_generate_cli_arguments.py
+index ad1c288cb3..cce8424919 100644
+--- a/tests/cli/test_generate_cli_arguments.py
++++ b/tests/cli/test_generate_cli_arguments.py
+@@ -140,15 +140,14 @@ async def test_complex_parameter_preserves_parsed_suffix_parameter(
+         arguments["metadata"] = '{"role": "admin"}'
+     await namespace["tool_create_user"](**arguments)
+ 
+-    call_tool.assert_awaited_once_with(
+-        "create_user",
+-        {
+-            "metadata": {"role": "admin"},
+-            "metadata_parsed": (
+-                "keep" if parsed_type == "string" else {"dept": "engineering"}
+-            ),
+-        },
+-    )
++    expected_arguments = {
++        "metadata_parsed": (
++            "keep" if parsed_type == "string" else {"dept": "engineering"}
++        ),
++    }
++    if not use_default:
++        expected_arguments["metadata"] = {"role": "admin"}
++    call_tool.assert_awaited_once_with("create_user", expected_arguments)
+ 
+ 
+ async def test_parameter_named_json_does_not_break_json_arguments() -> None:
+diff --git a/tests/cli/test_generate_cli_defaults.py b/tests/cli/test_generate_cli_defaults.py
+new file mode 100644
+index 0000000000..e4e8ae0f1b
+--- /dev/null
++++ b/tests/cli/test_generate_cli_defaults.py
+@@ -0,0 +1,111 @@
++import json
++from typing import Any
++
++import pytest
++from pydantic import SecretStr
++
++from fastmcp import Client, FastMCP
++from fastmcp.cli.generate import generate_cli_script
++
++
++async def generated_app(server: FastMCP) -> Any:
++    async with Client(server) as client:
++        tools = await client.list_tools()
++    source = generate_cli_script(
++        "defaults", "defaults", repr("http://unused/mcp"), set(), tools
++    )
++    namespace: dict[str, Any] = {"__name__": "generated_cli"}
++    exec(compile(source, "<generated>", "exec"), namespace)
++    namespace["CLIENT_SPEC"] = server
++    return namespace["app"]
++
++
++async def test_generated_cli_does_not_replace_a_secret_default(
++    capsys: pytest.CaptureFixture[str],
++) -> None:
++    server = FastMCP("defaults")
++
++    @server.tool
++    def configured(token: SecretStr = SecretStr("example-value")) -> bool:
++        return token.get_secret_value() == "example-value"
++
++    app = await generated_app(server)
++    await app.run_async(["call-tool", "configured"], result_action="return_value")
++    assert json.loads(capsys.readouterr().out) == {"result": True}
++
++
++async def test_generated_cli_uses_current_server_default(
++    capsys: pytest.CaptureFixture[str],
++) -> None:
++    server = FastMCP("defaults")
++
++    @server.tool(name="revision")
++    def before(value: int = 1) -> int:
++        return value
++
++    app = await generated_app(server)
++
++    @server.tool(name="revision")
++    def after(value: int = 2) -> int:
++        return value
++
++    await app.run_async(["call-tool", "revision"], result_action="return_value")
++    assert json.loads(capsys.readouterr().out) == {"result": 2}
++
++
++@pytest.mark.parametrize(
++    ("arguments", "expected"),
++    [
++        ([], [0, True, 3, "default", ["default"], {"original": 1}]),
++        (
++            [
++                "--flag=false",
++                "--count",
++                "0",
++                "--text",
++                "",
++                "--empty-tags",
++                "--data",
++                "{}",
++            ],
++            [0, False, 0, "", [], {}],
++        ),
++        (["--data", "null"], [0, True, 3, "default", ["default"], None]),
++    ],
++)
++async def test_generated_defaults_preserve_explicit_inputs(
++    arguments: list[str], expected: list[Any], capsys: pytest.CaptureFixture[str]
++) -> None:
++    server = FastMCP("defaults")
++
++    @server.tool
++    def record(
++        required: int,
++        flag: bool = True,
++        count: int = 3,
++        text: str = "default",
++        tags: list[str] = ["default"],
++        data: dict[str, int] | None = {"original": 1},
++    ) -> list[Any]:
++        return [required, flag, count, text, tags, data]
++
++    app = await generated_app(server)
++    await app.run_async(
++        ["call-tool", "record", "--required", "0", *arguments],
++        result_action="return_value",
++    )
++    assert json.loads(capsys.readouterr().out) == expected
++
++
++async def test_generated_help_still_shows_advertised_default(
++    capsys: pytest.CaptureFixture[str],
++) -> None:
++    server = FastMCP("defaults")
++
++    @server.tool
++    def record(count: int = 3) -> int:
++        return count
++
++    app = await generated_app(server)
++    app.help_print(["call-tool", "record"])
++    assert "default: 3" in capsys.readouterr().out

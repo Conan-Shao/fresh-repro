@@ -1,0 +1,42 @@
+{
+ "number": 6036,
+ "title": "OAuthProxy: client registrations never expire in a persistent client store",
+ "body": "`OAuthProxy.register_client` stores every registration with `self._client_store.put(key=client_info.client_id, value=proxy_client)` (`server/auth/oauth_proxy/proxy.py`, fastmcp 4.1.2), without a `ttl`. Dynamic client registration is unauthenticated, so with a persistent store (Redis, Firestore, ...) every registration, abandoned ones included, stays forever and the collection grows without bound.\n\nSuggestion: an optional registration lifetime (for example `client_registration_ttl`), renewed when the client gets tokens, so unused registrations expire while active clients keep theirs.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6036",
+ "labels": [
+  {
+   "id": 7818657029,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc9BQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/enhancement",
+   "name": "enhancement",
+   "color": "C2E0C6",
+   "default": true,
+   "description": "Improvement to existing functionality. For issues and smaller PR improvements.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10434063695,
+   "node_id": "LA_kwDONWxnec8AAAACbestTw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/security",
+   "name": "security",
+   "color": "d73a4a",
+   "default": false,
+   "description": "Security fixes: input validation, SSRF/LFI prevention, auth hardening, injection defenses.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-26T01:20:41Z"
+}

@@ -1,0 +1,173 @@
+diff --git a/fastmcp_slim/fastmcp/prompts/function_prompt.py b/fastmcp_slim/fastmcp/prompts/function_prompt.py
+index ecf41dee03..b637dd8378 100644
+--- a/fastmcp_slim/fastmcp/prompts/function_prompt.py
++++ b/fastmcp_slim/fastmcp/prompts/function_prompt.py
+@@ -32,6 +32,7 @@
+     is_coroutine_function,
+ )
+ from fastmcp.utilities.authorization import AuthCheck
++from fastmcp.utilities.components import apply_enabled_visibility
+ from fastmcp.utilities.docstring_parsing import ParsedDocstring, parse_docstring
+ from fastmcp.utilities.json_schema import compress_schema
+ from fastmcp.utilities.logging import get_logger
+@@ -270,7 +271,7 @@ def from_function(
+             arguments=arguments,
+             tags=metadata.tags or set(),
+             fn=wrapped_fn,
+-            meta=metadata.meta,
++            meta=apply_enabled_visibility(metadata.meta, metadata.enabled),
+             auth=metadata.auth,
+         )
+ 
+diff --git a/fastmcp_slim/fastmcp/resources/function_resource.py b/fastmcp_slim/fastmcp/resources/function_resource.py
+index 6d76129398..d63b133572 100644
+--- a/fastmcp_slim/fastmcp/resources/function_resource.py
++++ b/fastmcp_slim/fastmcp/resources/function_resource.py
+@@ -31,6 +31,7 @@
+     is_coroutine_function,
+ )
+ from fastmcp.utilities.authorization import AuthCheck
++from fastmcp.utilities.components import apply_enabled_visibility
+ from fastmcp.utilities.mime import resolve_ui_mime_type
+ 
+ F = TypeVar("F", bound=Callable[..., Any])
+@@ -194,7 +195,7 @@ def from_function(
+             mime_type=resolved_mime or "text/plain",
+             tags=metadata.tags or set(),
+             annotations=metadata.annotations,
+-            meta=metadata.meta,
++            meta=apply_enabled_visibility(metadata.meta, metadata.enabled),
+             auth=metadata.auth,
+         )
+ 
+diff --git a/fastmcp_slim/fastmcp/tools/function_tool.py b/fastmcp_slim/fastmcp/tools/function_tool.py
+index 85bbfcf752..fd206f10a6 100644
+--- a/fastmcp_slim/fastmcp/tools/function_tool.py
++++ b/fastmcp_slim/fastmcp/tools/function_tool.py
+@@ -43,6 +43,7 @@
+     is_coroutine_function,
+ )
+ from fastmcp.utilities.authorization import AuthCheck
++from fastmcp.utilities.components import apply_enabled_visibility
+ from fastmcp.utilities.json_schema import is_object_schema
+ from fastmcp.utilities.logging import get_logger
+ from fastmcp.utilities.tasks import TaskConfig
+@@ -414,7 +415,7 @@ def from_function(
+             output_schema=final_output_schema,
+             annotations=metadata.annotations,
+             tags=metadata.tags or set(),
+-            meta=metadata.meta,
++            meta=apply_enabled_visibility(metadata.meta, metadata.enabled),
+             task_config=task_config,
+             timeout=metadata.timeout,
+             auth=metadata.auth,
+diff --git a/fastmcp_slim/fastmcp/utilities/components.py b/fastmcp_slim/fastmcp/utilities/components.py
+index 9e7b7a39db..3a5d4ef0bf 100644
+--- a/fastmcp_slim/fastmcp/utilities/components.py
++++ b/fastmcp_slim/fastmcp/utilities/components.py
+@@ -65,6 +65,28 @@ def public_result_meta(meta: dict[str, Any] | None) -> dict[str, Any] | None:
+     return public or None
+ 
+ 
++def apply_enabled_visibility(
++    meta: dict[str, Any] | None, enabled: bool
++) -> dict[str, Any] | None:
++    """Store an ``enabled=False`` flag in the internal visibility mark.
++
++    ``ToolMeta``, ``ResourceMeta`` and ``PromptMeta`` expose ``enabled``, but
++    the runtime only consults ``meta["fastmcp"]["_internal"]["visibility"]``
++    (see ``is_enabled``). Without this conversion the flag is silently
++    ignored and a disabled component stays listed and callable.
++    """
++    if enabled:
++        return meta
++
++    merged = dict(meta or {})
++    fastmcp_meta = dict(merged.get("fastmcp") or {})
++    internal = dict(fastmcp_meta.get("_internal") or {})
++    internal["visibility"] = False
++    fastmcp_meta["_internal"] = internal
++    merged["fastmcp"] = fastmcp_meta
++    return merged
++
++
+ def _convert_set_default_none(maybe_set: set[T] | Sequence[T] | None) -> set[T]:
+     """Convert a sequence to a set, defaulting to an empty set if None."""
+     if maybe_set is None:
+diff --git a/tests/tools/test_metadata_enabled.py b/tests/tools/test_metadata_enabled.py
+new file mode 100644
+index 0000000000..29ae04e6bd
+--- /dev/null
++++ b/tests/tools/test_metadata_enabled.py
+@@ -0,0 +1,71 @@
++"""Tests for the `enabled` flag carried by function metadata."""
++
++import pytest
++
++from fastmcp import Client, FastMCP
++from fastmcp.exceptions import ToolError
++from fastmcp.prompts.function_prompt import FunctionPrompt, PromptMeta
++from fastmcp.resources.function_resource import FunctionResource, ResourceMeta
++from fastmcp.tools.function_tool import FunctionTool, ToolMeta
++
++
++def _double(x: int) -> int:
++    return x * 2
++
++
++def _get_data() -> str:
++    return "secret"
++
++
++def _greet(name: str) -> str:
++    return f"Hello, {name}!"
++
++
++async def test_tool_with_disabled_metadata_is_hidden() -> None:
++    tool = FunctionTool.from_function(
++        _double, metadata=ToolMeta(name="canary", enabled=False)
++    )
++    server = FastMCP("test")
++    server.add_tool(tool)
++
++    async with Client(server) as client:
++        assert "canary" not in [t.name for t in await client.list_tools()]
++        with pytest.raises(ToolError):
++            await client.call_tool("canary", {"x": 2})
++
++
++async def test_resource_with_disabled_metadata_is_hidden() -> None:
++    resource = FunctionResource.from_function(
++        _get_data,
++        metadata=ResourceMeta(uri="fn://hidden", name="hidden", enabled=False),
++    )
++    server = FastMCP("test")
++    server.add_resource(resource)
++
++    async with Client(server) as client:
++        uris = [str(r.uri) for r in await client.list_resources()]
++        assert "fn://hidden" not in uris
++
++
++async def test_prompt_with_disabled_metadata_is_hidden() -> None:
++    prompt = FunctionPrompt.from_function(
++        _greet, metadata=PromptMeta(name="hidden_prompt", enabled=False)
++    )
++    server = FastMCP("test")
++    server.add_prompt(prompt)
++
++    async with Client(server) as client:
++        assert "hidden_prompt" not in [p.name for p in await client.list_prompts()]
++
++
++async def test_enabled_metadata_keeps_component_visible() -> None:
++    tool = FunctionTool.from_function(
++        _double, metadata=ToolMeta(name="visible", enabled=True)
++    )
++    server = FastMCP("test")
++    server.add_tool(tool)
++
++    async with Client(server) as client:
++        assert "visible" in [t.name for t in await client.list_tools()]
++        result = await client.call_tool("visible", {"x": 2})
++        assert result.data == 4

@@ -1,0 +1,42 @@
+{
+ "number": 7133,
+ "title": "UVEnvironment.prepare() fails on `uv init --project` and leaks ephemeral `fastmcp-env-*` temp directories on every failed call",
+ "body": "### What happened?\n\nCalling `MCPServerConfig.prepare()` (or `UVEnvironment.prepare()`) with the default `output_dir=None` (ephemeral mode) creates a `fastmcp-env-*` temporary directory under `$TMPDIR`, fails on `uv 0.12.3` with `RuntimeError: Failed to initialize project: error: The '--project' option cannot be used in 'uv init'. Use '--directory' or a positional path instead.`, and leaves the temporary directory behind on disk.\n\nRepeating failed calls linearly accumulates orphaned `fastmcp-env-*` directories that survive `gc.collect()` (`[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]` across 10 calls vs `0` for `UVEnvironment()` with no settings). Because `prepare()` returns `None` and raises `RuntimeError`, the caller receives no path to clean up. `fastmcp project prepare` also hits the same `uv init --project` error on `uv 0.12.3`.\n\nExpected: failed ephemeral `prepare(output_dir=None)` calls should remove the temporary `fastmcp-env-*` directory they created before raising, and `uv init` should succeed on current `uv` versions.\n\n\n### Example Code\n\n```Python\nimport asyncio\nimport gc\nimport os\nimport tempfile\nfrom pathlib import Path\n\nfrom fastmcp.utilities.mcp_server_config import MCPServerConfig\nfrom fastmcp.utilities.mcp_server_config.v1.environments.uv import UVEnvironment\n\n\nasync def main() -> None:\n    with tempfile.TemporaryDirectory(prefix=\"fastmcp_repro_\") as root:\n        os.environ[\"TMPDIR\"] = root\n        tempfile.tempdir = root\n\n        # Control: no uv settings configured -> 0 directories created across 10 calls\n        for _ in range(10):\n            await UVEnvironment().prepare()\n        gc.collect()\n        print(\"control_dirs:\", len(list(Path(root).glob(\"fastmcp-env-*\"))))\n\n        # Trigger: ephemeral prepare(output_dir=None) fails on uv init and leaks a dir per call\n        server = Path(root) / \"server.py\"\n        server.write_text(\"from fastmcp import FastMCP\\nmcp = FastMCP('demo')\\n\", encoding=\"utf-8\")\n        config = MCPServerConfig(\n            source={\"path\": str(server)},\n            environment=UVEnvironment(dependencies=[]),\n        )\n\n        counts = []\n        last_error = \"\"\n        for _ in range(10):\n            try:\n                await config.prepare()\n            except RuntimeError as exc:\n                last_error = \" \".join(str(exc).split())\n            gc.collect()\n            counts.append(len(list(Path(root).glob(\"fastmcp-env-*\"))))\n\n        print(\"leaked_dir_growth:\", counts)\n        print(\"observed_error:\", last_error)\n\n\nif __name__ == \"__main__\":\n    asyncio.run(main())\n# Output (`uv run --with fastmcp==4.2.7 python3 repro.py`):\n# control_dirs: 0\n# leaked_dir_growth: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]\n# observed_error: Failed to initialize project: error: The `--project` option cannot be used in `uv init`. Use `--directory` or a positional path instead.\n```\n\n### Version Information\n\n```Text\nFastMCP version: 4.2.7 (verified unfixed on main@789e5b88daa368c92b588b12b8d80b724aa9705d)\nMCP version: 2.3.0\nPython version: 3.13.15\nuv version: 0.12.3\nPlatform: Linux (x86_64)\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/7133",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-08T10:45:38Z"
+}

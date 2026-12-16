@@ -1,0 +1,31 @@
+{
+ "number": 6341,
+ "title": "Sampling handlers drop the stop reason when no tools are offered, so a max_tokens cutoff looks finished",
+ "body": "### What happened?\n\nThe Anthropic, OpenAI and Google GenAI sampling handlers map the provider's stop reason to MCP's only when the request offers tools. Without tools, the `CreateMessageResult` they return has no `stopReason`, so a reply that was cut off at `max_tokens` looks the same as a finished one. The server that asked for the sample can't tell it got a truncated answer.\n\nWith tools, the same provider response comes back with `stopReason: \"maxTokens\"` (`_message_to_result_with_tools`, `_chat_completion_to_result_with_tools` and `_response_to_result_with_tools` each map it). The no-tools converters (`_message_to_create_message_result`, `_chat_completion_to_create_message_result`, `_response_to_create_message_result`) leave it out.\n\n### Example Code\n\n```python\nimport asyncio\nfrom unittest.mock import AsyncMock, MagicMock\n\nfrom mcp_types import CreateMessageRequestParams, SamplingMessage, TextContent\nfrom openai import AsyncOpenAI\nfrom openai.types.chat import ChatCompletion, ChatCompletionMessage\nfrom openai.types.chat.chat_completion import Choice\n\nfrom fastmcp.client.sampling.handlers.openai import OpenAISamplingHandler\n\n# The model ran out of tokens mid-answer.\ntruncated = ChatCompletion(\n    id=\"1\",\n    created=0,\n    model=\"gpt-4o-mini\",\n    object=\"chat.completion\",\n    choices=[\n        Choice(\n            index=0,\n            finish_reason=\"length\",\n            message=ChatCompletionMessage(role=\"assistant\", content=\"The three steps are: first,\"),\n        )\n    ],\n)\nclient = MagicMock(spec=AsyncOpenAI)\nclient.chat.completions.create = AsyncMock(return_value=truncated)\nhandler = OpenAISamplingHandler(default_model=\"gpt-4o-mini\", client=client)\n\nmessages = [SamplingMessage(role=\"user\", content=TextContent(type=\"text\", text=\"List three steps.\"))]\n\n\nasync def demo():\n    plain = await handler(messages, CreateMessageRequestParams(messages=messages, max_tokens=8), None)\n    print(\"without tools:\", plain.stop_reason)\n    # without tools: None\n    # (with tools, the same response gives stop_reason \"maxTokens\")\n\n\nif __name__ == \"__main__\":\n    asyncio.run(demo())\n```\n\n### Version Information\n\n```Text\nFastMCP version:                             main at 936a9659\nMCP version:                                                   2.3.0\nPython version:                                               3.12.5\nPlatform:                               macOS-26.6.2-arm64-arm-64bit\n```\n\n🤖 Generated with Claude Code. I have a fix with tests ready and will open a PR for it.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6341",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-07T06:16:46Z"
+}

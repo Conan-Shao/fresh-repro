@@ -1,0 +1,47 @@
+diff --git a/sqlglot/parsers/postgres.py b/sqlglot/parsers/postgres.py
+index dc5362bd2a..393140239d 100644
+--- a/sqlglot/parsers/postgres.py
++++ b/sqlglot/parsers/postgres.py
+@@ -345,9 +345,7 @@ def _parse_function_parameter(self) -> exp.Expr | None:
+         # Attach mode as constraint
+         if param_mode and column_def:
+             constraint = self._create_mode_constraint(param_mode)
+-            if not column_def.args.get("constraints"):
+-                column_def.set("constraints", [])
+-            column_def.args["constraints"].insert(0, constraint)
++            column_def.set("constraints", [constraint] + column_def.args.get("constraints", []))
+ 
+         return column_def
+ 
+diff --git a/tests/dialects/test_postgres.py b/tests/dialects/test_postgres.py
+index 6a342844fa..3c7adfb63f 100644
+--- a/tests/dialects/test_postgres.py
++++ b/tests/dialects/test_postgres.py
+@@ -1867,6 +1867,27 @@ def test_ddl(self):
+                 read="postgres",
+             )
+ 
++    def test_function_parameter_mode_without_copy(self):
++        for sql in (
++            "CREATE FUNCTION foo(IN a INT) RETURNS INT LANGUAGE SQL AS 'SELECT a'",
++            "CREATE FUNCTION foo(OUT a INT) LANGUAGE SQL AS 'SELECT 7'",
++            "CREATE FUNCTION foo(INOUT a INT) LANGUAGE SQL AS 'SELECT a'",
++            "CREATE FUNCTION foo(VARIADIC a INT[]) RETURNS INT LANGUAGE SQL AS 'SELECT CARDINALITY(a)'",
++            "CREATE FUNCTION foo(a INT, OUT b INT, INOUT c VARCHAR, VARIADIC d INT[]) LANGUAGE SQL AS 'SELECT a + CARDINALITY(d), c'",
++            "CREATE FUNCTION foo(IN a INT DEFAULT 0, OUT b INT) LANGUAGE SQL AS 'SELECT a'",
++            "CREATE OR REPLACE FUNCTION foo(INOUT y VARCHAR DEFAULT 'test') LANGUAGE SQL AS 'SELECT y'",
++        ):
++            with self.subTest(sql=sql):
++                self.assertEqual(transpile(sql, read="postgres", write="postgres")[0], sql)
++
++                expression = self.validate_identity(sql)
++                for column in expression.find_all(exp.ColumnDef):
++                    for i, constraint in enumerate(column.constraints):
++                        self.assertIs(constraint.parent, column)
++                        self.assertEqual(constraint.arg_key, "constraints")
++                        self.assertEqual(constraint.index, i)
++                self.assertEqual(expression.sql(dialect="postgres", copy=False), sql)
++
+     def test_alter_mixed_actions(self):
+         for sql in (
+             "ALTER TABLE t ADD COLUMN a INT, DROP COLUMN b, ADD COLUMN c INT, DROP COLUMN d",

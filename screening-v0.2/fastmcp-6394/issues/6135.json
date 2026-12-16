@@ -1,0 +1,31 @@
+{
+ "number": 6135,
+ "title": "Mutually recursive Pydantic return types are hydrated as the wrong class in result.data",
+ "body": "### What happened?\n\nA tool that returns mutually recursive Pydantic models gets the wrong `result.data` on the client, with no error or warning. With `Person.pet: Pet | None` and `Pet.owner: Person | None`, the fourth level (`Max`, a `Pet`) is hydrated with `Person`'s fields: it gets `pet=None` and loses `owner`. `structured_content` is correct.\n\nI expected `result.data` to have the same shape as `structured_content`. This also happens on 3.4.11, and the open PRs #5671 and #5779 (for #5669) don't change it.\n\nFound with an automated property-based tester. This report was written with AI assistance.\n\n### Example Code\n\n```Python\nfrom __future__ import annotations\n\nimport asyncio\n\nfrom pydantic import BaseModel\n\nfrom fastmcp import Client, FastMCP\n\n\nclass Person(BaseModel):\n    name: str\n    pet: Pet | None = None\n\n\nclass Pet(BaseModel):\n    name: str\n    owner: Person | None = None\n\n\nPerson.model_rebuild()\nPet.model_rebuild()\n\nmcp = FastMCP()\n\n\n@mcp.tool\ndef get_person() -> Person:\n    return Person(name=\"Ann\", pet=Pet(name=\"Rex\", owner=Person(name=\"Bob\", pet=Pet(name=\"Max\"))))\n\n\nasync def main():\n    async with Client(mcp) as client:\n        result = await client.call_tool(\"get_person\", {})\n        print(result.structured_content)\n        print(result.data)\n\n\nasyncio.run(main())\n```\n\nOutput:\n\n```\n{'name': 'Ann', 'pet': {'name': 'Rex', 'owner': {'name': 'Bob', 'pet': {'name': 'Max', 'owner': None}}}}\nRoot(name='Ann', pet=Root(name='Rex', owner=Root(name='Bob', pet=Root(name='Max', pet=None))))\n```\n\n### Version Information\n\n```Text\nFastMCP version:   4.1.4 (also reproduces on main at 92c4c8d7 and on 3.4.11)\nMCP version:       2.3.0\nPython version:    3.12.15\nPlatform:          macOS-26.7-arm64\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6135",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-28T13:42:50Z"
+}

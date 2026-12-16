@@ -1,0 +1,42 @@
+{
+ "number": 6112,
+ "title": "Tasks worker prints the Redis password in its backend URL",
+ "body": "### What happened?\n\n`python -m fastmcp_tasks.worker_cli worker server.py:mcp` prints the backend URL verbatim on startup, so a Redis URL with credentials puts the password in stdout and in any logs that collect it:\n\n```\n✓ Starting worker for demo\n  Docket: fastmcp\n  Backend: redis://default:S3cretPass@localhost:6390/0\n  Concurrency: 10\n```\n\nExpected: password masked, e.g. `redis://default:***@localhost:6390/0`. Same for `?password=` / `?sentinel_password=` in the query string.\n\n### Example Code\n\n```Python\nfrom fastmcp import FastMCP\nfrom fastmcp_tasks import TasksExtension\n\nmcp = FastMCP(\"demo\")\nmcp.add_extension(TasksExtension(url=\"redis://default:S3cretPass@localhost:6390/0\"))\n\n\n@mcp.tool(task=True)\nasync def add(a: int, b: int) -> int:\n    return a + b\n```\n\nRun with a Redis requiring `S3cretPass` on port 6390: `python -m fastmcp_tasks.worker_cli worker server.py:mcp`\n\n### Version Information\n\n```Text\nFastMCP version:                     4.2.0a1\nMCP version:                           2.3.0\nPython version:                      3.12.16\nPlatform:          Windows-11-10.0.26200-SP0\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6112",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10434063695,
+   "node_id": "LA_kwDONWxnec8AAAACbestTw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/security",
+   "name": "security",
+   "color": "d73a4a",
+   "default": false,
+   "description": "Security fixes: input validation, SSRF/LFI prevention, auth hardening, injection defenses.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10681511338,
+   "node_id": "LA_kwDONWxnec8AAAACfKrtqg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/tasks",
+   "name": "tasks",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to background tasks, Docket, SEP-1686.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-27T20:48:59Z"
+}

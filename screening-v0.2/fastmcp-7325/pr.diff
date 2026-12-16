@@ -1,0 +1,302 @@
+diff --git a/docs/integrations/openapi.mdx b/docs/integrations/openapi.mdx
+index f485923a28..af0db028e8 100644
+--- a/docs/integrations/openapi.mdx
++++ b/docs/integrations/openapi.mdx
+@@ -540,7 +540,9 @@ For `multipart/form-data`, non-empty string arrays use one form field per elemen
+ 
+ This applies when the property's `encoding` is omitted or explicitly uses the defaults: `style: form`, `explode: true`, `contentType: text/plain`, `allowReserved: false`, and no custom headers. Existing scalar fields and binary file parts keep their serialization.
+ 
+-Other arrays are sent as a single field holding the list's Python string representation. That covers empty arrays (sent as `[]`), non-string arrays, and string arrays whose property declares a custom encoding such as `explode: false`, a JSON part, or a charset override.
++Object properties are sent as a JSON part with `Content-Type: application/json`, or the JSON `contentType` the property's `encoding` declares. Non-empty arrays of objects use one same-named JSON part per object. The property's schema decides this, so an empty array for an array-of-objects property is sent as the single JSON part `[]`. An `encoding` with a non-JSON `contentType` keeps the field as a Python string.
++
++Other arrays are sent as a single field holding the list's Python string representation. That covers other empty arrays (sent as `[]`), non-string arrays, and string arrays whose property declares a custom encoding such as `explode: false`, a JSON part, or a charset override.
+ 
+ If a backend depended on Python list strings for non-empty string arrays, adapt it to read repeated fields.
+ 
+diff --git a/fastmcp_slim/fastmcp/utilities/openapi/director.py b/fastmcp_slim/fastmcp/utilities/openapi/director.py
+index 155221b08c..cf7b655e17 100644
+--- a/fastmcp_slim/fastmcp/utilities/openapi/director.py
++++ b/fastmcp_slim/fastmcp/utilities/openapi/director.py
+@@ -78,6 +78,44 @@ def _is_json_media_type(content_type: str | None) -> bool:
+     return media_type == "application/json" or media_type.endswith("+json")
+ 
+ 
++def _multipart_json_parts(
++    value: Any,
++    prop_schema: Any,
++    encoding: dict[str, Any],
++    definitions: dict[str, Any],
++) -> list[tuple[None, str, str]] | None:
++    """Return JSON form parts for an object-shaped multipart value, if they apply.
++
++    Per the OAS Encoding Object, the default `contentType` of an object
++    property, or of an array whose items are objects, is `application/json`.
++    A multipart array is sent as one same-named part per element, so a
++    non-empty array of objects becomes one JSON part per object. The
++    property's schema decides that an empty `[]` for an `array<object>`
++    property is still one JSON part. A dict, or a non-empty list of dicts, is
++    treated the same way when the schema doesn't say. An explicit non-JSON
++    `contentType` keeps the existing serialization.
++    """
++    if isinstance(value, dict):
++        is_object_shaped = True
++    elif isinstance(value, list):
++        is_object_shaped = _schema_is_array_of_objects(
++            prop_schema, definitions, value
++        ) or (bool(value) and all(isinstance(item, dict) for item in value))
++    else:
++        is_object_shaped = False
++    if not is_object_shaped:
++        return None
++    content_type = encoding.get("contentType")
++    if content_type is not None and not _is_json_media_type(content_type):
++        return None
++    content_type = content_type or "application/json"
++    elements = value if isinstance(value, list) and value else [value]
++    return [
++        (None, _json.dumps(element, allow_nan=False), content_type)
++        for element in elements
++    ]
++
++
+ def _resolve_schema_ref(
+     schema: Any,
+     definitions: dict[str, Any],
+@@ -464,12 +502,25 @@ def build(
+                 # because httpx rejects non-string/bytes values in files=.
+                 # Use _query_scalar_to_str for booleans (true/false, not True/False).
+                 files = []
++                request_body = route.request_body
+                 encoding = (
+-                    route.request_body.encoding.get(raw_content_type, {})
+-                    if route.request_body and raw_content_type is not None
++                    request_body.encoding.get(raw_content_type, {})
++                    if request_body and raw_content_type is not None
+                     else {}
+                 )
++                body_schema = (
++                    request_body.content_schema.get(raw_content_type, {})
++                    if request_body and raw_content_type is not None
++                    else {}
++                )
++                definitions = dict(route.request_schemas)
++                if isinstance(body_schema.get("$defs"), dict):
++                    definitions.update(body_schema["$defs"])
++                properties, additional_properties = _form_property_schemas(
++                    body_schema, definitions
++                )
+                 for k, v in body.items():
++                    prop_schema = properties.get(k, additional_properties or {})
+                     if (
+                         isinstance(v, list)
+                         and v
+@@ -484,6 +535,10 @@ def build(
+                         # httpx can transmit them as binary parts without
+                         # stringifying to their Python repr.
+                         files.append((k, (None, v)))
++                    elif json_parts := _multipart_json_parts(
++                        v, prop_schema, encoding.get(k, {}), definitions
++                    ):
++                        files.extend((k, part) for part in json_parts)
+                     else:
+                         files.append((k, (None, _query_scalar_to_str(v))))
+             elif (
+diff --git a/tests/server/providers/openapi/test_multipart_array_defaults.py b/tests/server/providers/openapi/test_multipart_array_defaults.py
+index 75e24bb647..6ac61d379c 100644
+--- a/tests/server/providers/openapi/test_multipart_array_defaults.py
++++ b/tests/server/providers/openapi/test_multipart_array_defaults.py
+@@ -182,11 +182,13 @@ def test_multipart_arrays_preserve_other_parts(kind: str) -> None:
+             part.get_param("name", header="content-disposition") for part in parts
+         ] == ["tags", "tags", "other"]
+         assert [part.get_payload(decode=True) for part in parts[:2]] == [b"a", b"b"]
+-        expected = (
+-            b"payload"
+-            if kind in {"tuple", "bytes", "stream"}
+-            else ("true" if kind == "boolean" else str(values[kind])).encode()
+-        )
++        expected = {
++            "tuple": b"payload",
++            "bytes": b"payload",
++            "stream": b"payload",
++            "object": b'{"name": "alice"}',
++            "boolean": b"true",
++        }.get(kind, str(values[kind]).encode())
+         assert parts[2].get_payload(decode=True) == expected
+         if kind == "tuple":
+             assert parts[2].get_filename() == "sample.txt"
+diff --git a/tests/server/providers/openapi/test_multipart_object_parts.py b/tests/server/providers/openapi/test_multipart_object_parts.py
+new file mode 100644
+index 0000000000..4bd2927d09
+--- /dev/null
++++ b/tests/server/providers/openapi/test_multipart_object_parts.py
+@@ -0,0 +1,170 @@
++"""Multipart object properties are sent as JSON parts, not Python reprs."""
++
++import json
++from email.parser import BytesParser
++from email.policy import default
++from typing import Any
++
++import pytest
++from jsonschema_path import SchemaPath
++
++from fastmcp.utilities.openapi.director import RequestDirector
++from fastmcp.utilities.openapi.models import HTTPRoute, RequestBodyInfo
++
++
++def _build_part_list(
++    properties: dict[str, Any],
++    arguments: dict[str, Any],
++    encoding: dict[str, Any] | None = None,
++    request_schemas: dict[str, Any] | None = None,
++) -> list[tuple[str, str, bytes]]:
++    """Build the request and return each part's (name, content type, payload)."""
++    route = HTTPRoute(
++        path="/items",
++        method="POST",
++        request_body=RequestBodyInfo(
++            content_schema={
++                "multipart/form-data": {"type": "object", "properties": properties}
++            },
++            encoding={"multipart/form-data": encoding} if encoding else {},
++        ),
++        parameter_map={
++            name: {"location": "body", "openapi_name": name} for name in properties
++        },
++        request_schemas=request_schemas or {},
++    )
++    request = RequestDirector(SchemaPath.from_dict({})).build(
++        route, arguments, "http://test"
++    )
++    message = BytesParser(policy=default).parsebytes(
++        f"Content-Type: {request.headers['content-type']}\r\n\r\n".encode()
++        + request.read()
++    )
++    parts: list[tuple[str, str, bytes]] = []
++    for part in message.iter_parts():
++        name = str(part.get_param("name", header="content-disposition"))
++        payload = part.get_payload(decode=True)
++        assert isinstance(payload, bytes)
++        parts.append((name, part.get_content_type(), payload))
++    return parts
++
++
++def _build_parts(
++    properties: dict[str, Any],
++    arguments: dict[str, Any],
++    encoding: dict[str, Any] | None = None,
++    request_schemas: dict[str, Any] | None = None,
++) -> dict[str, tuple[str, bytes]]:
++    """Build the request and return each part's (content type, payload) by name."""
++    parts = _build_part_list(properties, arguments, encoding, request_schemas)
++    return {name: (content_type, payload) for name, content_type, payload in parts}
++
++
++def test_object_property_is_sent_as_a_json_part() -> None:
++    value = {"title": "a", "n": 1, "x": None}
++    parts = _build_parts({"meta": {"type": "object"}}, {"meta": value})
++
++    assert parts["meta"][0] == "application/json"
++    assert json.loads(parts["meta"][1]) == value
++
++
++def test_array_of_objects_property_is_sent_as_a_json_part_per_element() -> None:
++    """A multipart array is one same-named part per element, so each object
++    is its own JSON part."""
++    value = [{"title": "a"}, {"title": "b"}]
++    parts = _build_part_list(
++        {
++            "items": {"type": "array", "items": {"type": "object"}},
++            "other": {"type": "string"},
++        },
++        {"items": value, "other": "x"},
++    )
++
++    assert [(name, content_type) for name, content_type, _ in parts] == [
++        ("items", "application/json"),
++        ("items", "application/json"),
++        ("other", "text/plain"),
++    ]
++    assert [json.loads(payload) for _, _, payload in parts[:2]] == value
++
++
++def test_array_of_objects_with_json_encoding_uses_it_for_each_part() -> None:
++    value = [{"title": "a"}, {"title": "b"}]
++    parts = _build_part_list(
++        {"items": {"type": "array", "items": {"type": "object"}}},
++        {"items": value},
++        encoding={"items": {"contentType": "application/vnd.api+json"}},
++    )
++
++    assert [content_type for _, content_type, _ in parts] == [
++        "application/vnd.api+json",
++        "application/vnd.api+json",
++    ]
++    assert [json.loads(payload) for _, _, payload in parts] == value
++
++
++def test_array_of_objects_with_non_json_encoding_keeps_its_serialization() -> None:
++    parts = _build_part_list(
++        {"items": {"type": "array", "items": {"type": "object"}}},
++        {"items": [{"title": "a"}]},
++        encoding={"items": {"contentType": "text/plain"}},
++    )
++
++    assert parts == [("items", "text/plain", b"[{'title': 'a'}]")]
++
++
++def test_empty_array_of_objects_property_is_sent_as_a_json_part() -> None:
++    """The schema, not the runtime contents, decides: `[]` for an
++    `array<object>` property is still one JSON part."""
++    parts = _build_parts(
++        {"items": {"type": "array", "items": {"type": "object"}}}, {"items": []}
++    )
++
++    assert parts["items"] == ("application/json", b"[]")
++
++
++def test_referenced_array_of_objects_schema_is_resolved() -> None:
++    parts = _build_parts(
++        {"items": {"type": "array", "items": {"$ref": "#/$defs/Item"}}},
++        {"items": []},
++        request_schemas={
++            "Item": {"type": "object", "properties": {"title": {"type": "string"}}}
++        },
++    )
++
++    assert parts["items"] == ("application/json", b"[]")
++
++
++def test_empty_array_of_strings_keeps_its_serialization() -> None:
++    parts = _build_parts(
++        {"tags": {"type": "array", "items": {"type": "string"}}}, {"tags": []}
++    )
++
++    assert parts["tags"] == ("text/plain", b"[]")
++
++
++def test_explicit_json_encoding_content_type_is_used_for_the_part() -> None:
++    parts = _build_parts(
++        {"meta": {"type": "object"}},
++        {"meta": {"title": "a"}},
++        encoding={"meta": {"contentType": "application/vnd.api+json"}},
++    )
++
++    assert parts["meta"][0] == "application/vnd.api+json"
++    assert json.loads(parts["meta"][1]) == {"title": "a"}
++
++
++def test_object_with_non_json_encoding_keeps_its_serialization() -> None:
++    parts = _build_parts(
++        {"meta": {"type": "object"}},
++        {"meta": {"title": "a"}},
++        encoding={"meta": {"contentType": "text/plain"}},
++    )
++
++    assert parts["meta"][1] == b"{'title': 'a'}"
++
++
++@pytest.mark.parametrize("value", [float("nan"), float("inf")])
++def test_non_finite_numbers_in_an_object_are_rejected(value: float) -> None:
++    with pytest.raises(ValueError):
++        _build_parts({"meta": {"type": "object"}}, {"meta": {"n": value}})

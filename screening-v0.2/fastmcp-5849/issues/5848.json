@@ -1,0 +1,42 @@
+{
+ "number": 5848,
+ "title": "[Bug] Client(verify=...) replaces a caller-provided OAuth httpx_client_factory",
+ "body": "## Summary\n\nWrapping an already-configured transport with `Client(transport, verify=True)` silently replaces an OAuth client factory supplied by the caller:\n\n```python\ntransport = StreamableHttpTransport(url, auth=OAuth(httpx_client_factory=custom))\nClient(transport, verify=True)\n# transport.auth.httpx_client_factory is no longer `custom`\n```\n\nThe loss affects every OAuth discovery/preflight request the auth provider makes, so proxy headers, mTLS configuration, custom timeouts, or retry policies installed on that factory disappear. The transports themselves only inject a factory when it is still the bare `httpx2.AsyncClient` default (`client/transports/http.py:110-119`, `sse.py:82-91`), so caller-supplied factories are supposed to take precedence.\n\n## Reproduction (current `main` adf90b66, offline)\n\n```python\ncustom = lambda: httpx2.AsyncClient(proxy=\"http://proxy.internal:8080\")\ntransport = StreamableHttpTransport(\"https://example.test/mcp\", auth=OAuth(httpx_client_factory=custom))\nprint(transport.auth.httpx_client_factory is custom)   # True\nClient(transport, verify=True)\nprint(transport.auth.httpx_client_factory)             # transport-generated verify factory, not custom\n```\n\nObserved `False`/replaced; expected the custom factory to survive while `verify` still applies wherever no caller factory exists.\n\n## Root cause\n\n`fastmcp_slim/fastmcp/client/client.py` (~476-483): when `verify` is supplied, the client rebuilds the OAuth provider's factory whenever `transport.httpx_client_factory is None`, without checking `transport.auth.httpx_client_factory`. That guard is wrong for a caller-attached OAuth factory, and it also needs to keep overriding a factory the transport itself generated from its own `verify` setting.\n\n## Suggested fix\n\nOnly replace the OAuth factory when it is the bare default or a transport-generated verify factory (tag those at creation); preserve any caller-supplied factory. Keep the existing `Client(transport, verify=True)` override of a transport-level `verify=False` working.\n\n## Tests\n\nA fix with six regression tests is ready (custom OAuth factory preserved over HTTP and SSE, default factory still resynced, no-auth transport unchanged for each). I'll open the linked PR with red/green evidence.\n\n\n<!-- oss-candidate:357bc1844a13a28b9072e18e -->",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5848",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T13:16:20Z"
+}

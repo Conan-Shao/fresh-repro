@@ -1,0 +1,181 @@
+diff --git a/fastmcp_slim/fastmcp/cli/cli.py b/fastmcp_slim/fastmcp/cli/cli.py
+index 67500b17db..950b61f250 100644
+--- a/fastmcp_slim/fastmcp/cli/cli.py
++++ b/fastmcp_slim/fastmcp/cli/cli.py
+@@ -7,9 +7,9 @@
+ import platform
+ import subprocess
+ import sys
+-from contextlib import contextmanager
++from contextlib import contextmanager, suppress
+ from pathlib import Path
+-from typing import Annotated, Literal
++from typing import Annotated, Any, Literal
+ 
+ import cyclopts
+ import pyperclip
+@@ -38,7 +38,41 @@
+ logger = get_logger("cli")
+ console = Console()
+ 
+-app = cyclopts.App(
++
++def _configure_output_streams() -> None:
++    """Use UTF-8 for redirected standard streams on Windows.
++
++    Redirected stdout/stderr on Windows default to the legacy ANSI code page
++    (for example cp1252).  The CLI prints characters such as the checkmark in
++    success messages, which that code page cannot encode, so the command exits
++    with ``UnicodeEncodeError`` after doing its work.  Switching to UTF-8 at
++    CLI entry preserves the text instead of replacing it or emitting escapes.
++
++    Streams that cannot be reconfigured (for example test capture objects) and
++    streams that already use UTF-8 are left alone.
++    """
++    if sys.platform != "win32":
++        return
++    for stream in (sys.stdout, sys.stderr):
++        reconfigure = getattr(stream, "reconfigure", None)
++        encoding = getattr(stream, "encoding", None)
++        if not callable(reconfigure) or not isinstance(encoding, str):
++            continue
++        if encoding.lower().replace("_", "-").startswith("utf"):
++            continue
++        with suppress(OSError, ValueError):
++            reconfigure(encoding="utf-8", errors="replace")
++
++
++class _FastMCPApp(cyclopts.App):
++    def __call__(self, *args: Any, **kwargs: Any) -> Any:
++        # Configure streams before a command prints anything, but only when the
++        # CLI actually runs; importing the package should not change the process.
++        _configure_output_streams()
++        return super().__call__(*args, **kwargs)
++
++
++app = _FastMCPApp(
+     name="fastmcp",
+     help="FastMCP - The fast, Pythonic way to build MCP servers and clients.",
+     version=fastmcp.__version__,
+diff --git a/tests/cli/test_cli_encoding.py b/tests/cli/test_cli_encoding.py
+new file mode 100644
+index 0000000000..7f4617a0a8
+--- /dev/null
++++ b/tests/cli/test_cli_encoding.py
+@@ -0,0 +1,116 @@
++"""Regression tests for CLI output encoding."""
++
++import io
++import os
++import subprocess
++import sys
++
++import pytest
++
++from fastmcp.cli.cli import _configure_output_streams, app
++
++
++@pytest.mark.parametrize("errors", ["strict", "surrogateescape"])
++def test_configure_output_streams_reconfigures_legacy_windows_encoding(
++    monkeypatch, errors
++):
++    stdout_buffer = io.BytesIO()
++    stderr_buffer = io.BytesIO()
++    stdout = io.TextIOWrapper(stdout_buffer, encoding="cp1252", errors=errors)
++    stderr = io.TextIOWrapper(stderr_buffer, encoding="cp1252", errors=errors)
++    monkeypatch.setattr(sys, "platform", "win32")
++    monkeypatch.setattr(sys, "stdout", stdout)
++    monkeypatch.setattr(sys, "stderr", stderr)
++
++    _configure_output_streams()
++
++    text = "\u2713 \u0645\u0631\u062d\u0628\u0627"
++    stdout.write(text)
++    stdout.flush()
++    stderr.write(text)
++    stderr.flush()
++
++    assert stdout_buffer.getvalue().decode("utf-8") == text
++    assert stderr_buffer.getvalue().decode("utf-8") == text
++
++
++def test_configure_output_streams_leaves_utf8_streams_alone(monkeypatch):
++    stream = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", errors="surrogateescape")
++    monkeypatch.setattr(sys, "platform", "win32")
++    monkeypatch.setattr(sys, "stdout", stream)
++    monkeypatch.setattr(sys, "stderr", stream)
++
++    _configure_output_streams()
++
++    assert stream.encoding.lower().replace("_", "-") == "utf-8"
++    assert stream.errors == "surrogateescape"
++
++
++def test_configure_output_streams_is_windows_only(monkeypatch):
++    stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="surrogateescape")
++    monkeypatch.setattr(sys, "platform", "linux")
++    monkeypatch.setattr(sys, "stdout", stream)
++    monkeypatch.setattr(sys, "stderr", stream)
++
++    _configure_output_streams()
++
++    assert stream.encoding == "cp1252"
++
++
++def test_configure_output_streams_ignores_non_reconfigurable_streams(monkeypatch):
++    monkeypatch.setattr(sys, "platform", "win32")
++    monkeypatch.setattr(sys, "stdout", io.StringIO())
++    monkeypatch.setattr(sys, "stderr", None)
++
++    _configure_output_streams()
++
++
++def test_app_reconfigures_streams_before_printing(monkeypatch):
++    stdout_buffer = io.BytesIO()
++    stderr_buffer = io.BytesIO()
++    stdout = io.TextIOWrapper(
++        stdout_buffer, encoding="cp1252", errors="surrogateescape"
++    )
++    stderr = io.TextIOWrapper(
++        stderr_buffer, encoding="cp1252", errors="surrogateescape"
++    )
++    monkeypatch.setattr(sys, "platform", "win32")
++    monkeypatch.setattr(sys, "stdout", stdout)
++    monkeypatch.setattr(sys, "stderr", stderr)
++    monkeypatch.setattr("fastmcp.cli.cli.pyperclip.copy", lambda _text: None)
++
++    app(["version", "--copy"], result_action="return_value")
++
++    stdout.flush()
++    output = stdout_buffer.getvalue().decode("utf-8")
++    assert "\u2713" in output
++    assert "Version information copied to clipboard" in output
++
++
++@pytest.mark.skipif(
++    sys.platform != "win32",
++    reason="Redirected Windows stdio defaults to the ANSI code page",
++)
++@pytest.mark.parametrize("pythonioencoding", [None, "cp1252", "cp1252:surrogateescape"])
++def test_cli_survives_redirected_cp1252_output(pythonioencoding):
++    script = (
++        "import fastmcp.cli.cli as cli\n"
++        "cli.pyperclip.copy = lambda text: None\n"
++        "cli.app(['version', '--copy'], result_action='return_value')\n"
++    )
++    env = {**os.environ}
++    env.pop("PYTHONUTF8", None)
++    env.pop("PYTHONIOENCODING", None)
++    if pythonioencoding is not None:
++        env["PYTHONIOENCODING"] = pythonioencoding
++
++    result = subprocess.run(
++        [sys.executable, "-c", script],
++        capture_output=True,
++        env=env,
++    )
++
++    assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
++    output = result.stdout.decode("utf-8")
++    assert "\u2713" in output
++    assert "Version information copied to clipboard" in output

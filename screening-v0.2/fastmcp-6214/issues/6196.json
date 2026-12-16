@@ -1,0 +1,20 @@
+{
+ "number": 6196,
+ "title": "Single-server MCPConfig tag filters don't see tags added in `tools`",
+ "body": "### What happened?\n\nIn a config with one server, `include_tags` and `exclude_tags` ignore tags added to a tool through that server's `tools` transforms. Adding `\"keep\"` to `add` and filtering on `include_tags: [\"keep\"]` lists no tools, and adding `\"drop\"` with `exclude_tags: [\"drop\"]` leaves `add` listed. The same settings work as expected when the config has two or more servers.\n\n### Example Code\n\n```python\nimport asyncio\nimport sys\n\nfrom fastmcp import Client, FastMCP\n\nmcp = FastMCP()\n\n\n@mcp.tool\ndef add(a: int, b: int) -> int:\n    return a + b\n\n\n@mcp.tool\ndef subtract(a: int, b: int) -> int:\n    return a - b\n\n\ndef config(**server_options):\n    server = {\"command\": sys.executable, \"args\": [__file__, \"serve\"]}\n    return {\"mcpServers\": {\"math\": server | server_options}}\n\n\nasync def list_tools(cfg):\n    async with Client(cfg) as client:\n        return sorted(tool.name for tool in await client.list_tools())\n\n\nasync def main():\n    print(\n        \"include_tags:\",\n        await list_tools(\n            config(tools={\"add\": {\"tags\": [\"keep\"]}}, include_tags=[\"keep\"])\n        ),\n    )\n    print(\n        \"exclude_tags:\",\n        await list_tools(\n            config(tools={\"add\": {\"tags\": [\"drop\"]}}, exclude_tags=[\"drop\"])\n        ),\n    )\n\n\nif __name__ == \"__main__\":\n    if sys.argv[1:] == [\"serve\"]:\n        mcp.run()\n    else:\n        asyncio.run(main())\n```\n\nOutput:\n\n```text\ninclude_tags: []\nexclude_tags: ['add', 'subtract']\n```\n\nExpected `['add']` and `['subtract']`.\n\n### Version Information\n\n```text\nFastMCP version:                                                           4.1.4\nMCP version:                                                               2.3.0\nPython version:                                                           3.15.0\nPlatform:                                    macOS-27.0.1-arm64-arm-64bit-Mach-O\n```\n\nAlso reproduces on `main` (ffccd325). I have a small fix with a regression test and am happy to open a PR if you'd like one.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6196",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-31T23:14:25Z"
+}

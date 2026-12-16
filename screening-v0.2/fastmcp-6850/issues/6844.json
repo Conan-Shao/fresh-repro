@@ -1,0 +1,42 @@
+{
+ "number": 6844,
+ "title": "`fastmcp list` / `fastmcp call` treat `server.py:obj` as a server name instead of a file",
+ "body": "### What happened?\n\n`fastmcp list` and `fastmcp call` don't accept the `file.py:object` form that `run` and `inspect` take. They read it as a `source:name` lookup instead.\n\n| Command | Result |\n|---|---|\n| `fastmcp run weather.py:weather` | works |\n| `fastmcp inspect weather.py:weather` | works |\n| `fastmcp list weather.py:weather` | `No server named 'weather' found in source 'weather.py'.` |\n| `fastmcp call weather.py:weather forecast city=Oslo` | same error |\n\nThat leaves no way to list or call a server whose variable isn't `mcp`, `server` or `app`. The plain file path fails too, and its error points back to the syntax that gets rejected:\n\n```console\n$ fastmcp list weather.py\nNo server object found in weather.py. Please either:\n1. Use a standard variable name (mcp, server, or app)\n2. Specify the entrypoint name in fastmcp.json or use `file.py:object` syntax as your path.\nError: Connection closed\n```\n\nWith an absolute Windows path, the drive letter becomes the source: `found in source 'C'`.\n\n\n### Example Code\n\n```Python\n# weather.py\nfrom fastmcp import FastMCP\n\nweather = FastMCP(\"weather\")\n\n\n@weather.tool\ndef forecast(city: str) -> str:\n    return f\"sunny in {city}\"\n```\n\n### Version Information\n\n```Text\nFastMCP version:     4.2.7a1 (main at fbdb50f)\nMCP version:         2.3.0\nPython version:      3.12.12\nPlatform:            Windows-11-10.0.22631-SP0\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6844",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-26T18:18:40Z"
+}

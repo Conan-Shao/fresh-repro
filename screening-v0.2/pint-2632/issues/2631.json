@@ -1,0 +1,8 @@
+{
+ "number": 2631,
+ "title": "Pretty and HTML formats ignore the exponent when the format spec has a `+` or space sign",
+ "body": "With a `+` or space sign option in the format spec, the pretty (`P`) and HTML (`H`) formats leave scientific notation as `e-10`:\n\n    >>> q = ureg.Quantity(1.5e-10, \"m\")\n    >>> format(q, \".2e~P\")\n    '1.50×10⁻¹⁰ m'\n    >>> format(q, \"+.2e~P\")\n    '+1.50e-10 m'\n    >>> format(q, \" .2e~P\")\n    ' 1.50e-10 m'\n    >>> format(q, \"+.2e~H\")\n    '+1.50e-10 m'\n\nLaTeX (`+.2e~L`) and Typst (`+.2e~T`) format the same spec with the power of ten.\n\n`_EXP_PATTERN` in `plain.py` and `html.py` is applied with `match()` and only allows a leading `-` (added in #2371), so a leading `+` or space never matches.\n\nReviewed and tested by me before submitting. AI-assisted.\n",
+ "html_url": "https://github.com/hgrecco/pint/issues/2631",
+ "labels": [],
+ "created_at": "2026-12-12T23:12:19Z"
+}

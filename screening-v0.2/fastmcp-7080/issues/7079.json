@@ -1,0 +1,42 @@
+{
+ "number": 7079,
+ "title": "fastmcp discover aborts when a Cursor config is not valid UTF-8",
+ "body": "### What happened?\n\nRunning `fastmcp discover` with a Windows-1252 `.cursor/mcp.json` raises `UnicodeDecodeError` and hides the servers from a valid project `mcp.json`. I expected discovery to warn about the Cursor file and still list the project server.\n\n### Example Code\n\n```python\nfrom pathlib import Path\nfrom tempfile import TemporaryDirectory\nfrom unittest.mock import patch\n\nfrom fastmcp.cli.discovery import discover_servers\n\nwith TemporaryDirectory() as directory:\n    root = Path(directory)\n    (root / \".cursor\").mkdir()\n    (root / \".cursor\" / \"mcp.json\").write_text(\n        '{\"mcpServers\": {\"café\": {\"command\": \"python\"}}}', encoding=\"cp1252\"\n    )\n    (root / \"mcp.json\").write_text(\n        '{\"mcpServers\": {\"demo\": {\"command\": \"python\"}}}', encoding=\"utf-8\"\n    )\n    with patch.object(Path, \"home\", return_value=root):\n        print([server.name for server in discover_servers(root)])\n```\n\n### Version Information\n\nFastMCP `main` at `8202f045c`, MCP 2.3.0, Python 3.12.16, Windows.\n\nPrepared with Codex assistance.",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/7079",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-05T20:40:00Z"
+}

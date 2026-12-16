@@ -1,0 +1,42 @@
+{
+ "number": 6364,
+ "title": "Add a dependency's own parameters to the tool schema",
+ "body": "## Problem\n\nA dependency cannot own a tool argument. FastMCP removes dependency parameters from the tool schema and does not add the dependency's own parameters. So a dependency that needs a value from the client must read it with `CallArgument()`, and the tool must still declare that argument only to keep it in the schema:\n\n```python\nfrom fastmcp import FastMCP\nfrom fastmcp.dependencies import CallArgument, Depends\n\nmcp = FastMCP(\"demo\")\n\n\nasync def current_workspace(workspace: str | None = CallArgument()) -> str:\n    return workspace or \"default\"\n\n\n@mcp.tool\nasync def list_items(\n    workspace: str | None = None,\n    resolved: str = Depends(current_workspace),\n) -> str:\n    return resolved\n```\n\n## Why this is not a good pattern\n\nThe tool never reads `workspace`, so linters report it as unused. Ruff:\n\n```\nARG001 Unused function argument: `workspace`\n```\n\nEvery tool that uses the dependency needs a `# noqa: ARG001`, or a per-file ignore that also hides real unused arguments. The dependency and its argument are also split between two places, and nothing checks that the tool declares the argument the dependency reads.\n\n## Proposal\n\nDo what FastAPI does: add the plain parameters of a `Depends()` dependency, recursively, to the tool schema, and pass the client's value when the dependency is resolved. A plain parameter is one whose default is not itself a dependency. Parameters with the same name share one argument.\n\n```python\nasync def current_workspace(workspace: str | None = None) -> str:\n    return workspace or \"default\"\n\n\n@mcp.tool\nasync def list_items(resolved: str = Depends(current_workspace)) -> str:\n    return resolved\n```\n\nThe schema of `list_items` then has `workspace`, and the tool has no unused argument.\n\n[chrisguidry/uncalled-for#11](https://github.com/chrisguidry/uncalled-for/issues/11) chose `CallArgument` to keep the coupling explicit. This proposal keeps it explicit too: the argument is declared once, on the dependency that reads it.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6364",
+ "labels": [
+  {
+   "id": 7818657029,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc9BQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/enhancement",
+   "name": "enhancement",
+   "color": "C2E0C6",
+   "default": true,
+   "description": "Improvement to existing functionality. For issues and smaller PR improvements.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 9268161715,
+   "node_id": "LA_kwDONWxnec8AAAACKGzssw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/proposal",
+   "name": "proposal",
+   "color": "4ce6cb",
+   "default": false,
+   "description": "A proposal for a feature or enhancement either requiring or seeking comments on its design.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-09T08:51:26Z"
+}

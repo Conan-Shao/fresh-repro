@@ -1,0 +1,31 @@
+{
+ "number": 5824,
+ "title": "[Bug] Client.close() on one MCPConfig client tears down a live Client.new() clone's backends",
+ "body": "## Summary\n\n`Client.new()` is a shallow copy, so a clone shares the original's `MCPConfigTransport` instance. That transport keeps the backend transports of its most recent connection in a transport-wide `_transports` list which `_build_composite()` overwrites on every connect. Calling `Client.close()` on either client — even one that never connected — therefore closes whatever list was last written, tearing down the other client's live backends. The victim's next call fails with `ToolError: Error calling tool '<name>': Connection closed`.\n\nThis is the symmetric case of #5618/#5596: just as a clone connecting must not close the original's backends, an unconnected client closing must not either.\n\n## Reproduction (offline, current `main` adf90b66)\n\nTwo real local stdio servers (`tests/client/minimal_stdio_server.py`), no network:\n\n```\noriginal = Client(config)          # two servers\nclone = original.new()\nasync with clone:                   # clone's backends are live\n    await clone.call_tool(\"a_pid\")  # ok\nawait original.close()              # original never connected\nawait clone.call_tool(\"a_pid\")\n```\n\nObserved:\n\n```\nclone pid before: <pid>\nCLONE BROKEN: ToolError Error calling tool 'pid': Connection closed\n```\n\nThe same happens in the other direction (an unconnected clone close kills a live original), and when the original was connected before the clone connected last. Expected: each client's `close()` only tears down the backends owned by its own connection; the other client keeps serving.\n\n## Suggested fix\n\nDo not keep connection-scoped transports in a transport-wide mutable list. Give `Client.new()` an independent `MCPConfigTransport` over the same `MCPConfig` object (shared configuration, separate connection state), and/or have `close()` only act on transports owned by the calling client's connection. A connected client's `close()` must still tear down its own backends, and `connect_session`'s exit stack remains the owner for normal teardown.\n\n## Tests\n\nA fix with regression tests for both close directions plus connected-close teardown (in-memory close-recording transports and real stdio subprocesses) is ready. I'll open the linked PR with the red/green evidence.\n\n\n<!-- oss-candidate:6c85938b0abb4ba8a3640b40 -->",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5824",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T03:01:34Z"
+}

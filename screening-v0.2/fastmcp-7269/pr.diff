@@ -1,0 +1,103 @@
+diff --git a/docs/integrations/mcp-json-configuration.mdx b/docs/integrations/mcp-json-configuration.mdx
+index f1cf589e0f..04e7967bcc 100644
+--- a/docs/integrations/mcp-json-configuration.mdx
++++ b/docs/integrations/mcp-json-configuration.mdx
+@@ -84,7 +84,7 @@ A server that is already running over HTTP is configured with a `url` instead of
+ }
+ ```
+ 
+-`transport` is optional; FastMCP infers it from the URL. A URL ending in `/sse` uses SSE, and anything else uses Streamable HTTP. `headers` is sent with every request. See [client transports](/clients/transports) for the full set of options, including `auth` and per-server timeouts.
++`transport` is optional; FastMCP infers it from the URL. A URL ending in `/sse` uses SSE, and anything else uses Streamable HTTP. Clients such as Claude Code and VS Code name the transport in a `type` field instead (`"type": "sse"`), which FastMCP reads when `transport` is not set. `headers` is sent with every request. See [client transports](/clients/transports) for the full set of options, including `auth` and per-server timeouts.
+ 
+ ### Client Adoption
+ 
+diff --git a/fastmcp_slim/fastmcp/mcp_config.py b/fastmcp_slim/fastmcp/mcp_config.py
+index 5399ee5219..9b11123db5 100644
+--- a/fastmcp_slim/fastmcp/mcp_config.py
++++ b/fastmcp_slim/fastmcp/mcp_config.py
+@@ -249,6 +249,10 @@ class RemoteMCPServer(BaseModel):
+ 
+     # Transport configuration
+     transport: Literal["http", "streamable-http", "sse"] | None = None
++    # Alternative transport field name, as Claude Code and VS Code write it.
++    # Any string is accepted so configs from other clients keep loading; a
++    # value FastMCP has no transport for is inferred from the URL instead.
++    type: str | None = None
+     headers: dict[str, str] = Field(default_factory=dict)
+ 
+     # Authentication
+@@ -320,10 +324,12 @@ def to_transport(
+             StreamableHttpTransport,
+         )
+ 
+-        if self.transport is None:
+-            transport = infer_transport_type_from_url(self.url)
+-        else:
++        if self.transport is not None:
+             transport = self.transport
++        elif self.type in ("http", "streamable-http", "sse"):
++            transport = self.type
++        else:
++            transport = infer_transport_type_from_url(self.url)
+ 
+         if transport == "sse":
+             return SSETransport(
+diff --git a/tests/test_mcp_config.py b/tests/test_mcp_config.py
+index 906e9b989d..d0b2ae400b 100644
+--- a/tests/test_mcp_config.py
++++ b/tests/test_mcp_config.py
+@@ -631,6 +631,54 @@ def test_parse_remote_config_with_transport():
+     assert transport.url == "http://localhost:8000"
+ 
+ 
++@pytest.mark.parametrize(
++    ("entry", "expected"),
++    [
++        ({"type": "sse", "url": "http://localhost:8000/events"}, SSETransport),
++        ({"type": "http", "url": "http://localhost:8000/sse"}, StreamableHttpTransport),
++        (
++            {"type": "streamable-http", "url": "http://localhost:8000/sse"},
++            StreamableHttpTransport,
++        ),
++    ],
++)
++def test_parse_remote_config_with_type(entry: dict[str, str], expected: type):
++    """`type` names the transport of a remote server, as Claude Code and VS Code write it."""
++    mcp_config = MCPConfig.from_dict({"mcpServers": {"test_server": entry}})
++    server = mcp_config.mcpServers["test_server"]
++    assert isinstance(server, RemoteMCPServer)
++    assert type(server.to_transport()) is expected
++
++
++def test_remote_config_transport_takes_precedence_over_type():
++    server = RemoteMCPServer(
++        url="http://localhost:8000/events", transport="http", type="sse"
++    )
++    assert isinstance(server.to_transport(), StreamableHttpTransport)
++
++
++def test_remote_config_unrecognized_type_falls_back_to_url_inference():
++    """A `type` FastMCP has no transport for keeps loading and is inferred from the URL."""
++    mcp_config = MCPConfig.from_dict(
++        {
++            "mcpServers": {
++                "http_server": {
++                    "type": "streamableHttp",
++                    "url": "http://localhost:8000/mcp",
++                },
++                "sse_server": {
++                    "type": "streamableHttp",
++                    "url": "http://localhost:8000/sse",
++                },
++            }
++        }
++    )
++    assert isinstance(
++        mcp_config.mcpServers["http_server"].to_transport(), StreamableHttpTransport
++    )
++    assert isinstance(mcp_config.mcpServers["sse_server"].to_transport(), SSETransport)
++
++
+ def test_parse_remote_config_with_url_inference():
+     config = {
+         "mcpServers": {

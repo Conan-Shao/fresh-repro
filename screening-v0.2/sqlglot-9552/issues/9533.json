@@ -1,0 +1,8 @@
+{
+ "number": 9533,
+ "title": "Oracle: TIMESTAMP WITH LOCAL TIME ZONE is generated as TIMESTAMPLTZ (ORA-00902)",
+ "body": "`sqlglot.transpile(\"SELECT CAST(x AS TIMESTAMP WITH LOCAL TIME ZONE) FROM dual\", read=\"oracle\", write=\"oracle\")` returns:\n\n```sql\nSELECT CAST(x AS TIMESTAMPLTZ) FROM dual\n```\n\nOracle rejects that with ORA-00902 (invalid datatype). The same happens for TIMESTAMPLTZ coming from any other dialect, for example Snowflake's `TIMESTAMP_LTZ`.\n\n`OracleGenerator.TYPE_MAPPING` has no `TIMESTAMPLTZ` entry, and `TZ_TO_WITH_TIME_ZONE` covers only `TIMETZ` and `TIMESTAMPTZ`.\n\nExpected: `TIMESTAMP WITH LOCAL TIME ZONE`, with the precision after `TIMESTAMP`, e.g. `TIMESTAMP(3) WITH LOCAL TIME ZONE`.\n\nsqlglot 30.29.\n\nThis report was prepared and tested with an LLM (Claude).\n",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9533",
+ "labels": [],
+ "created_at": "2026-12-07T13:21:37Z"
+}

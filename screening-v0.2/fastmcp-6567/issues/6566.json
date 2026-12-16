@@ -1,0 +1,31 @@
+{
+ "number": 6566,
+ "title": "Elicitation responses built from response_type use sanitized field names, so properties like first-name fail validation",
+ "body": "### What happened?\n\nWhen a server's `requestedSchema` has property names that aren't Python identifiers, such as `first-name` or `class`, a client elicitation handler that returns an instance of `response_type` (as the docs show) fails the tool call. The client builds `response_type` with sanitized field names (`first_name`, `class_`) and keeps the original names as aliases, but the callback serializes the result with `to_jsonable_python`, which ignores them. The content goes out as `{\"first_name\": ..., \"class_\": ...}`, and the client's own schema validation rejects it before it reaches the server.\n\nThis affects any form with hyphenated or keyword property names. That includes non-Python servers, and FastMCP servers whose response model uses `Field(alias=...)`.\n\n### Example Code\n\n```python\nimport asyncio\n\nfrom pydantic import BaseModel, ConfigDict, Field\n\nfrom fastmcp import Client, Context, FastMCP\n\nmcp = FastMCP(\"s\")\n\n\nclass Person(BaseModel):\n    model_config = ConfigDict(populate_by_name=True)\n    first_name: str = Field(alias=\"first-name\")\n    klass: str = Field(alias=\"class\")\n\n\n@mcp.tool\nasync def ask(ctx: Context) -> str:\n    result = await ctx.elicit(\"Who are you?\", response_type=Person)\n    return result.action\n\n\nasync def handler(message, response_type, params, context):\n    # requestedSchema properties: ['first-name', 'class']\n    return response_type(first_name=\"Ada\", class_=\"admin\")\n\n\nasync def main():\n    async with Client(mcp, elicitation_handler=handler, mode=\"legacy\") as client:\n        result = await client.call_tool(\"ask\", {}, raise_on_error=False)\n        print(result.content[0].text)\n        # Error calling tool 'ask': 'first-name' is a required property\n        # On instance:\n        #     {'first_name': 'Ada', 'class_': 'admin'}\n\n\nasyncio.run(main())\n```\n\n### Version Information\n\n```Text\nFastMCP version:                                 main at c5e3702a\nMCP version:                                                   2.3.0\nPython version:                                               3.12.5\nPlatform:                               macOS-26.6.2-arm64-arm-64bit\n```\n\n🤖 Generated with Claude Code. I have a fix with tests ready and will open a PR for it.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6566",
+ "labels": [
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-19T01:17:18Z"
+}

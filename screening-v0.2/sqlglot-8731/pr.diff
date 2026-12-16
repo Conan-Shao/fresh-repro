@@ -1,0 +1,105 @@
+diff --git a/sqlglot/generator.py b/sqlglot/generator.py
+index 81bea394ef..99f6a05b88 100644
+--- a/sqlglot/generator.py
++++ b/sqlglot/generator.py
+@@ -417,9 +417,12 @@ class Generator:
+     # SELECT * VALUES into SELECT UNION
+     VALUES_AS_TABLE = True
+ 
+-    # Whether the word COLUMN is included when adding a column with ALTER TABLE
++    # Whether COLUMN/COLUMNS keywords are included when adding columns with ALTER TABLE.
+     ALTER_TABLE_INCLUDE_COLUMN_KEYWORD = True
+ 
++    # Whether ALTER TABLE mutli-column additions are wrapped in parentheses.
++    ALTER_TABLE_ADD_COLUMNS_WRAPPED = True
++
+     # UNNEST WITH ORDINALITY (presto) instead of UNNEST WITH OFFSET (bigquery)
+     UNNEST_WITH_ORDINALITY = True
+ 
+@@ -4521,13 +4524,17 @@ def altersession_sql(self, expression: exp.AlterSession) -> str:
+         return f"{keyword} {items_sql}"
+ 
+     def add_column_sql(self, expression: exp.Expr) -> str:
+-        sql = self.sql(expression)
+-        if isinstance(expression, exp.Schema):
+-            column_text = " COLUMNS"
+-        elif isinstance(expression, exp.ColumnDef) and self.ALTER_TABLE_INCLUDE_COLUMN_KEYWORD:
+-            column_text = " COLUMN"
++        column_text = ""
++        if self.ALTER_TABLE_INCLUDE_COLUMN_KEYWORD:
++            if isinstance(expression, exp.ColumnDef):
++                column_text = " COLUMN"
++            elif isinstance(expression, exp.Schema):
++                column_text = " COLUMNS"
++
++        if isinstance(expression, exp.Schema) and not self.ALTER_TABLE_ADD_COLUMNS_WRAPPED:
++            sql = self.expressions(expression, flat=True)
+         else:
+-            column_text = ""
++            sql = self.sql(expression)
+ 
+         return f"ADD{column_text} {sql}"
+ 
+diff --git a/sqlglot/generators/oracle.py b/sqlglot/generators/oracle.py
+index ee0953d8d1..87bfac30c4 100644
+--- a/sqlglot/generators/oracle.py
++++ b/sqlglot/generators/oracle.py
+@@ -145,9 +145,6 @@ def version_sql(self, expression: exp.Version) -> str:
+     def offset_sql(self, expression: exp.Offset) -> str:
+         return f"{super().offset_sql(expression)} ROWS"
+ 
+-    def add_column_sql(self, expression: exp.Expr) -> str:
+-        return f"ADD {self.sql(expression)}"
+-
+     def queryoption_sql(self, expression: exp.QueryOption) -> str:
+         option = self.sql(expression, "this")
+         value = self.sql(expression, "expression")
+diff --git a/sqlglot/generators/snowflake.py b/sqlglot/generators/snowflake.py
+index b84086a7f1..0b623ef6fc 100644
+--- a/sqlglot/generators/snowflake.py
++++ b/sqlglot/generators/snowflake.py
+@@ -395,6 +395,8 @@ class SnowflakeGenerator(generator.Generator):
+     SUPPORTS_MEDIAN = True
+     ARRAY_SIZE_NAME = "ARRAY_SIZE"
+     SUPPORTS_DECODE_CASE = True
++    ALTER_TABLE_INCLUDE_COLUMN_KEYWORD = False
++    ALTER_TABLE_ADD_COLUMNS_WRAPPED = False
+ 
+     AFTER_HAVING_MODIFIER_TRANSFORMS = generator.AFTER_HAVING_MODIFIER_TRANSFORMS
+ 
+diff --git a/sqlglot/generators/tsql.py b/sqlglot/generators/tsql.py
+index 697583d31b..79ea2617d9 100644
+--- a/sqlglot/generators/tsql.py
++++ b/sqlglot/generators/tsql.py
+@@ -144,6 +144,7 @@ class TSQLGenerator(generator.Generator):
+     RETURNING_END = False
+     NVL2_SUPPORTED = False
+     ALTER_TABLE_INCLUDE_COLUMN_KEYWORD = False
++    ALTER_TABLE_ADD_COLUMNS_WRAPPED = False
+     LIMIT_FETCH = "FETCH"
+     COMPUTED_COLUMN_WITH_TYPE = False
+     CTE_RECURSIVE_KEYWORD_REQUIRED = False
+diff --git a/tests/dialects/test_hive.py b/tests/dialects/test_hive.py
+index 78b5cfdd4d..a6e7de63a3 100644
+--- a/tests/dialects/test_hive.py
++++ b/tests/dialects/test_hive.py
+@@ -5,6 +5,19 @@
+ class TestHive(Validator):
+     dialect = "hive"
+ 
++    def test_add_columns(self):
++        sql = "ALTER TABLE Payments ADD COLUMNS (Stock DECIMAL(38, 0), dropid VARCHAR(500))"
++        self.validate_all(
++            sql,
++            write={
++                "hive": sql,
++                "spark": sql,
++                "oracle": "ALTER TABLE Payments ADD (Stock NUMBER(38, 0), dropid VARCHAR2(500))",
++                "snowflake": "ALTER TABLE Payments ADD Stock DECIMAL(38, 0), dropid VARCHAR(500)",
++                "tsql": "ALTER TABLE Payments ADD Stock NUMERIC(38, 0), dropid VARCHAR(500)",
++            },
++        )
++
+     def test_is_precedence(self):
+         self.validate_all(
+             "SELECT FALSE IS DISTINCT FROM NULL = NULL",

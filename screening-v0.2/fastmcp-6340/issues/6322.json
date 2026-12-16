@@ -1,0 +1,31 @@
+{
+ "number": 6322,
+ "title": "from_openapi omits a required JSON object body when all optional fields are omitted",
+ "body": "### What happened?\n\nAn OpenAPI POST declares a required application/json object body whose properties are all optional. FastMCP exposes those properties as optional tool arguments, but calling the tool with {} sends no request body and no Content-Type. I expected an empty JSON object ({}), which is valid under that schema. APIs requiring a JSON body can reject this otherwise valid default-options call.\n\nThe example prints:\n\n    b'' None\n    b'{\"limit\":5}' application/json\n\nExpected for the first call: b'{}' application/json. The explicit-field call is a control. The mock replaces only the external HTTP service; the tool call goes through the real FastMCP client and server. No model or external request is needed.\n\n### Example Code\n\n```python\nimport asyncio\n\nimport httpx2\nfrom fastmcp import Client, FastMCP\n\n\nasync def main():\n    def upstream(request):\n        print(repr(request.content), request.headers.get(\"content-type\"))\n        return httpx2.Response(200, json={\"ok\": True})\n\n    spec = {\n        \"openapi\": \"3.1.0\",\n        \"info\": {\"title\": \"Search\", \"version\": \"1.0\"},\n        \"paths\": {\"/search\": {\"post\": {\n            \"operationId\": \"search\",\n            \"requestBody\": {\"required\": True, \"content\": {\n                \"application/json\": {\"schema\": {\n                    \"type\": \"object\",\n                    \"properties\": {\"limit\": {\"type\": \"integer\"}},\n                }},\n            }},\n            \"responses\": {\"200\": {\"description\": \"OK\"}},\n        }}},\n    }\n    async with httpx2.AsyncClient(\n        base_url=\"https://offline.example.test\",\n        transport=httpx2.MockTransport(upstream),\n    ) as http:\n        server = FastMCP.from_openapi(openapi_spec=spec, client=http)\n        async with Client(server) as client:\n            await client.call_tool(\"search\", {})\n            await client.call_tool(\"search\", {\"limit\": 5})\n\n\nasyncio.run(main())\n```\n\n### Version Information\n\nReproduced on Windows / Python 3.12.14 with:\n- latest stable fastmcp 4.1.6, mcp 2.3.0, httpx2 2.16.0;\n- main 6884153bfe5b73098dbe5759d3ebf32a878f324f, mcp 2.3.0, httpx2 2.12.0.\n\nBoth default auto and legacy modes reproduce. An optional request body remains correctly omitted; an explicitly supplied free-form {} body works. PR #5633 fixed explicit null object properties; this report concerns a required object with no properties supplied.\n\nInvestigated and executed locally with OpenAI Codex assistance.",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6322",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-06T08:30:09Z"
+}

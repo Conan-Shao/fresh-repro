@@ -1,0 +1,36 @@
+diff --git a/sqlglot/parsers/doris.py b/sqlglot/parsers/doris.py
+index 0a7b29a400..7d548e74eb 100644
+--- a/sqlglot/parsers/doris.py
++++ b/sqlglot/parsers/doris.py
+@@ -45,7 +45,12 @@ class DorisParser(MySQLParser):
+         "ARRAY_FILTER": build_array_lambda_func(
+             exp.ArrayFilter, "ARRAY_FILTER", supports_mask=True
+         ),
+-        "COLLECT_SET": exp.ArrayUniqueAgg.from_arg_list,
++        # ArrayUniqueAgg has no equivalent for Doris's max_size argument.
++        "COLLECT_SET": lambda args: (
++            exp.AnonymousAggFunc(this="COLLECT_SET", expressions=args)
++            if len(args) == 2
++            else exp.ArrayUniqueAgg.from_arg_list(args)
++        ),
+         "DATE_ADD": build_date_delta_with_interval(exp.DateAdd, default_unit="DAY"),
+         "DATE_SUB": build_date_delta_with_interval(exp.DateSub, default_unit="DAY"),
+         "DATE_TRUNC": _build_date_trunc,
+diff --git a/tests/dialects/test_doris.py b/tests/dialects/test_doris.py
+index 28e716d1b8..d3e1327286 100644
+--- a/tests/dialects/test_doris.py
++++ b/tests/dialects/test_doris.py
+@@ -145,6 +145,13 @@ def test_identity(self):
+         )
+         self.validate_identity("INSERT OVERWRITE TABLE test PARTITION(p1, p2) VALUES (1, 2)")
+ 
++    def test_collect_set(self):
++        expression = self.validate_identity("SELECT COLLECT_SET(v, 2) FROM t")
++        self.assertIsInstance(expression.expressions[0], exp.AggFunc)
++
++        with self.assertRaises(ParseError):
++            self.parse_one("SELECT COLLECT_SET(v, 2, 3) FROM t")
++
+     def test_time(self):
+         self.validate_identity("TIMESTAMP('2022-01-01')")
+         self.validate_identity("DATE_TRUNC(event_date, 'DAY')")

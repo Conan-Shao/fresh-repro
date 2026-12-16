@@ -1,0 +1,42 @@
+{
+ "number": 7041,
+ "title": "Streamable HTTP client is left unusable after a tool call times out at 300 s or more",
+ "body": "### What happened?\n\nOver Streamable HTTP, a hung tool call leaves the client unusable when the client timeout is 300 s or more. The transport sets the HTTP read timeout to `max(300.0, read_timeout_seconds)` (`fastmcp/client/transports/http.py:192`), so with `Client(timeout=300)` the session timeout and httpx's `ReadTimeout` fire at the same moment. The `ReadTimeout` from the POST closes the session: every later call fails with `Connection closed`, and leaving `async with client` raises `ReadTimeout`.\n\nA per-call timeout above 300 s hits the same limit, since it never reaches httpx: `call_tool(..., timeout=400)` fails at 300 s with `Connection closed` and the client is dead afterwards.\n\nThis needs a server that sends nothing while the tool runs: a FastMCP server with `json_response=True`, or the TypeScript SDK server. The default FastMCP server sends an SSE ping every 15 s, which keeps the read timeout from firing.\n\nPydantic AI hits this by default: `MCPToolset` uses `read_timeout=300` and passes it as `Client(timeout=300)`.\n\n#5690 fixed timeouts below 300 s; this is the case at and above it.\n\nOutput (each run takes 5 minutes):\n\n```\n$ python repro.py client 8765\nhang: 300.0s MCPError: Request 'tools/call' timed out\nping: 0.0s MCPError: Connection closed\nping: 0.0s MCPError: Connection closed\nexiting the client raised ReadTimeout: ReadTimeout('')\n\n$ python repro.py percall 8766\nhang: 300.0s MCPError: Connection closed\nping: 0.0s MCPError: Connection closed\nping: 0.0s ReadTimeout:\nexiting the client raised ReadTimeout: ReadTimeout('')\n```\n\nExpected: the hung call fails with the timeout error (after 400 s in the second case), and the next calls work.\n\n### Example Code\n\n```python\nimport asyncio\nimport subprocess\nimport sys\nimport time\n\nfrom fastmcp import Client, FastMCP\n\nmode, port = sys.argv[1], int(sys.argv[2])\n\nif mode == \"server\":\n    mcp = FastMCP(\"repro\")\n\n    @mcp.tool\n    async def hang() -> str:\n        await asyncio.sleep(10**6)\n        return \"never\"\n\n    @mcp.tool\n    def ping() -> str:\n        return \"pong\"\n\n    mcp.run(transport=\"http\", host=\"127.0.0.1\", port=port, log_level=\"error\", json_response=True, show_banner=False)\n    sys.exit()\n\n\nasync def step(client, label, name, **kw):\n    t = time.monotonic()\n    try:\n        await client.call_tool(name, {}, **kw)\n        print(f\"{label}: {time.monotonic() - t:.1f}s ok\")\n    except BaseException as e:\n        print(f\"{label}: {time.monotonic() - t:.1f}s {type(e).__name__}: {e}\")\n\n\nasync def main():\n    url = f\"http://127.0.0.1:{port}/mcp\"\n    client = Client(url, timeout=300) if mode == \"client\" else Client(url)\n    hang_kw = {} if mode == \"client\" else {\"timeout\": 400}\n    try:\n        async with client:\n            await step(client, \"hang\", \"hang\", **hang_kw)\n            await step(client, \"ping\", \"ping\")\n            await step(client, \"ping\", \"ping\")\n    except BaseException as e:\n        print(f\"exiting the client raised {type(e).__name__}: {e!r}\")\n\n\nserver = subprocess.Popen([sys.executable, __file__, \"server\", str(port)])\ntime.sleep(3)\ntry:\n    asyncio.run(main())\nfinally:\n    server.kill()\n```\n\n### Version Information\n\n```\nFastMCP version: 4.2.6\nMCP version: 2.3.0\nPython version: 3.14.2\nPlatform: macOS-27.0.1-arm64-arm-64bit-Mach-O\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/7041",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8624959423,
+   "node_id": "LA_kwDONWxnec8AAAACAhZvvw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/http",
+   "name": "http",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to HTTP transport, networking, or web server functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-03T09:54:26Z"
+}

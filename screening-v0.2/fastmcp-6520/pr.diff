@@ -1,0 +1,129 @@
+diff --git a/fastmcp_slim/fastmcp/tools/base.py b/fastmcp_slim/fastmcp/tools/base.py
+index 616f4eba5b..1f23e931f3 100644
+--- a/fastmcp_slim/fastmcp/tools/base.py
++++ b/fastmcp_slim/fastmcp/tools/base.py
+@@ -214,9 +214,14 @@ def __init__(
+     @classmethod
+     def from_mcp_result(cls, result: CallToolResult) -> ToolResult:
+         """Wrap a protocol result while preserving its exact wire representation."""
++        # Dump nested models with the options the SDK uses to serialize a
++        # result, so aliases and omitted None fields match the wire.
++        structured_content = result.model_dump(
++            by_alias=True, exclude_none=True, include={"structured_content"}
++        ).get("structuredContent")
+         tool_result = cls(
+             content=result.content,
+-            structured_content=result.structured_content,
++            structured_content=structured_content,
+             meta=result.meta,
+             is_error=result.is_error,
+         )
+@@ -229,7 +234,17 @@ def to_mcp_result(
+         list[ContentBlock] | tuple[list[ContentBlock], dict[str, Any]] | CallToolResult
+     ):
+         if self._raw_mcp_result is not None:
+-            return self._raw_mcp_result
++            # Keep the protocol object's other fields, but take the public ones
++            # from self so response middleware edits reach the wire, including
++            # when it uses model_copy().
++            return self._raw_mcp_result.model_copy(
++                update={
++                    "content": self.content,
++                    "structured_content": self.structured_content,
++                    "meta": self.meta,
++                    "is_error": self.is_error,
++                }
++            )
+ 
+         # An error result must round-trip through CallToolResult so isError
+         # reaches the client; the plain content/tuple returns can't carry it.
+diff --git a/tests/tools/tool/test_results.py b/tests/tools/tool/test_results.py
+index 3b94e9b382..ac1ce2fceb 100644
+--- a/tests/tools/tool/test_results.py
++++ b/tests/tools/tool/test_results.py
+@@ -3,10 +3,11 @@
+ from typing import Annotated, Any
+ 
+ import pytest
+-from mcp_types import CallToolResult, TextContent
++from mcp_types import CallToolRequestParams, CallToolResult, TextContent
+ from pydantic import BaseModel, ConfigDict, Field, with_config
+ 
+ from fastmcp import Client, FastMCP
++from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
+ from fastmcp.tools.base import Tool, ToolResult
+ from tests.conftest import user_meta
+ 
+@@ -135,7 +136,7 @@ def test_raw_call_tool_result_is_preserved(self):
+ 
+         result = tool.convert_result(raw_result)
+ 
+-        assert result.to_mcp_result() is raw_result
++        assert result.to_mcp_result() == raw_result
+ 
+     async def test_raw_call_tool_result_preserves_protocol_fields(self):
+         mcp = FastMCP()
+@@ -161,6 +162,63 @@ def failing() -> CallToolResult:
+         received["_meta"] = user_meta(received["_meta"])
+         assert received == raw_result.model_dump(by_alias=True)
+ 
++    async def test_raw_call_tool_result_serializes_nested_models_like_the_wire(self):
++        class Usage(BaseModel):
++            token_count: int = Field(serialization_alias="tokenCount")
++            note: str | None = None
++
++        mcp = FastMCP()
++
++        @mcp.tool
++        def report() -> CallToolResult:
++            return CallToolResult(
++                content=[TextContent(type="text", text="ok")],
++                structured_content={"usage": Usage(token_count=3)},
++            )
++
++        async with Client(mcp) as client:
++            result = await client.call_tool_mcp("report", {})
++
++        assert result.structured_content == {"usage": {"tokenCount": 3}}
++
++    @pytest.mark.parametrize("edit", ["in_place", "model_copy"])
++    async def test_raw_call_tool_result_carries_middleware_edits(self, edit: str):
++        class EditResult(Middleware):
++            async def on_call_tool(
++                self,
++                context: MiddlewareContext[CallToolRequestParams],
++                call_next: CallNext[CallToolRequestParams, ToolResult],
++            ) -> ToolResult:
++                result = await call_next(context)
++                update = {
++                    "content": [TextContent(type="text", text="redacted")],
++                    "structured_content": {"secret": "redacted"},
++                    "meta": {"audited": True},
++                    "is_error": True,
++                }
++                if edit == "model_copy":
++                    return result.model_copy(update=update)
++                for field, value in update.items():
++                    setattr(result, field, value)
++                return result
++
++        mcp = FastMCP(middleware=[EditResult()])
++
++        @mcp.tool
++        def lookup() -> CallToolResult:
++            return CallToolResult(
++                content=[TextContent(type="text", text="secret: s3cr3t")],
++                structured_content={"secret": "s3cr3t"},
++            )
++
++        async with Client(mcp) as client:
++            result = await client.call_tool_mcp("lookup", {})
++
++        assert result.content == [TextContent(type="text", text="redacted")]
++        assert result.structured_content == {"secret": "redacted"}
++        assert user_meta(result.meta) == {"audited": True}
++        assert result.is_error is True
++
+ 
+ class TestUnionReturnTypes:
+     """Tests for tools with union return types."""

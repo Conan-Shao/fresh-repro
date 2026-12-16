@@ -1,0 +1,91 @@
+diff --git a/fastmcp_slim/fastmcp/contrib/mcp_mixin/mcp_mixin.py b/fastmcp_slim/fastmcp/contrib/mcp_mixin/mcp_mixin.py
+index cc0d628183..e9c1270164 100644
+--- a/fastmcp_slim/fastmcp/contrib/mcp_mixin/mcp_mixin.py
++++ b/fastmcp_slim/fastmcp/contrib/mcp_mixin/mcp_mixin.py
+@@ -6,6 +6,11 @@
+ 
+ from fastmcp.prompts.base import Prompt
+ from fastmcp.resources.base import Resource
++from fastmcp.resources.security import (
++    INHERIT_SECURITY,
++    InheritSecurity,
++    ResourceSecurity,
++)
+ from fastmcp.resources.template import ResourceTemplate
+ from fastmcp.tools.base import Tool
+ from fastmcp.utilities.types import get_fn_name
+@@ -86,18 +91,21 @@ def mcp_resource(
+     *,
+     name: str | None = None,
+     enabled: bool | None = None,
++    security: ResourceSecurity | None | InheritSecurity = INHERIT_SECURITY,
+     **kwargs: Any,
+ ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+     """Decorator to mark a method as an MCP resource for later registration.
+ 
+-    Accepts all parameters supported by ``Resource.from_function``.  Any new
+-    parameters added to ``Resource.from_function`` are automatically forwarded
+-    without requiring changes here.
++    Accepts all parameters supported by ``Resource.from_function`` plus the
++    ``security`` policy supported by templated resources. Any new parameters
++    added to ``Resource.from_function`` are automatically forwarded without
++    requiring changes here.
+ 
+     Args:
+         uri: Resource URI (required).
+         name: Resource name.  Defaults to the decorated method name.
+         enabled: If ``False``, the resource is skipped during registration.
++        security: Path-safety policy for templated resource parameters.
+         **kwargs: Additional keyword arguments forwarded verbatim to
+             ``Resource.from_function`` (e.g. ``description``, ``tags``,
+             ``mime_type``, ``auth``, ``version``, …).
+@@ -117,6 +125,7 @@ def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+         call_args: dict[str, Any] = {
+             "uri": uri,
+             "name": name or get_fn_name(func),
++            "security": security,
+             **kwargs,
+         }
+         if enabled is not None:
+@@ -258,9 +267,13 @@ def register_resources(
+                 continue
+ 
+             uri = registration_info.pop("uri")
++            security = registration_info.pop("security", INHERIT_SECURITY)
+             if "{" in uri and "}" in uri:
+                 template = ResourceTemplate.from_function(
+-                    fn=method, uri_template=uri, **registration_info
++                    fn=method,
++                    uri_template=uri,
++                    security=security,
++                    **registration_info,
+                 )
+                 mcp_server.add_template(template)
+             else:
+diff --git a/tests/contrib/test_mcp_mixin.py b/tests/contrib/test_mcp_mixin.py
+index c587912918..926f8e6d81 100644
+--- a/tests/contrib/test_mcp_mixin.py
++++ b/tests/contrib/test_mcp_mixin.py
+@@ -586,6 +586,22 @@ def secure_resource(self):
+         resources = await mcp.local_provider.list_resources()
+         assert any(str(r.uri) == "test://secure" for r in resources)
+ 
++    async def test_resource_security_param_forwarded_to_template(self):
++        mcp = FastMCP()
++
++        class MyMixin(MCPMixin):
++            @mcp_resource(uri="file:///{path*}", security=None)
++            def read_file(self, path: str) -> str:
++                return path
++
++        MyMixin().register_resources(mcp)
++
++        [template] = await mcp.list_resource_templates()
++        assert template.security is None
++
++        result = await mcp.read_resource("file:///../etc/passwd")
++        assert result.contents[0].content == "../etc/passwd"
++
+     async def test_prompt_auth_param_forwarded(self):
+         from fastmcp.server.auth import require_scopes
+ 

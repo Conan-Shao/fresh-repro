@@ -1,0 +1,8 @@
+{
+ "number": 9172,
+ "title": "SQLite UNICODE on an empty string changes NULL to -1 in DuckDB",
+ "body": "SQLite `UNICODE('')` returns NULL for an empty string, whereas the translated DuckDB query returns -1.\n\n```python\nimport sqlite3\nimport duckdb\nimport sqlglot\n\nquery = \"SELECT UNICODE('')\"\ngenerated = sqlglot.transpile(query, read=\"sqlite\", write=\"duckdb\")[0]\nprint(generated)  # SELECT UNICODE('')\nprint(sqlite3.connect(\":memory:\").execute(query).fetchone())  # (None,)\nprint(duckdb.sql(generated).fetchone())                     # (-1,)\n```\n\nReproduced on current main `80c71376aebf4bdd3fd0c271d54204482df217f0`, SQLite 3.53.1 and DuckDB 2.0.0.\n\nAI assistance: OpenAI Codex assisted reproduction, implementation, and testing. The problem description was supplied by the contributor.\n",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9172",
+ "labels": [],
+ "created_at": "2026-11-17T10:01:58Z"
+}

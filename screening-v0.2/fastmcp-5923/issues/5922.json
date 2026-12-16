@@ -1,0 +1,64 @@
+{
+ "number": 5922,
+ "title": "StreamableHttpTransport with a custom httpx_client_factory times out tool calls after 5 seconds",
+ "body": "When a `StreamableHttpTransport` is given an `httpx_client_factory` and the `Client` has no `timeout`, the factory is called without any timeout, so the `httpx2.AsyncClient` it builds uses httpx's 5 second default. Any tool call that takes longer than 5 seconds fails with `ReadTimeout`. Without a factory, and with `verify=`, the same call succeeds, because those paths use MCP's defaults of 30 seconds to connect and 300 seconds to read. Passing `Client(timeout=60)` also hides the problem.\n\nAnyone who needs a custom CA, mTLS, a proxy or event hooks hits this, including users who follow the `lambda **kwargs: httpx2.AsyncClient(verify=False, **kwargs)` pattern from the FastMCP 3 upgrade guide. The transport only forwards `timeout` to the factory when the client has one set.\n\n```python\nimport asyncio\n\nimport anyio\nimport httpx2\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.client.transports import StreamableHttpTransport\nfrom fastmcp.utilities.tests import run_server_async\n\nmcp = FastMCP(\"demo\")\n\n\n@mcp.tool\nasync def slow() -> str:\n    await anyio.sleep(7)\n    return \"done\"\n\n\ndef factory(**kwargs):\n    return httpx2.AsyncClient(verify=False, **kwargs)\n\n\nasync def main():\n    async with run_server_async(mcp) as url:\n        transports = {\n            \"default\": StreamableHttpTransport(url),\n            \"factory\": StreamableHttpTransport(url, httpx_client_factory=factory),\n        }\n        for label, transport in transports.items():\n            try:\n                async with Client(transport) as client:\n                    result = await client.call_tool(\"slow\")\n                print(f\"{label}: {result.data}\")\n            except Exception as exc:\n                print(f\"{label}: {type(exc).__name__}: {exc!r}\")\n\n\nasyncio.run(main())\n```\n\nRun it with `python repro.py`.\n\nActual output:\n\n```\ndefault: done\nfactory: ReadTimeout: ReadTimeout('')\n```\n\nExpected: the transport with a custom factory uses the same MCP default timeouts as the other two paths, so the second line is `factory: done`.\n\nThe earlier fix for the 5 second default (#2848, #2849) covered only the path without a factory.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5922",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8624959423,
+   "node_id": "LA_kwDONWxnec8AAAACAhZvvw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/http",
+   "name": "http",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to HTTP transport, networking, or web server functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 9444941262,
+   "node_id": "LA_kwDONWxnec8AAAACMvZdzg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs%20MRE",
+   "name": "needs MRE",
+   "color": "d73a4a",
+   "default": false,
+   "description": "Bug reports require a copy/pastable MRE that can run as-is.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11739863688,
+   "node_id": "LA_kwDONWxnec8AAAACu8AaiA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/low-priority",
+   "name": "low-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T22:19:00Z"
+}

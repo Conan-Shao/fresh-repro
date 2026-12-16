@@ -1,0 +1,31 @@
+{
+ "number": 5882,
+ "title": "`fastmcp call --command` cannot call a tool",
+ "body": "`fastmcp call` lists `--command` among its options for stdio servers, and the CLI overview says to use it instead of a positional server argument. In practice no argument order works: the tool name is read as the server spec, so the call stops with \"Cannot use both a server spec and --command\", and if only the tool name is given the CLI reports \"Missing target\" instead. Anyone who wants to call a tool on an `npx` or `uvx` server can list its tools with `fastmcp list --command ...` but cannot call one from the CLI.\r\n\r\nSave this as `server.py`:\r\n\r\n```python\r\nfrom fastmcp import FastMCP\r\n\r\nmcp = FastMCP(\"greet-server\")\r\n\r\n\r\n@mcp.tool\r\ndef greet(name: str) -> str:\r\n    return f\"Hello, {name}!\"\r\n\r\n\r\nif __name__ == \"__main__\":\r\n    mcp.run(show_banner=False)\r\n```\r\n\r\nThen run:\r\n\r\n```bash\r\nfastmcp call --command \"python server.py\" greet name=World\r\n```\r\n\r\nActual output:\r\n\r\n```\r\nError: Cannot use both a server spec and --command\r\n```\r\n\r\nThe exit code is 1, and putting `--command \"python server.py\"` after `greet name=World` fails the same way. `fastmcp call server.py greet name=World` and `fastmcp list --command \"python server.py\"` both work.\r\n\r\nExpected: the tool is called on the stdio server and its result, `Hello, World!`, is printed, as it is for `fastmcp call server.py greet name=World`.\r\n\r\nThe first positional parameter of `call_command` is the server spec, so with `--command` the tool name binds to it and the first `key=value` argument binds to the target.\r\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5882",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T22:17:40Z"
+}

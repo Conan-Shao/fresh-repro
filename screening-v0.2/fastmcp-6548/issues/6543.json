@@ -1,0 +1,31 @@
+{
+ "number": 6543,
+ "title": "Skills extension discovery silently returns no skills when any server-level transform is added (the 4.2 blog's ResourcesAsTools recipe breaks list_skills())",
+ "body": "\n## Summary\n\nFollowing the FastMCP 4.2 release blog (\"FastMCP 4.2: skills over MCP\") literally — serve skills with `SkillsDirectoryProvider` **and** add `ResourcesAsTools` so tool-only clients can read the same skills — silently disables SEP-2640 skills discovery. Native clients see **zero skills, with no error anywhere**, while resources and the resource tools keep working, so the server looks healthy.\n\n## Environment\n\n- fastmcp 4.2.1, Python 3.12.3, HTTP transport\n\n## Minimal repro\n\n```python\nfrom pathlib import Path\nfrom fastmcp import FastMCP\nfrom fastmcp.server.transforms import ResourcesAsTools\nfrom fastmcp.skills.provider import SkillsDirectoryProvider\n\nmcp = FastMCP(\"Team Skills\", providers=[SkillsDirectoryProvider(Path(\"skills\"))])\nmcp.add_transform(ResourcesAsTools(mcp))   # <-- the blog's recipe; comment out and skills appear\n\nmcp.run(transport=\"http\", host=\"127.0.0.1\", port=8765)\n```\n\nwith one valid skill under `skills/<name>/SKILL.md`, and the blog's client:\n\n```python\nclient = Client(\"http://127.0.0.1:8765/mcp\", extensions=[SkillsClientExtension()])\nasync with client:\n    await client.list_skills()   # -> [] with the transform; -> [the skill] without it\n```\n\n## Observed\n\n- With the transform: `list_skills()` returns `[]` (no exception, no server log warning). `list_resources()` still returns all `skill://…` resources including `_manifest`, and the `list_resources` / `read_resource` tools work.\n- Without the transform: `list_skills()` returns the skill with frontmatter and per-file SHA-256 digests; `read_skill()` and verified `to_directory()` install work.\n\n## Root cause (as far as I could trace it)\n\nIn `fastmcp/skills/extension.py`, `SkillsExtension._candidate_sources()` returns `()` whenever `server.transforms` is non-empty, so the extension advertises/serves no sources. Nothing at startup or request time tells the operator this happened. (I also noticed `_validate_configuration` raises for the explicit-`providers` path — \"SkillsExtension does not yet support server-level transforms\" — but the auto-registered path used by the blog example takes the silent-empty route instead.)\n\n## Expected / suggested\n\nAny of these would fix the user-facing problem:\n\n1. Support the combination (best — it's the documented recipe), or\n2. Fail loudly at startup when a skill provider and a server-level transform coexist, like the explicit-providers path already does, and/or\n3. At minimum, document the mutual exclusion in the skills docs and correct the 4.2 blog example, which currently presents the two as composable.\n\nHappy to provide the full repro repo (server + both client variants + run script) if useful — found while spiking skills-over-MCP against a real public skill (plan-coder-manager).\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6543",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-17T23:33:17Z"
+}

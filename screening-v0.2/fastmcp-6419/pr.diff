@@ -1,0 +1,146 @@
+diff --git a/fastmcp_slim/fastmcp/server/transforms/tool_transform.py b/fastmcp_slim/fastmcp/server/transforms/tool_transform.py
+index bd4f168cf7..aa3f43d27c 100644
+--- a/fastmcp_slim/fastmcp/server/transforms/tool_transform.py
++++ b/fastmcp_slim/fastmcp/server/transforms/tool_transform.py
+@@ -78,15 +78,27 @@ async def get_tool(
+         """Get tool by transformed name."""
+         # Check if this name is a transformed name
+         original_name = self._name_reverse.get(name, name)
++        config = self._transforms.get(original_name)
+ 
+         # Get the original tool
+         tool = await call_next(original_name, version=version)
++
++        # A config that sets a version replaces the source version, so the
++        # requested version is checked against the transformed version. A
++        # source that also matches the request keeps priority; otherwise the
++        # source is resolved the same way as an unversioned request.
++        if config is not None and "version" in config.model_fields_set:
++            if version is not None and not version.matches(config.version):
++                return None
++            if tool is None and version is not None:
++                tool = await call_next(original_name, version=None)
++
+         if tool is None:
+             return None
+ 
+         # Apply transform if applicable
+-        if original_name in self._transforms:
+-            transformed = self._transforms[original_name].apply(tool)
++        if config is not None:
++            transformed = config.apply(tool)
+             # Only return if requested name matches transformed name
+             if transformed.name == name:
+                 return transformed
+diff --git a/tests/server/test_tool_transformation.py b/tests/server/test_tool_transformation.py
+index 1bdf3b6a76..6ab235064e 100644
+--- a/tests/server/test_tool_transformation.py
++++ b/tests/server/test_tool_transformation.py
+@@ -1,8 +1,10 @@
+ import httpx2
++import pytest
+ 
+ from fastmcp import FastMCP
+ from fastmcp.client import Client
+-from fastmcp.server.transforms import ToolTransform
++from fastmcp.exceptions import ToolError
++from fastmcp.server.transforms import ToolTransform, VersionFilter
+ from fastmcp.tools.tool_transform import (
+     ArgTransformConfig,
+     ToolTransformConfig,
+@@ -215,6 +217,95 @@ def my_tool() -> str:
+     assert "my_tool" in tool_names
+ 
+ 
++async def test_tool_transform_config_version_is_callable_by_new_version():
++    """A tool re-versioned by a transform is called by the version it is listed under."""
++    mcp = FastMCP("Test Server")
++
++    @mcp.tool(version="1.0")
++    def calc(x: int) -> int:
++        return x
++
++    mcp.add_transform(ToolTransform({"calc": ToolTransformConfig(version="2.0")}))
++
++    async with Client(mcp) as client:
++        tools = await client.list_tools()
++        assert [t.meta["fastmcp"]["version"] for t in tools] == ["2.0"]
++
++        result = await client.call_tool("calc", {"x": 3}, version="2.0")
++        assert result.data == 3
++
++        result = await client.call_tool("calc", {"x": 3})
++        assert result.data == 3
++
++        with pytest.raises(ToolError, match="Unknown tool"):
++            await client.call_tool("calc", {"x": 3}, version="1.0")
++
++
++async def test_tool_transform_config_version_satisfies_outer_version_filter():
++    """A VersionFilter above the transform sees the transformed version."""
++    mcp = FastMCP("Test Server")
++
++    @mcp.tool(version="1.0")
++    def calc(x: int) -> int:
++        return x
++
++    mcp.add_transform(ToolTransform({"calc": ToolTransformConfig(version="2.0")}))
++    mcp.add_transform(VersionFilter(version_gte="2.0"))
++
++    async with Client(mcp) as client:
++        tools = await client.list_tools()
++        assert [t.name for t in tools] == ["calc"]
++
++        result = await client.call_tool("calc", {"x": 3})
++        assert result.data == 3
++
++
++async def test_tool_transform_config_version_keeps_matching_source():
++    """A source whose own version matches the request is still the one called."""
++    mcp = FastMCP("Test Server")
++
++    @mcp.tool(version="1.0")
++    def calc(x: int) -> int:
++        return x
++
++    @mcp.tool(name="calc", version="3.0")
++    def calc_v3(x: int) -> int:
++        return x * 10
++
++    mcp.add_transform(ToolTransform({"calc": ToolTransformConfig(version="1.0")}))
++
++    async with Client(mcp) as client:
++        result = await client.call_tool("calc", {"x": 3}, version="1.0")
++        assert result.data == 3
++
++
++async def test_tool_transform_without_version_keeps_requested_version():
++    """A transform that doesn't set a version still resolves the requested version."""
++    mcp = FastMCP("Test Server")
++
++    @mcp.tool(version="1.0")
++    def calc(x: int) -> int:
++        return x
++
++    @mcp.tool(name="calc", version="2.0")
++    def calc_v2(x: int) -> int:
++        return x * 10
++
++    mcp.add_transform(
++        ToolTransform({"calc": ToolTransformConfig(description="Calculate")})
++    )
++
++    async with Client(mcp) as client:
++        result = await client.call_tool("calc", {"x": 3}, version="1.0")
++        assert result.data == 3
++
++        result = await client.call_tool("calc", {"x": 3}, version="2.0")
++        assert result.data == 30
++
++        with pytest.raises(ToolError, match="Unknown tool"):
++            await client.call_tool("calc", {"x": 3}, version="3.0")
++
++
+ async def test_openapi_path_params_not_duplicated_in_description():
+     """Path parameter details should live in inputSchema, not the description.
+ 

@@ -1,0 +1,153 @@
+diff --git a/sqlglot/parsers/postgres.py b/sqlglot/parsers/postgres.py
+index ad812c92f9..eba62eab9d 100644
+--- a/sqlglot/parsers/postgres.py
++++ b/sqlglot/parsers/postgres.py
+@@ -1,5 +1,6 @@
+ from __future__ import annotations
+ 
++import re
+ import typing as t
+ 
+ from sqlglot import exp, parser
+@@ -18,6 +19,9 @@
+     from sqlglot.dialects.dialect import Dialect
+ 
+ 
++SIMPLE_INTERVAL_RE = re.compile(r"\s*(?:[+-]?\s*[0-9]+(?:\.[0-9]*)?|\.[0-9]+)\s*[a-zA-Z]+\s*")
++
++
+ MAKE_INTERVAL_KWARGS = {
+     "years": "year",
+     "months": "month",
+@@ -41,14 +45,12 @@ def _build_make_interval(args: list) -> exp.MakeInterval:
+ 
+ 
+ def _build_generate_series(args: list) -> exp.ExplodingGenerateSeries:
+-    # The goal is to convert step values like '1 day' or INTERVAL '1 day' into INTERVAL '1' day
+-    # Note: postgres allows calls with just two arguments -- the "step" argument defaults to 1
++    # Normalize simple interval strings for transpilation, preserving other step expressions.
+     step = seq_get(args, 2)
+-    if step is not None:
+-        if step.is_string:
+-            args[2] = exp.to_interval(step.this)
+-        elif isinstance(step, exp.Interval) and not step.args.get("unit"):
+-            args[2] = exp.to_interval(step.this.this)
++    if step is not None and step.is_string and SIMPLE_INTERVAL_RE.fullmatch(step.this):
++        interval = exp.to_interval(step.this)
++        interval.set("fraction_in_string", "." in interval.this.name or None)
++        args[2] = interval
+ 
+     return exp.ExplodingGenerateSeries.from_arg_list(args)
+ 
+diff --git a/tests/dialects/test_postgres.py b/tests/dialects/test_postgres.py
+index 8355848fbc..4ad9f90e0e 100644
+--- a/tests/dialects/test_postgres.py
++++ b/tests/dialects/test_postgres.py
+@@ -25,6 +25,107 @@ def test_convert(self):
+             annotate_types(expression, dialect="postgres").type, exp.DataType.build("VARBINARY")
+         )
+ 
++    def test_generate_series_steps(self):
++        for sql in (
++            "SELECT COUNT(*) FROM GENERATE_SERIES(1, 3, '1')",
++            "SELECT COUNT(*) FROM GENERATE_SERIES(1, 3, '+1')",
++            "SELECT COUNT(*) FROM GENERATE_SERIES(1.0, 3.0, '0.5')",
++            "SELECT COUNT(*) FROM GENERATE_SERIES(1.0, 3.0, '.5')",
++            "SELECT COUNT(*) FROM GENERATE_SERIES(1.0, 3.0, '1.')",
++            "SELECT COUNT(*) FROM GENERATE_SERIES(1.0, 3.0, '1e0')",
++            "SELECT COUNT(*) FROM GENERATE_SERIES(3, 1, '-1')",
++        ):
++            with self.subTest(sql=sql):
++                self.validate_identity(sql)
++
++        for step in ("'1 month 2 days'", "'P1M2D'"):
++            for prefix in ("", "INTERVAL "):
++                with self.subTest(step=step, prefix=prefix):
++                    self.validate_identity(
++                        f"SELECT COUNT(*) FROM GENERATE_SERIES(DATE '2024-01-01', DATE '2024-03-05', {prefix}{step})",
++                        f"SELECT COUNT(*) FROM GENERATE_SERIES(CAST('2024-01-01' AS DATE), CAST('2024-03-05' AS DATE), {prefix}{step})",
++                    )
++
++        for step in ("'1'", "'+1'", "'00:00:01'"):
++            for prefix in ("", "INTERVAL "):
++                with self.subTest(step=step, prefix=prefix):
++                    self.validate_identity(
++                        f"SELECT COUNT(*) FROM GENERATE_SERIES(CAST('2024-01-01 00:00:00' AS TIMESTAMP), CAST('2024-01-01 00:00:02' AS TIMESTAMP), {prefix}{step})"
++                    )
++
++        for step in ("+1 day", "  +1 day  ", "+ 1 day"):
++            with self.subTest(step=step):
++                self.validate_all(
++                    f"SELECT * FROM GENERATE_SERIES(DATE '2024-01-01', DATE '2024-01-05', '{step}')",
++                    write={
++                        "postgres": "SELECT * FROM GENERATE_SERIES(CAST('2024-01-01' AS DATE), CAST('2024-01-05' AS DATE), INTERVAL '1 DAY')",
++                        "duckdb": "SELECT * FROM GENERATE_SERIES(CAST('2024-01-01' AS DATE), CAST('2024-01-05' AS DATE), INTERVAL '1' DAY)",
++                        "spark": "SELECT * FROM EXPLODE(SEQUENCE(CAST('2024-01-01' AS DATE), CAST('2024-01-05' AS DATE), INTERVAL '1' DAY))",
++                        "databricks": "SELECT * FROM EXPLODE(SEQUENCE(CAST('2024-01-01' AS DATE), CAST('2024-01-05' AS DATE), INTERVAL '1' DAY))",
++                        "trino": "SELECT * FROM UNNEST(SEQUENCE(CAST('2024-01-01' AS DATE), CAST('2024-01-05' AS DATE), INTERVAL '1' DAY))",
++                    },
++                )
++
++        self.validate_all(
++            "SELECT * FROM GENERATE_SERIES(TIMESTAMP '2024-01-01', TIMESTAMP '2024-01-03', '+12 hours')",
++            write={
++                "postgres": "SELECT * FROM GENERATE_SERIES(CAST('2024-01-01' AS TIMESTAMP), CAST('2024-01-03' AS TIMESTAMP), INTERVAL '12 HOURS')",
++                "duckdb": "SELECT * FROM GENERATE_SERIES(CAST('2024-01-01' AS TIMESTAMP), CAST('2024-01-03' AS TIMESTAMP), INTERVAL '12' HOURS)",
++                "spark": "SELECT * FROM EXPLODE(SEQUENCE(CAST('2024-01-01' AS TIMESTAMP), CAST('2024-01-03' AS TIMESTAMP), INTERVAL '12' HOURS))",
++                "databricks": "SELECT * FROM EXPLODE(SEQUENCE(CAST('2024-01-01' AS TIMESTAMP), CAST('2024-01-03' AS TIMESTAMP), INTERVAL '12' HOURS))",
++                "trino": "SELECT * FROM UNNEST(SEQUENCE(CAST('2024-01-01' AS TIMESTAMP), CAST('2024-01-03' AS TIMESTAMP), INTERVAL '12' HOUR))",
++            },
++        )
++
++    def test_generate_series_decimal_steps(self):
++        for step in (".5 seconds", "0.5 seconds", "+0.5 seconds"):
++            with self.subTest(step=step):
++                self.validate_all(
++                    f"SELECT * FROM GENERATE_SERIES(TIMESTAMP '2024-01-01 00:00:00', TIMESTAMP '2024-01-01 00:00:02', '{step}')",
++                    write={
++                        "postgres": "SELECT * FROM GENERATE_SERIES(CAST('2024-01-01 00:00:00' AS TIMESTAMP), CAST('2024-01-01 00:00:02' AS TIMESTAMP), INTERVAL '0.5 SECONDS')",
++                        "duckdb": "SELECT * FROM GENERATE_SERIES(CAST('2024-01-01 00:00:00' AS TIMESTAMP), CAST('2024-01-01 00:00:02' AS TIMESTAMP), INTERVAL '0.5 SECONDS')",
++                        "spark": "SELECT * FROM EXPLODE(SEQUENCE(CAST('2024-01-01 00:00:00' AS TIMESTAMP), CAST('2024-01-01 00:00:02' AS TIMESTAMP), INTERVAL '0.5' SECONDS))",
++                        "databricks": "SELECT * FROM EXPLODE(SEQUENCE(CAST('2024-01-01 00:00:00' AS TIMESTAMP), CAST('2024-01-01 00:00:02' AS TIMESTAMP), INTERVAL '0.5' SECONDS))",
++                        "trino": "SELECT * FROM UNNEST(SEQUENCE(CAST('2024-01-01 00:00:00' AS TIMESTAMP), CAST('2024-01-01 00:00:02' AS TIMESTAMP), INTERVAL '0.5' SECOND))",
++                    },
++                )
++
++        for step in ("1. hours", "+1. hours"):
++            with self.subTest(step=step):
++                self.validate_all(
++                    f"SELECT * FROM GENERATE_SERIES(TIMESTAMP '2024-01-01 00:00:00', TIMESTAMP '2024-01-01 02:00:00', '{step}')",
++                    write={
++                        "postgres": "SELECT * FROM GENERATE_SERIES(CAST('2024-01-01 00:00:00' AS TIMESTAMP), CAST('2024-01-01 02:00:00' AS TIMESTAMP), INTERVAL '1 HOURS')",
++                        "duckdb": "SELECT * FROM GENERATE_SERIES(CAST('2024-01-01 00:00:00' AS TIMESTAMP), CAST('2024-01-01 02:00:00' AS TIMESTAMP), INTERVAL '1' HOURS)",
++                        "spark": "SELECT * FROM EXPLODE(SEQUENCE(CAST('2024-01-01 00:00:00' AS TIMESTAMP), CAST('2024-01-01 02:00:00' AS TIMESTAMP), INTERVAL '1' HOURS))",
++                        "databricks": "SELECT * FROM EXPLODE(SEQUENCE(CAST('2024-01-01 00:00:00' AS TIMESTAMP), CAST('2024-01-01 02:00:00' AS TIMESTAMP), INTERVAL '1' HOURS))",
++                        "trino": "SELECT * FROM UNNEST(SEQUENCE(CAST('2024-01-01 00:00:00' AS TIMESTAMP), CAST('2024-01-01 02:00:00' AS TIMESTAMP), INTERVAL '1' HOUR))",
++                    },
++                )
++
++        for step in (".5 hours", "+0.5 hours", "-0.5 hours"):
++            with self.subTest(step=step):
++                value = "-0.5" if step.startswith("-") else "0.5"
++                start, end = (
++                    ("01:00:00", "00:00:00") if value.startswith("-") else ("00:00:00", "01:00:00")
++                )
++                self.validate_all(
++                    f"SELECT * FROM GENERATE_SERIES(TIMESTAMP '2024-01-01 {start}', TIMESTAMP '2024-01-01 {end}', '{step}')",
++                    write={
++                        "duckdb": f"SELECT * FROM GENERATE_SERIES(CAST('2024-01-01 {start}' AS TIMESTAMP), CAST('2024-01-01 {end}' AS TIMESTAMP), INTERVAL '{value} HOURS')",
++                    },
++                )
++
++    def test_interval_positive_fraction(self):
++        self.validate_all(
++            "SELECT TIMESTAMP '2024-01-01 00:00:00' - INTERVAL '+1.5 hours' AS r",
++            write={
++                "postgres": "SELECT CAST('2024-01-01 00:00:00' AS TIMESTAMP) - INTERVAL '1.5 HOURS' AS r",
++                "duckdb": "SELECT CAST('2024-01-01 00:00:00' AS TIMESTAMP) - INTERVAL '1.5 HOURS' AS r",
++            },
++        )
++
+     def test_regexp_replace_omitted_replacement(self):
+         for sql, expected in (
+             ("REGEXP_REPLACE('abcb', 'b')", "REGEXP_REPLACE('abcb', 'b', '', 'g')"),

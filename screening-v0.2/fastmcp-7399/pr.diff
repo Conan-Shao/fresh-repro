@@ -1,0 +1,494 @@
+diff --git a/fastmcp_slim/fastmcp/resources/template.py b/fastmcp_slim/fastmcp/resources/template.py
+index f81fce41c8..d883c1d80f 100644
+--- a/fastmcp_slim/fastmcp/resources/template.py
++++ b/fastmcp_slim/fastmcp/resources/template.py
+@@ -112,6 +112,43 @@ def _has_literal_query(uri_template: str) -> bool:
+     return uri_template.count("?") > uri_template.count("{?")
+ 
+ 
++def _continuation_pattern(spec: str) -> str | None:
++    """Regex matching zero or more `&key=value` pairs for a `{&...}` block.
++
++    Only keys declared in this block are accepted, preserving the strict
++    literal-query contract while allowing values to be omitted, repeated
++    (for exploded params), or passed in any order within the block.
++    """
++    key_patterns: list[str] = []
++    seen: set[str] = set()
++    for raw in spec.split(","):
++        name = raw.strip().removesuffix("*")
++        if not name or name in seen:
++            continue
++        seen.add(name)
++        encoded = quote(name, safe="")
++        if encoded == name:
++            key_patterns.append(re.escape(name))
++        else:
++            key_patterns.append(f"(?:{re.escape(name)}|(?i:{re.escape(encoded)}))")
++    if not key_patterns:
++        return None
++    keys = "|".join(key_patterns)
++    return f"((?:&(?:{keys})=[^&#]*)*)"
++
++
++def _extract_continuation_captures(
++    regex: re.Pattern[str], match: re.Match[str]
++) -> list[str]:
++    """Return captured `{&...}` slices from a literal-query regex match."""
++    named_indices = set(regex.groupindex.values())
++    return [
++        value or ""
++        for idx, value in enumerate(match.groups(), start=1)
++        if idx not in named_indices
++    ]
++
++
+ # RFC 3986 reserved characters, which stay as written in a template literal.
+ _RESERVED = ":/?#[]@!$&'()*+,;="
+ _PCT_TRIPLET = re.compile(r"%[0-9A-Fa-f]{2}")
+@@ -243,13 +280,18 @@ def _repeated_groups(template: str) -> dict[str, str]:
+ def _build_path_pattern(
+     template: str,
+ ) -> tuple[re.Pattern[str] | None, dict[str, str]]:
+-    # Remove query parameter syntax for path matching
+-    template_without_query = re.sub(r"\{[?&][^}]+\}", "", template)
++    has_literal_query = _has_literal_query(template)
++    # Remove RFC 6570 query expressions for non-literal templates; for templates
++    # with a literal `?`, keep `{&...}` continuations in their declared position
++    # so only declared keys are matched and trailing literals/fragments work.
++    template_to_parse = (
++        template if has_literal_query else re.sub(r"\{[?&][^}]+\}", "", template)
++    )
+ 
+-    parts = re.split(r"(\{[^}]+\})", template_without_query)
++    parts = re.split(r"(\{[^}]+\})", template_to_parse)
+     pattern = ""
+-    # Past a literal `?` a placeholder is a query value: it may be empty, may
+-    # hold `/`, and ends at the next `&`.
++    # Past a literal `?` (and before a trailing `#`), a placeholder is a query
++    # value: it may be empty, may hold `/`, and ends at `&` or `#`.
+     in_query = False
+     # The literal between this variable and the previous one, if any.
+     preceding = ""
+@@ -260,11 +302,17 @@ def _build_path_pattern(
+     taken = {
+         template_param_key(part[1:-1].removesuffix("*"))
+         for part in parts
+-        if part.startswith("{")
++        if part.startswith("{") and part[1] not in "?&"
+     }
+     repeated: dict[str, str] = {}
+     for part in parts:
+         if part.startswith("{") and part.endswith("}"):
++            if part[1] in "?&":
++                if has_literal_query and in_query and part[1] == "&":
++                    cont_pattern = _continuation_pattern(part[2:-1])
++                    if cont_pattern is not None:
++                        pattern += cont_pattern
++                continue
+             name = part[1:-1].removesuffix("*")
+             wildcard = part.endswith("*}")
+             group = template_param_key(name)
+@@ -285,7 +333,7 @@ def _build_path_pattern(
+                 # A repeat under the same modifier: a backreference.
+                 pattern += f"(?P={group})"
+             elif in_query:
+-                pattern += f"(?P<{capture}>[^&]*)"
++                pattern += f"(?P<{capture}>[^&#]*)"
+             elif wildcard:
+                 pattern += f"(?P<{capture}>.+)"
+             else:
+@@ -302,7 +350,10 @@ def _build_path_pattern(
+             after_variable = True
+         else:
+             pattern += _literal_pattern(part)
+-            in_query = in_query or "?" in part
++            if "#" in part:
++                in_query = "?" in part.partition("#")[2]
++            elif "?" in part:
++                in_query = True
+             preceding = part if after_variable else ""
+             after_variable = False
+     try:
+@@ -339,7 +390,8 @@ def match_uri_template(
+         uri = uri.partition("#")[0]
+     # Likewise a template that spells out a literal `?` (`search://items?q={q}`)
+     # carries its query in the path pattern, so there is nothing to split off.
+-    if _has_literal_query(uri_template):
++    has_literal_query = _has_literal_query(uri_template)
++    if has_literal_query:
+         uri_path, query_string = uri, ""
+     else:
+         uri_path, _, query_string = uri.partition("?")
+@@ -362,6 +414,13 @@ def match_uri_template(
+     for extra, group in _repeated_groups(uri_template).items():
+         if params.pop(extra) != params[group]:
+             return None
++    if has_literal_query:
++        continuation_parts = [
++            part.lstrip("&")
++            for part in _extract_continuation_captures(regex, match)
++            if part
++        ]
++        query_string = "&".join(continuation_parts)
+ 
+     # Extract query parameters if present in URI and template
+     if query_string:
+@@ -489,6 +548,40 @@ def _expand_query_block(match: re.Match[str]) -> str:
+     return result
+ 
+ 
++def _forward_literal_query_uri(
++    uri_template: str, params: dict[str, Any], uri: str
++) -> str:
++    """Expand a literal-query template while preserving `{&...}` slices in place."""
++    template_path, _, template_tail = uri_template.partition("?")
++    clean_uri = uri.partition("#")[0] if "#" not in uri_template else uri
++    _, incoming_q_sep, incoming_tail = clean_uri.partition("?")
++
++    captures: list[str] = []
++    if incoming_q_sep:
++        tail_regex = build_regex(f"?{template_tail}")
++        if tail_regex is not None:
++            tail_match = tail_regex.match(f"?{incoming_tail}")
++            if tail_match is not None:
++                captures = _extract_continuation_captures(tail_regex, tail_match)
++
++    capture_iter = iter(captures)
++    forwarded_path = expand_uri_template(
++        re.sub(r"\{[?&][^}]+\}", "", template_path), params
++    )
++
++    tail_parts: list[str] = []
++    for part in re.split(r"(\{[^}]+\})", template_tail):
++        if part.startswith("{&") and part.endswith("}"):
++            if _continuation_pattern(part[2:-1]) is not None:
++                tail_parts.append(next(capture_iter, ""))
++        elif part.startswith("{?") and part.endswith("}"):
++            continue
++        elif part:
++            tail_parts.append(expand_uri_template(part, params))
++
++    return f"{forwarded_path}?{''.join(tail_parts)}"
++
++
+ def forward_uri(uri_template: str, params: dict[str, Any], uri: str) -> str:
+     """Build the URI a forwarding layer (mount or proxy) sends to the server behind it.
+ 
+@@ -498,11 +591,12 @@ def forward_uri(uri_template: str, params: dict[str, Any], uri: str) -> str:
+     `{?name}` params hold comma-joined lists, so `?tags=a%2Cb,c` would arrive as
+     one item instead of two.
+     """
++    if _has_literal_query(uri_template):
++        if not extract_query_params(uri_template):
++            return expand_uri_template(uri_template, params)
++        return _forward_literal_query_uri(uri_template, params, uri)
+     path_template = re.sub(r"\{[?&][^}]+\}", "", uri_template)
+     forwarded = expand_uri_template(path_template, params)
+-    if _has_literal_query(uri_template):
+-        # The query is literal template text, so the expansion already has it.
+-        return forwarded
+     _, _, query = uri.partition("?")
+     return f"{forwarded}?{query}" if query else forwarded
+ 
+diff --git a/tests/pbt/strategies.py b/tests/pbt/strategies.py
+index d74268b544..74197971d6 100644
+--- a/tests/pbt/strategies.py
++++ b/tests/pbt/strategies.py
+@@ -121,4 +121,8 @@ def fresh() -> str:
+             key = draw(st.sampled_from(["q", "k", "page"])) + str(j)
+             t.text += ("?" if j == 0 else "&") + f"{key}={{{name}}}"
+             t.vars.append(Var(name, "literal_query", draw(any_value())))
++        if draw(st.booleans()):
++            name = fresh()
++            t.text += f"{{&{name}}}"
++            t.vars.append(Var(name, "continuation", draw(any_value())))
+     return t
+diff --git a/tests/resources/test_literal_query_continuation.py b/tests/resources/test_literal_query_continuation.py
+new file mode 100644
+index 0000000000..2e8dff5e64
+--- /dev/null
++++ b/tests/resources/test_literal_query_continuation.py
+@@ -0,0 +1,282 @@
++import pytest
++
++from fastmcp import Client, FastMCP
++from fastmcp.exceptions import MCPError
++from fastmcp.resources.template import (
++    expand_uri_template,
++    forward_uri,
++    match_uri_template,
++)
++from fastmcp.server import create_proxy
++
++
++def test_match_literal_query_with_continuation_params():
++    template = "search://items?fixed=1{&limit,offset}"
++    assert match_uri_template("search://items?fixed=1", template) == {}
++    assert match_uri_template("search://items?fixed=1&limit=10", template) == {
++        "limit": "10"
++    }
++    assert match_uri_template(
++        "search://items?fixed=1&limit=10&offset=20", template
++    ) == {"limit": "10", "offset": "20"}
++    assert match_uri_template(
++        "search://items?fixed=1&offset=20&limit=10", template
++    ) == {"limit": "10", "offset": "20"}
++    assert match_uri_template("search://items?fixed=10", template) is None
++    assert match_uri_template("search://items?fixed=2&limit=10", template) is None
++
++
++def test_match_literal_query_continuation_rejects_undeclared_keys():
++    template = "search://items?fixed=1{&limit}"
++    assert match_uri_template("search://items?fixed=1&view=full", template) is None
++    assert (
++        match_uri_template("search://items?fixed=1&limit=10&view=full", template)
++        is None
++    )
++    assert (
++        match_uri_template("search://items?fixed=1&view=full&limit=10", template)
++        is None
++    )
++    assert match_uri_template("search://items?fixed=1&", template) is None
++    assert match_uri_template("search://items?fixed=1&limit=10&", template) is None
++
++
++def test_match_literal_query_continuation_before_literal_suffix_and_fragment():
++    ordered = "search://ordered?fixed=1{&limit}&format=json"
++    assert match_uri_template("search://ordered?fixed=1&format=json", ordered) == {}
++    assert match_uri_template(
++        "search://ordered?fixed=1&limit=10&format=json", ordered
++    ) == {"limit": "10"}
++    assert (
++        expand_uri_template(ordered, {"limit": 10})
++        == "search://ordered?fixed=1&limit=10&format=json"
++    )
++    assert expand_uri_template(ordered, {}) == "search://ordered?fixed=1&format=json"
++    assert (
++        match_uri_template("search://ordered?fixed=1&view=full&format=json", ordered)
++        is None
++    )
++    assert (
++        match_uri_template(
++            "search://ordered?fixed=1&limit=10&view=full&format=json", ordered
++        )
++        is None
++    )
++    assert (
++        match_uri_template("search://ordered?fixed=1&format=json&limit=10", ordered)
++        is None
++    )
++
++    fragmented = "search://items?fixed=1{&limit}#summary"
++    assert match_uri_template("search://items?fixed=1#summary", fragmented) == {}
++    assert match_uri_template(
++        "search://items?fixed=1&limit=10#summary", fragmented
++    ) == {"limit": "10"}
++    assert (
++        expand_uri_template(fragmented, {"limit": 10})
++        == "search://items?fixed=1&limit=10#summary"
++    )
++    assert expand_uri_template(fragmented, {}) == "search://items?fixed=1#summary"
++    assert (
++        match_uri_template("search://items?fixed=1&view=full#summary", fragmented)
++        is None
++    )
++    assert (
++        match_uri_template("search://items?fixed=1&limit=10#other", fragmented) is None
++    )
++
++
++def test_match_literal_query_multiple_continuations_and_fragment_stripping():
++    template = "search://items?fixed=1{&limit}&format=json{&offset}#summary"
++    assert match_uri_template(
++        "search://items?fixed=1&limit=10&format=json&offset=20#summary", template
++    ) == {"limit": "10", "offset": "20"}
++    assert (
++        match_uri_template("search://items?fixed=1&format=json#summary", template) == {}
++    )
++    assert (
++        match_uri_template(
++            "search://items?fixed=1&offset=20&format=json&limit=10#summary", template
++        )
++        is None
++    )
++    # Templates without a literal `#` continue to ignore client fragments.
++    assert match_uri_template(
++        "search://items?fixed=1&limit=10#ignored", "search://items?fixed=1{&limit}"
++    ) == {"limit": "10"}
++    # Literal fragments containing `?` after `#` continue to round-trip and match.
++    frag_q = "test://items/{id}#section?view={view}"
++    expanded_frag_q = expand_uri_template(frag_q, {"id": "42", "view": "full"})
++    assert expanded_frag_q == "test://items/42#section?view=full"
++    assert match_uri_template(expanded_frag_q, frag_q) == {
++        "id": "42",
++        "view": "full",
++    }
++
++
++def test_match_literal_query_placeholder_with_continuation_and_round_trip():
++    template = "search://items?q={q}{&limit,offset}"
++    expanded = expand_uri_template(template, {"q": "hello/world", "limit": "10"})
++    assert expanded == "search://items?q=hello%2Fworld&limit=10"
++    assert match_uri_template(expanded, template) == {
++        "q": "hello/world",
++        "limit": "10",
++    }
++    assert match_uri_template("search://items?q=hello", template) == {"q": "hello"}
++
++
++def test_match_literal_query_with_exploded_continuation():
++    template = "search://items?fixed=1{&tags*}&format=json"
++    assert match_uri_template(
++        "search://items?fixed=1&tags=a%2Cb&tags=c%2Bd&tags=e%26f&format=json",
++        template,
++    ) == {"tags": ["a,b", "c+d", "e&f"]}
++
++
++def test_literal_query_without_continuation_still_rejects_extra_params():
++    template = "search://items?q={q}"
++    assert match_uri_template("search://items?q=hello", template) == {"q": "hello"}
++    assert match_uri_template("search://items?q=hello&extra=1", template) is None
++
++
++def test_forward_uri_preserves_continuation_in_original_position():
++    trailing = "search://items?q={q}{&limit}"
++    assert (
++        forward_uri(trailing, {"q": "hello"}, "search://sub/items?q=hello&limit=10")
++        == "search://items?q=hello&limit=10"
++    )
++    assert (
++        forward_uri(trailing, {"q": "hello"}, "search://sub/items?q=hello")
++        == "search://items?q=hello"
++    )
++
++    ordered = "search://ordered?fixed=1{&tags*}&format=json"
++    assert (
++        forward_uri(
++            ordered,
++            {"tags": ["a,b", "c+d", "e&f"]},
++            "search://sub/ordered?fixed=1&tags=a%2Cb&tags=c%2Bd&tags=e%26f&format=json",
++        )
++        == "search://ordered?fixed=1&tags=a%2Cb&tags=c%2Bd&tags=e%26f&format=json"
++    )
++    assert (
++        forward_uri(ordered, {}, "search://sub/ordered?fixed=1&format=json")
++        == "search://ordered?fixed=1&format=json"
++    )
++
++    fragmented = "search://items?fixed=1{&limit}#summary"
++    assert (
++        forward_uri(
++            fragmented,
++            {"limit": "10"},
++            "search://sub/items?fixed=1&limit=10#summary",
++        )
++        == "search://items?fixed=1&limit=10#summary"
++    )
++    assert (
++        forward_uri(fragmented, {}, "search://sub/items?fixed=1#summary")
++        == "search://items?fixed=1#summary"
++    )
++
++    # Non-exploded comma-joined lists must retain raw %2C separators byte-for-byte.
++    csv_list = "search://items?fixed=1{&tags}&format=json"
++    assert (
++        forward_uri(
++            csv_list,
++            {"tags": ["a,b", "c"]},
++            "search://sub/items?fixed=1&tags=a%2Cb,c&format=json",
++        )
++        == "search://items?fixed=1&tags=a%2Cb,c&format=json"
++    )
++
++
++@pytest.mark.parametrize("via", ["direct", "mount", "proxy"])
++async def test_client_reads_literal_query_continuation_templates(via: str):
++    sub = FastMCP("sub")
++
++    @sub.resource("search://items?fixed=1{&limit}")
++    def search_fixed(limit: int = 5) -> str:
++        return f"limit={limit}"
++
++    @sub.resource("search://items?q={q}{&limit}")
++    def search_q(q: str, limit: int = 5) -> str:
++        return f"q={q} limit={limit}"
++
++    @sub.resource("search://ordered?fixed=1{&limit}&format=json")
++    def search_ordered(limit: int = 5) -> str:
++        return f"ordered={limit}"
++
++    @sub.resource("search://summary?fixed=1{&limit}#summary")
++    def search_summary(limit: int = 5) -> str:
++        return f"summary={limit}"
++
++    @sub.resource("search://tags?fixed=1{&tags*}&format=json")
++    def search_tags(tags: list[str] | None = None) -> str:
++        return f"tags={tags!r}"
++
++    prefix = ""
++    if via == "direct":
++        server = sub
++    elif via == "mount":
++        server = FastMCP("parent")
++        server.mount(sub, "sub")
++        prefix = "sub/"
++    else:
++        server = create_proxy(sub)
++
++    async with Client(server) as client:
++        res1 = await client.read_resource(f"search://{prefix}items?fixed=1&limit=10")
++        assert res1[0].text == "limit=10"
++
++        res2 = await client.read_resource(f"search://{prefix}items?q=hello&limit=10")
++        assert res2[0].text == "q=hello limit=10"
++
++        res3 = await client.read_resource(f"search://{prefix}items?q=hello")
++        assert res3[0].text == "q=hello limit=5"
++
++        # Undeclared keys must be rejected even when declared keys are present or omitted.
++        for bad_uri in (
++            f"search://{prefix}items?fixed=2&limit=10",
++            f"search://{prefix}items?fixed=1&view=full",
++            f"search://{prefix}items?fixed=1&limit=10&view=full",
++            f"search://{prefix}ordered?fixed=1&view=full&format=json",
++            f"search://{prefix}summary?fixed=1&view=full#summary",
++        ):
++            with pytest.raises(MCPError):
++                await client.read_resource(bad_uri)
++
++        # Mid-query continuation before trailing literal query parameter.
++        ordered_with = await client.read_resource(
++            f"search://{prefix}ordered?fixed=1&limit=10&format=json"
++        )
++        assert ordered_with[0].text == "ordered=10"
++        ordered_omitted = await client.read_resource(
++            f"search://{prefix}ordered?fixed=1&format=json"
++        )
++        assert ordered_omitted[0].text == "ordered=5"
++
++        # Continuation before literal fragment.
++        summary_with = await client.read_resource(
++            f"search://{prefix}summary?fixed=1&limit=10#summary"
++        )
++        assert summary_with[0].text == "summary=10"
++        summary_omitted = await client.read_resource(
++            f"search://{prefix}summary?fixed=1#summary"
++        )
++        assert summary_omitted[0].text == "summary=5"
++
++        # Exploded continuation with escaped commas, plus signs, and ampersands before suffix.
++        tags_res = await client.read_resource(
++            f"search://{prefix}tags?fixed=1&tags=a%2Cb&tags=c%2Bd&tags=e%26f&format=json"
++        )
++        assert tags_res[0].text == "tags=['a,b', 'c+d', 'e&f']"
++
++
++def test_literal_query_continuation_with_repeated_parameter():
++    template = "search://items?q={q}&again={q}{&limit}"
++    assert match_uri_template("search://items?q=a&again=a&limit=5", template) == {
++        "q": "a",
++        "limit": "5",
++    }
++    assert match_uri_template("search://items?q=a&again=a", template) == {"q": "a"}
++    assert match_uri_template("search://items?q=a&again=b&limit=5", template) is None

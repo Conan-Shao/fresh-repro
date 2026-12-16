@@ -1,0 +1,83 @@
+diff --git a/pydantic-core/Cargo.lock b/pydantic-core/Cargo.lock
+index 27fffd64013..adae0d2f7d7 100644
+--- a/pydantic-core/Cargo.lock
++++ b/pydantic-core/Cargo.lock
+@@ -636,9 +636,9 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
+ 
+ [[package]]
+ name = "speedate"
+-version = "0.18.0"
++version = "0.19.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "da8f8c5f7f7ea2811a17f99bca4fec7f9ef0b0734713a5cbfc9baee203eba8eb"
++checksum = "ff3a59773888073dec25915e17f7474a4516723bd2433035c8e3c0b8681bf621"
+ dependencies = [
+  "arrayvec",
+  "lexical-parse-float",
+diff --git a/pydantic-core/Cargo.toml b/pydantic-core/Cargo.toml
+index 13dcaea10af..b77af4c494d 100644
+--- a/pydantic-core/Cargo.toml
++++ b/pydantic-core/Cargo.toml
+@@ -35,7 +35,7 @@ strum_macros = "0.28"
+ serde_json = { version = "1.0.151", features = ["arbitrary_precision"] }
+ enum_dispatch = "0.3.13"
+ serde = { version = "1.0.229", features = ["derive"] }
+-speedate = "0.18.0"
++speedate = "0.19.0"
+ smallvec = "1.16.2"
+ ahash = "0.8.12"
+ url = "2.5.8"
+diff --git a/tests/types/test_datetime.py b/tests/types/test_datetime.py
+index 077ad65995c..79823e41223 100644
+--- a/tests/types/test_datetime.py
++++ b/tests/types/test_datetime.py
+@@ -1,4 +1,4 @@
+-from datetime import UTC, date, datetime
++from datetime import UTC, date, datetime, timedelta, timezone
+ from decimal import Decimal
+ from typing import Annotated
+ 
+@@ -85,3 +85,16 @@ def test_strict_datetime():
+             'input': '2017-05-05T10:10:10',
+         }
+     ]
++
++
++def test_datetime_utc_offset_with_seconds() -> None:
++    """https://github.com/pydantic/pydantic/issues/14431"""
++    ta = TypeAdapter(datetime)
++    dt = datetime(1960, 6, 1, 12, tzinfo=timezone(-timedelta(minutes=44, seconds=30)))
++
++    assert ta.dump_python(dt, mode='json') == '1960-06-01T12:00:00-00:44:30'
++    assert ta.dump_json(dt) == b'"1960-06-01T12:00:00-00:44:30"'
++
++    for validated in (ta.validate_json(ta.dump_json(dt)), ta.validate_python(dt.isoformat())):
++        assert validated == dt
++        assert validated.utcoffset() == dt.utcoffset()
+diff --git a/tests/types/test_time.py b/tests/types/test_time.py
+index 54b521d4e7c..5cc8ce5824d 100644
+--- a/tests/types/test_time.py
++++ b/tests/types/test_time.py
+@@ -1,4 +1,4 @@
+-from datetime import UTC, time
++from datetime import UTC, time, timedelta, timezone
+ from decimal import Decimal
+ from typing import Annotated
+ 
+@@ -66,3 +66,16 @@ def test_strict_time():
+             'input': '10:10:10',
+         }
+     ]
++
++
++def test_time_utc_offset_with_seconds() -> None:
++    """https://github.com/pydantic/pydantic/issues/14431"""
++    ta = TypeAdapter(time)
++    t = time(12, tzinfo=timezone(timedelta(minutes=19, seconds=32)))
++
++    assert ta.dump_python(t, mode='json') == '12:00:00+00:19:32'
++    assert ta.dump_json(t) == b'"12:00:00+00:19:32"'
++
++    for validated in (ta.validate_json(ta.dump_json(t)), ta.validate_python(t.isoformat())):
++        assert validated == t
++        assert validated.utcoffset() == t.utcoffset()

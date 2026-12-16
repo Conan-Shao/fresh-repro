@@ -1,0 +1,103 @@
+diff --git a/docs/cli/generate-cli.mdx b/docs/cli/generate-cli.mdx
+index 4ad9fb2b5b..9d527bfa32 100644
+--- a/docs/cli/generate-cli.mdx
++++ b/docs/cli/generate-cli.mdx
+@@ -63,6 +63,8 @@ Beyond tool commands, the script includes generic MCP operations — `list-tools
+ 
+ ## Parameter Handling
+ 
++Parameter names are sanitized into CLI flags. Names containing only underscores or characters outside ASCII letters and digits (such as `城市`) use `--arg`. Colliding flags receive distinct spellings, shown in `--help` and the generated `SKILL.md`; calls still send the original parameter names to the server.
++
+ Parameters are mapped based on their JSON Schema type:
+ 
+ **Simple types** (`string`, `integer`, `number`, `boolean`) become typed flags, as does an optional string such as `str | None`:
+diff --git a/fastmcp_slim/fastmcp/cli/generate.py b/fastmcp_slim/fastmcp/cli/generate.py
+index ed79404643..c87bb140a7 100644
+--- a/fastmcp_slim/fastmcp/cli/generate.py
++++ b/fastmcp_slim/fastmcp/cli/generate.py
+@@ -224,6 +224,10 @@ def serialize_transport(
+ def _to_python_identifier(name: str) -> str:
+     """Sanitize a string into a valid Python identifier."""
+     safe = re.sub(r"[^a-zA-Z0-9_]", "_", name)
++    # Underscores alone become an empty option name in cyclopts. Use the
++    # documented flag fallback for the Python parameter as well.
++    if safe and not safe.strip("_"):
++        safe = "arg"
+     if safe and safe[0].isdigit():
+         safe = f"_{safe}"
+     safe = safe or "_unnamed"
+diff --git a/loq.toml b/loq.toml
+index 9115d5b809..6df8857155 100644
+--- a/loq.toml
++++ b/loq.toml
+@@ -6,6 +6,10 @@ respect_gitignore = true
+ 
+ exclude = ["**/uv.lock", ".git/**", "docs/**", "ts/**", "package-lock.json"]
+ 
++[[rules]]
++path = "fastmcp_slim/fastmcp/cli/generate.py"
++max_lines = 1048
++
+ [[rules]]
+ path = "fastmcp_slim/fastmcp/server/context.py"
+ max_lines = 1404
+diff --git a/tests/cli/test_generate_cli_arguments.py b/tests/cli/test_generate_cli_arguments.py
+index cce8424919..46bc9b4b90 100644
+--- a/tests/cli/test_generate_cli_arguments.py
++++ b/tests/cli/test_generate_cli_arguments.py
+@@ -28,6 +28,55 @@ async def generated_cli(server: FastMCP) -> dict[str, Any]:
+     return namespace
+ 
+ 
++@pytest.mark.parametrize("parameter_name", ["城市", "___", "☀"])
++async def test_parameter_without_ascii_letters_or_digits_uses_fallback(
++    parameter_name: str,
++) -> None:
++    server = FastMCP("Fallback names")
++    received: list[str] = []
++
++    @server.tool
++    def echo(value: str = Field(alias=parameter_name)) -> None:
++        received.append(value)
++
++    async with Client(server) as client:
++        tools = await client.list_tools()
++    assert "--arg" in generate_skill_content("fallback", "cli.py", tools)
++
++    namespace = await generated_cli(server)
++    await namespace["app"].run_async(
++        ["call-tool", "echo", "--arg", "Paris"], result_action="return_value"
++    )
++
++    assert received == ["Paris"]
++
++
++async def test_fallback_parameter_flags_do_not_collide() -> None:
++    server = FastMCP("Fallback names")
++    received: list[tuple[str, str, str]] = []
++
++    @server.tool
++    def echo(城市: str, 温度: str, arg: str) -> None:
++        received.append((城市, 温度, arg))
++
++    namespace = await generated_cli(server)
++    await namespace["app"].run_async(
++        [
++            "call-tool",
++            "echo",
++            "--arg",
++            "Paris",
++            "--arg-2",
++            "warm",
++            "--arg-3",
++            "original",
++        ],
++        result_action="return_value",
++    )
++
++    assert received == [("Paris", "warm", "original")]
++
++
+ @pytest.mark.parametrize(
+     ("value", "expected"),
+     [("null", None), ("{}", {}), ('{"name":"Alice"}', {"name": "Alice"})],

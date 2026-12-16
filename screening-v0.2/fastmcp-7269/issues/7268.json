@@ -1,0 +1,42 @@
+{
+ "number": 7268,
+ "title": "MCPConfig ignores `type` on remote server entries, so `\"type\": \"sse\"` connects over Streamable HTTP",
+ "body": "### What happened?\n\nClaude Code (`.mcp.json`) and VS Code (`mcp.json`) name a remote server's transport in a `type` field. `MCPConfig` loads such an entry but ignores `type` and infers the transport from the URL, so `{\"type\": \"sse\", \"url\": \"https://mcp.example.com/events\"}` is connected over Streamable HTTP, and `{\"type\": \"http\", \"url\": \"https://mcp.example.com/sse\"}` over SSE. The client then fails to connect to a server that only speaks the transport the config names.\n\nI expected `type` to select the transport when `transport` is not set. `fastmcp discover` already reads it that way for the same files (`_normalize_server_entry` in `cli/discovery.py`), and stdio entries accept `\"type\": \"stdio\"`, but `Client(config)` and `MCPConfig.from_file` do not.\n\n### Example Code\n\n```Python\nfrom fastmcp import Client\n\n# Remote server entries as Claude Code and VS Code write them.\nconfig = {\n    \"mcpServers\": {\n        \"events\": {\"type\": \"sse\", \"url\": \"https://mcp.example.com/events\"},\n        \"api\": {\"type\": \"http\", \"url\": \"https://mcp.example.com/sse\"},\n    }\n}\n\nfor name, server in config[\"mcpServers\"].items():\n    client = Client({\"mcpServers\": {name: server}})\n    print(name, server[\"type\"], \"->\", type(client.transport.transport).__name__)\n```\n\nOutput on `main`:\n\n```\nevents sse -> StreamableHttpTransport\napi http -> SSETransport\n```\n\n### Version Information\n\n```Text\nFastMCP version:   main at b141a8d (also 4.2.8)\nMCP version:       2.3.0\nPython version:    3.12.7\nPlatform:          macOS-26.7.3-arm64-arm-64bit\n```\n\nI have a fix with regression tests here: https://github.com/PrefectHQ/fastmcp/compare/main...anh-nguyenn:fastmcp:fix/mcp-config-remote-type\n\nI used an AI coding assistant to help find, reproduce and fix this; I reviewed the change and ran the tests.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/7268",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-12T03:51:06Z"
+}

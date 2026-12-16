@@ -1,0 +1,31 @@
+{
+ "number": 6125,
+ "title": "tools/list fails for the whole server when a tool's root $ref points to a boolean schema",
+ "body": "### What happened?\n\nIf one tool's parameters have a root `$ref` that points at a boolean schema, e.g. `{\"type\": \"object\", \"$ref\": \"#/$defs/Any\", \"$defs\": {\"Any\": true}}`, `tools/list` fails for the whole server with \"Internal server error\", so no tool can be listed. The server logs an `AssertionError` from `dereference_refs` (`assert isinstance(merged, dict)`). The same happens through `create_proxy` with a backend that has `dereference_schemas=False`.\n\n`true` is a valid JSON Schema, so I expected the tool to be listed (or, at worst, only that tool to be affected).\n\nFound with an automated property-based tester. This report was written with AI assistance.\n\n### Example Code\n\n```Python\nimport asyncio\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.tools import Tool\n\n\nclass AnyArgs(Tool):\n    async def run(self, arguments):\n        return \"ok\"\n\n\nmcp = FastMCP()\nmcp.add_tool(\n    AnyArgs(\n        name=\"anything\",\n        parameters={\"type\": \"object\", \"$ref\": \"#/$defs/Any\", \"$defs\": {\"Any\": True}},\n    )\n)\n\n\n@mcp.tool\ndef ping() -> str:\n    return \"pong\"\n\n\nasync def demo():\n    async with Client(mcp) as client:\n        tools = await client.list_tools()\n        print([t.name for t in tools])\n\n\nif __name__ == \"__main__\":\n    asyncio.run(demo())\n```\n\nOutput:\n\n```\nmcp.shared.exceptions.MCPError: Internal server error\n(server log: AssertionError at 'assert isinstance(merged, dict)' in dereference_refs)\n```\n\n### Version Information\n\n```Text\nFastMCP version:   4.1.4 (also reproduces on main at 92c4c8d7)\nMCP version:       2.3.0\nPython version:    3.12.15\nPlatform:          macOS-26.7-arm64\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6125",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11760309236,
+   "node_id": "LA_kwDONWxnec8AAAACvPgT9A",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/high-priority",
+   "name": "high-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-28T05:31:06Z"
+}

@@ -1,0 +1,31 @@
+{
+ "number": 6478,
+ "title": "AggregateProvider.get_tasks() skips the aggregate's own transforms",
+ "body": "### What happened?\n\n`AggregateProvider.get_tasks()` returns its children's task-eligible components without applying the aggregate's own transforms. With `aggregate.add_transform(Namespace(\"math\"))`, discovery dispatches `tool:math_square@`, but the component is registered with Docket as `tool:square@`. Synchronous calls work; running the tool as a background task fails with `KeyError: 'tool:math_square@'`.\n\nThis is the gap #5114 / #5117 fixed for `LocalProvider`. `Provider.get_tasks`, `_WrappedProvider`, `FastMCPProvider`, `FastMCP` and (since #5117) `LocalProvider` all apply their own transforms to task components. `AggregateProvider` is the remaining one.\n\n### Example Code\n\n```python\nimport asyncio\n\nfrom fastmcp import FastMCP\nfrom fastmcp.server.providers import LocalProvider\nfrom fastmcp.server.providers.aggregate import AggregateProvider\nfrom fastmcp.server.transforms import Namespace\n\n\nasync def main():\n    local = LocalProvider()\n\n    @local.tool(task=True)\n    async def square(n: int) -> int:\n        return n * n\n\n    aggregate = AggregateProvider([local])\n    aggregate.add_transform(Namespace(\"math\"))\n    mcp = FastMCP(\"demo\", providers=[aggregate])\n\n    tool = await mcp.get_tool(\"math_square\")\n    print(\"get_tool('math_square').key =\", tool.key)\n    print(\"get_tasks() keys            =\", [c.key for c in await mcp.get_tasks()])\n\n\nasyncio.run(main())\n```\n\n```\nget_tool('math_square').key = tool:math_square@\nget_tasks() keys            = ['tool:square@']\n```\n\nExpected: `get_tasks()` yields `tool:math_square@`, the key the tool is dispatched under, as with a `LocalProvider`-level transform since #5117.\n\n### Version Information\n\n```Text\nmain at 3083fd50, Python 3.12.14, Windows 11\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6478",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10681511338,
+   "node_id": "LA_kwDONWxnec8AAAACfKrtqg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/tasks",
+   "name": "tasks",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to background tasks, Docket, SEP-1686.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-13T07:44:05Z"
+}

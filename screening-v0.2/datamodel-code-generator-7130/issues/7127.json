@@ -1,0 +1,20 @@
+{
+ "number": 7127,
+ "title": "--watch on the polling path generates twice for one change when late events follow a fingerprint fallback",
+ "body": "Who hits it: users of `--watch` on the polling path (macOS, or a configured directory dependency) when one change\nreaches the poller both as a fingerprint change and as late file events.\n\nWhat happens: on the polling path (`_watch_changes`, `watch.py`), two empty polls whose directory fingerprints changed\nstart a fallback generation with no change set; the poller's deletion events for the same change arrive afterwards and\nstart a second generation. One edit is generated twice.\n\nSeen on main CI (87856fa71, 3.11 on macOS, job 134921234633): in\n`tests/main/test_main_watch.py::test_watch_polling_keeps_scanning_a_configured_directory_that_is_removed_and_recreated`\nthe extra generation consumes a step, so the test's next step writes into the `templates` directory while it is still\nrenamed away (`[Errno 2] No such file or directory: '.../templates/pydantic_v2/.BaseModel.jinja2.pending'`), and the\nrecorded generations are `[True, False, False, True]` instead of `[True, False, True, True]`.\n\nReproduced on main by delivering the event batches two polls late: the same result and error 3 of 3 times; without\nthe delay the test passes 6 of 6.\n\nExpected: one change gives one generation: a batch of events whose change the last generation already saw starts no\nsecond run.\n\nRelated: #6982 (the same test on Windows, a different cause), #6583, #6588.\n",
+ "html_url": "https://github.com/datamodel-code-generator/datamodel-code-generator/issues/7127",
+ "labels": [
+  {
+   "id": 1381673233,
+   "node_id": "MDU6TGFiZWwxMzgxNjczMjMz",
+   "url": "https://api.github.com/repos/datamodel-code-generator/datamodel-code-generator/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-18T16:06:45Z"
+}

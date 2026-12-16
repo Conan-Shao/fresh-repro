@@ -1,0 +1,184 @@
+diff --git a/fastmcp_slim/fastmcp/resources/template.py b/fastmcp_slim/fastmcp/resources/template.py
+index 3bb9cc5c6d..7b7037e933 100644
+--- a/fastmcp_slim/fastmcp/resources/template.py
++++ b/fastmcp_slim/fastmcp/resources/template.py
+@@ -633,6 +633,10 @@ class FunctionResourceTemplate(ResourceTemplate):
+ 
+     fn: SkipJsonSchema[Callable[..., Any]]
+ 
++    # Resolved parameter hints, so string annotations from
++    # `from __future__ import annotations` coerce like real ones in read().
++    _param_hints: dict[str, Any] = PrivateAttr(default_factory=dict)
++
+     async def _read(self, uri: str, params: dict[str, Any]) -> ResourceResult:
+         """Optimized server entry point that skips ephemeral resource creation.
+ 
+@@ -673,7 +677,7 @@ async def read(self, arguments: dict[str, Any]) -> str | bytes | ResourceResult:
+         for param_name, param_value in list(kwargs.items()):
+             if param_name in sig.parameters and isinstance(param_value, str):
+                 param = sig.parameters[param_name]
+-                annotation = param.annotation
++                annotation = self._param_hints.get(param_name, param.annotation)
+ 
+                 if annotation is inspect.Parameter.empty or annotation is str:
+                     continue
+@@ -825,6 +829,27 @@ def from_function(
+         # Validate RFC 6570 query parameters
+         # Query params must be optional (have defaults)
+         list_query_params: set[str] = set()
++        # Resolve the hints rather than reading the raw signature: under
++        # `from __future__ import annotations` every annotation is a string,
++        # and `Annotated[...]` wrappers hide the underlying type.
++        from fastmcp.tools.function_tool import _resolve_param_hints
++
++        # A callable instance is invoked through its `__call__`, so resolve the
++        # hints there; the instance itself carries no parameter annotations.
++        hint_target = fn
++        if not inspect.isroutine(fn) and not isinstance(fn, functools.partial):
++            hint_target = fn.__call__
++        if isinstance(hint_target, staticmethod):
++            hint_target = hint_target.__func__
++
++        try:
++            hints = _resolve_param_hints(hint_target)
++        except NameError:
++            # Pydantic resolves annotations against namespaces this doesn't
++            # see, so a name we can't resolve may still be valid. Fall back
++            # to the raw form rather than failing a working registration.
++            hints = {}
++
+         if query_params:
+             invalid_query_params = query_params - optional_params
+             if invalid_query_params:
+@@ -834,20 +859,6 @@ def from_function(
+ 
+             # A list-typed query parameter reads `{?tags*}` as repeated keys and
+             # `{?tags}` as one comma-joined value (RFC 6570 section 3.2.8).
+-            #
+-            # Resolve the hints rather than reading the raw signature: under
+-            # `from __future__ import annotations` every annotation is a string,
+-            # and `Annotated[...]` wrappers hide the underlying type.
+-            from fastmcp.tools.function_tool import _resolve_param_hints
+-
+-            try:
+-                hints = _resolve_param_hints(fn)
+-            except NameError:
+-                # Pydantic resolves annotations against namespaces this doesn't
+-                # see, so a name we can't resolve may still be valid. Fall back
+-                # to the raw form rather than failing a working registration.
+-                hints = {}
+-
+             exploded = {
+                 p.replace("-", "_") for p in extract_exploded_query_params(uri_template)
+             }
+@@ -935,4 +946,5 @@ def from_function(
+             security=security,
+         )
+         template._list_query_params = frozenset(list_query_params)
++        template._param_hints = hints
+         return template
+diff --git a/tests/resources/test_resource_template_query_params.py b/tests/resources/test_resource_template_query_params.py
+index 198b7511ce..7a919a3a16 100644
+--- a/tests/resources/test_resource_template_query_params.py
++++ b/tests/resources/test_resource_template_query_params.py
+@@ -1,3 +1,5 @@
++from typing import Any
++
+ import pytest
+ 
+ from fastmcp.resources import ResourceTemplate
+@@ -330,6 +332,94 @@ async def test_various_invalid_boolean_values(self, value: str):
+             await resource.read()
+ 
+ 
++class TestPostponedAnnotationCoercion:
++    """Under `from __future__ import annotations` the raw annotations are
++    strings, so coercion must use the resolved hints to apply the same rules."""
++
++    @pytest.fixture
++    def postponed_get_config(self):
++        # Defined by exec so the future import applies only to this function.
++        namespace: dict[str, object] = {}
++        exec(
++            "from __future__ import annotations\n"
++            "def get_config(id: int, enabled: bool = False) -> dict:\n"
++            "    return {'id': id, 'enabled': enabled}\n",
++            namespace,
++        )
++        return namespace["get_config"]
++
++    @pytest.mark.parametrize("value", ["on", "off", "t", "y"])
++    async def test_invalid_boolean_value_raises_error(
++        self, postponed_get_config, value: str
++    ):
++        template = ResourceTemplate.from_function(
++            fn=postponed_get_config, uri_template="config://{id}{?enabled}"
++        )
++
++        with pytest.raises(ValueError, match="Invalid boolean value for enabled"):
++            await template.read({"id": "1", "enabled": value})
++
++    async def test_values_coerce_like_real_annotations(self, postponed_get_config):
++        template = ResourceTemplate.from_function(
++            fn=postponed_get_config, uri_template="config://{id}{?enabled}"
++        )
++
++        assert await template.read({"id": "7", "enabled": "yes"}) == {
++            "id": 7,
++            "enabled": True,
++        }
++        with pytest.raises(ValueError, match="invalid literal for int"):
++            await template.read({"id": "1.0", "enabled": "no"})
++
++
++class TestCallableInstanceAnnotationParity:
++    """A callable instance is invoked through its `__call__`, so its hints must
++    be resolved there too, whether or not annotations are postponed."""
++
++    @pytest.fixture(params=["eager", "postponed"])
++    def config_reader(self, request):
++        # Defined by exec so the future import applies only to this class.
++        future = (
++            "from __future__ import annotations\n"
++            if request.param == "postponed"
++            else ""
++        )
++        namespace: dict[str, Any] = {}
++        exec(
++            future + "class ConfigReader:\n"
++            "    def __call__(self, id: int, enabled: bool = False) -> dict:\n"
++            "        return {'id': id, 'enabled': enabled}\n",
++            namespace,
++        )
++        return namespace["ConfigReader"]()
++
++    @pytest.mark.parametrize("value", ["on", "off", "t", "y"])
++    async def test_invalid_boolean_value_raises_error(self, config_reader, value: str):
++        template = ResourceTemplate.from_function(
++            fn=config_reader,
++            uri_template="config://{id}{?enabled}",
++            name="config",
++        )
++
++        with pytest.raises(ValueError, match="Invalid boolean value for enabled"):
++            await template.read({"id": "1", "enabled": value})
++
++    async def test_values_coerce_and_defaults_apply(self, config_reader):
++        template = ResourceTemplate.from_function(
++            fn=config_reader,
++            uri_template="config://{id}{?enabled}",
++            name="config",
++        )
++
++        assert await template.read({"id": "7", "enabled": "yes"}) == {
++            "id": 7,
++            "enabled": True,
++        }
++        assert await template.read({"id": "7"}) == {"id": 7, "enabled": False}
++        with pytest.raises(ValueError, match="invalid literal for int"):
++            await template.read({"id": "1.0"})
++
++
+ class TestResourceTemplateFieldDefaults:
+     """Test resource templates with Field() defaults."""
+ 

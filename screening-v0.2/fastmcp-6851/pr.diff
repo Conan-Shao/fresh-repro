@@ -1,0 +1,56 @@
+diff --git a/fastmcp_tasks/fastmcp_tasks/context.py b/fastmcp_tasks/fastmcp_tasks/context.py
+index 64d6f474b9..a1a667eb57 100644
+--- a/fastmcp_tasks/fastmcp_tasks/context.py
++++ b/fastmcp_tasks/fastmcp_tasks/context.py
+@@ -13,7 +13,7 @@
+ import weakref
+ from collections import OrderedDict
+ from contextvars import ContextVar
+-from dataclasses import dataclass
++from dataclasses import dataclass, field
+ from typing import TYPE_CHECKING
+ 
+ from fastmcp_tasks.encryption import SnapshotDecryptionError, snapshot_codec
+@@ -163,8 +163,8 @@ class TaskContextSnapshot:
+     Stored as a single Redis key per task, restored once in the worker.
+     """
+ 
+-    access_token_json: str | None = None
+-    http_headers: dict[str, str] | None = None
++    access_token_json: str | None = field(default=None, repr=False)
++    http_headers: dict[str, str] | None = field(default=None, repr=False)
+     origin_request_id: str | None = None
+     session_id: str | None = None
+     owning_tool_name: str | None = None
+diff --git a/tests/tasks/server/test_snapshot_encryption.py b/tests/tasks/server/test_snapshot_encryption.py
+index 0c35b6fe4b..a34ea96558 100644
+--- a/tests/tasks/server/test_snapshot_encryption.py
++++ b/tests/tasks/server/test_snapshot_encryption.py
+@@ -171,6 +171,27 @@ def test_json_round_trip_preserves_every_field(
+             == sensitive_snapshot
+         )
+ 
++    def test_repr_does_not_expose_credentials(
++        self, sensitive_snapshot: TaskContextSnapshot
++    ):
++        """A formatted snapshot must never carry tokens or auth headers into logs."""
++        snapshot_repr = repr(sensitive_snapshot)
++        assert sensitive_snapshot.access_token_json is not None
++        assert "access_token_json" not in snapshot_repr
++        assert sensitive_snapshot.http_headers is not None
++        assert "http_headers" not in snapshot_repr
++        assert sensitive_snapshot.http_headers["authorization"] not in snapshot_repr
++        assert str(sensitive_snapshot.http_headers) not in snapshot_repr
++
++        snapshot_str = str(sensitive_snapshot)
++        assert "access_token_json" not in snapshot_str
++        assert "http_headers" not in snapshot_str
++        assert sensitive_snapshot.http_headers["authorization"] not in snapshot_str
++
++        # Non-sensitive fields should still be present in repr
++        assert "session-1" in snapshot_repr
++        assert "peek" in snapshot_repr
++
+ 
+ async def _read_stored_snapshot(mcp: FastMCP, task_scope: str, task_id: str) -> str:
+     """Return the raw stored value of a task's snapshot key."""

@@ -1,0 +1,8 @@
+{
+ "number": 9353,
+ "title": "Doris: COLLECT_SET(expr, max_size) fails to parse",
+ "body": "Doris's `COLLECT_SET` takes an optional `max_size` argument, but the Doris parser maps it to `exp.ArrayUniqueAgg`, which holds one argument:\n\n```python\nimport sqlglot\n\nsqlglot.parse_one(\"SELECT COLLECT_SET(v, 2) FROM t\", read=\"doris\")\n# ParseError: The number of provided arguments (2) is greater than the maximum number of supported arguments (1). Line 1, Col: 24.\n\nsqlglot.transpile(\"SELECT COLLECT_LIST(v, 2) FROM t\", read=\"doris\", write=\"doris\")\n# ['SELECT COLLECT_LIST(v, 2) FROM t']  (works)\n```\n\n**Expected:** `COLLECT_SET(v, 2)` round-trips with `read=\"doris\", write=\"doris\"`, as `COLLECT_LIST(v, 2)` does. Doris caps the set at `max_size`: `SELECT size(collect_set(v, 2)) FROM (SELECT 1 AS v UNION ALL SELECT 2 UNION ALL SELECT 3) t` returns `2`.\n\nDocs: https://doris.apache.org/docs/sql-manual/sql-functions/aggregate-functions/collect-set\n\nChecked on `main` (240a0f1). I used an LLM (Claude) to help narrow this down and write it up; I checked the reproductions against SQLGlot and Doris myself.\n",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9353",
+ "labels": [],
+ "created_at": "2026-11-25T08:41:01Z"
+}

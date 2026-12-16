@@ -1,0 +1,153 @@
+diff --git a/docs/clients/transports.mdx b/docs/clients/transports.mdx
+index 4fb567b3d1..6f021938b1 100644
+--- a/docs/clients/transports.mdx
++++ b/docs/clients/transports.mdx
+@@ -221,7 +221,7 @@ client = Client(transport)
+ 
+ For anything beyond SSL settings — proxies, mTLS, event hooks — pass an `httpx_client_factory`. The factory receives `headers`, `auth`, and `follow_redirects`, plus `timeout` when the client has one configured (for example `Client(transport, timeout=60)`). Accept `**kwargs` so the factory stays forward-compatible.
+ 
+-When no client timeout is configured, the factory **owns the timeout**: none is passed, and an `httpx2.AsyncClient` built without one uses httpx's 5 second default, which is too short for many MCP tool calls. Set a default with `setdefault`, so an explicit client timeout still wins:
++When no client timeout is configured, the factory **owns the timeout**: none is passed, and an `httpx2.AsyncClient` built without one uses httpx's 5 second default, which is too short for many MCP tool calls. Set a default with `setdefault`, so an explicit client timeout still wins. Leave the read timeout unset: an httpx `ReadTimeout` on a request closes the whole MCP session, so request timeouts belong to the client (`Client(timeout=...)` or a per-call `timeout`):
+ 
+ ```python
+ import httpx2
+@@ -229,7 +229,7 @@ from fastmcp import Client
+ from fastmcp.client.transports import StreamableHttpTransport
+ 
+ def httpx_client_factory(**kwargs):
+-    kwargs.setdefault("timeout", httpx2.Timeout(30.0, read=300.0))
++    kwargs.setdefault("timeout", httpx2.Timeout(30.0, read=None))
+     return httpx2.AsyncClient(verify=False, **kwargs)
+ 
+ transport = StreamableHttpTransport(
+@@ -239,7 +239,7 @@ transport = StreamableHttpTransport(
+ client = Client(transport)
+ ```
+ 
+-These 30s connect / 300s read values match the defaults FastMCP applies when no factory is used.
++This 30s connect timeout with no read limit matches what FastMCP applies when no factory is used.
+ 
+ ### SSE Transport
+ 
+diff --git a/fastmcp_slim/fastmcp/client/transports/http.py b/fastmcp_slim/fastmcp/client/transports/http.py
+index 9947373b25..63f1df9c90 100644
+--- a/fastmcp_slim/fastmcp/client/transports/http.py
++++ b/fastmcp_slim/fastmcp/client/transports/http.py
+@@ -58,7 +58,9 @@ def __init__(
+                 otherwise the factory owns the timeout. An `httpx2.AsyncClient`
+                 built without one uses httpx's 5 second default, so set a default
+                 in the factory, e.g.
+-                `kwargs.setdefault("timeout", httpx2.Timeout(30.0, read=300.0))`.
++                `kwargs.setdefault("timeout", httpx2.Timeout(30.0, read=None))`.
++                Leave the read timeout unset: an httpx ReadTimeout closes the
++                whole session, and the client enforces request timeouts.
+             verify: SSL certificate verification. Accepts False to disable
+                 verification, a path to a CA bundle, or an ssl.SSLContext
+                 for full control. None (default) uses httpx defaults (verification
+@@ -150,7 +152,7 @@ def factory(
+             auth: httpx2.Auth | None = None,
+         ) -> httpx2.AsyncClient:
+             if timeout is None:
+-                timeout = httpx2.Timeout(30.0, read=300.0)
++                timeout = httpx2.Timeout(30.0, read=None)
+             kwargs: dict[str, Any] = {
+                 "follow_redirects": True,
+                 "timeout": timeout,
+@@ -182,15 +184,13 @@ async def connect_session(
+         else:
+             headers = dict(self.headers)
+ 
+-        # Configure timeout if provided, preserving MCP's 30s connect default.
+-        # SDK v2 session read timeouts are float seconds (see SessionKwargs).
+-        # The session enforces request timeouts itself, and a call may carry its
+-        # own, longer timeout, so the HTTP read timeout may only extend MCP's
+-        # 300s default; a shorter client timeout must not cut such a call short.
+-        timeout: httpx2.Timeout | None = None
+-        read_timeout_seconds = session_kwargs.get("read_timeout_seconds")
+-        if read_timeout_seconds is not None:
+-            timeout = httpx2.Timeout(30.0, read=max(300.0, read_timeout_seconds))
++        # Keep MCP's 30s connect default but no HTTP read timeout. The session
++        # enforces the client and per-call timeouts itself; an httpx ReadTimeout
++        # on a POST before the response starts closes the whole session, so any
++        # HTTP read limit either races the session timeout or cuts a longer
++        # per-call timeout short.
++        timeout = httpx2.Timeout(30.0, read=None)
++        client_sets_timeout = session_kwargs.get("read_timeout_seconds") is not None
+ 
+         # Create httpx client from factory or use default with MCP-appropriate
+         # timeouts. Note: create_mcp_http_client enables follow_redirects, but
+@@ -202,7 +202,8 @@ async def connect_session(
+                 headers=headers,
+                 auth=self.auth,
+                 follow_redirects=True,  # type: ignore[call-arg]  # ty:ignore[unknown-argument]
+-                **({"timeout": timeout} if timeout else {}),
++                # A factory owns its timeout unless the client sets one.
++                **({"timeout": timeout} if client_sets_timeout else {}),
+             )
+         elif verify_factory is not None:
+             http_client = verify_factory(
+diff --git a/tests/client/test_streamable_http.py b/tests/client/test_streamable_http.py
+index 3ca2645213..7040d64794 100644
+--- a/tests/client/test_streamable_http.py
++++ b/tests/client/test_streamable_http.py
+@@ -346,9 +346,9 @@ async def test_timeout_tool_call_overrides_client_timeout(
+ async def test_factory_owned_timeout_is_preserved(
+     streamable_http_server: ASGIServer, mode: str, client_timeout: float | None
+ ):
+-    """A factory's own timeout stands when the client sets none, and an
+-    explicit client timeout is still forwarded to the factory, extending
+-    but never shortening MCP's 300s read default."""
++    """A factory's own timeout stands when the client sets none. An explicit
++    client timeout is forwarded with no HTTP read limit, since the session
++    enforces it."""
+     created: list[httpx2.AsyncClient] = []
+ 
+     def factory(**kwargs: Any) -> httpx2.AsyncClient:
+@@ -367,7 +367,46 @@ def factory(**kwargs: Any) -> httpx2.AsyncClient:
+     expected = (
+         httpx2.Timeout(0.15)
+         if client_timeout is None
+-        else httpx2.Timeout(30.0, read=max(300.0, client_timeout))
++        else httpx2.Timeout(30.0, read=None)
+     )
+     assert created
+     assert all(client.timeout == expected for client in created)
++
++
++@pytest.mark.parametrize("client_timeout", [None, 0.25, 300, 400])
++async def test_built_in_http_client_has_no_read_timeout(
++    streamable_http_server: ASGIServer,
++    monkeypatch: pytest.MonkeyPatch,
++    client_timeout: float | None,
++):
++    """An httpx ReadTimeout on a POST closes the session, so the client FastMCP
++    builds leaves request timeouts to the session: a client timeout of 300s or
++    more no longer races the HTTP read limit, and a longer per-call timeout is
++    not cut short at 300s."""
++    import fastmcp.client.transports.http as http_module
++
++    created: list[httpx2.AsyncClient] = []
++
++    # Route the built-in client to the in-process app, keeping its timeout.
++    def in_process(**kwargs: Any) -> httpx2.AsyncClient:
++        http_client = streamable_http_server.http_client(
++            follow_redirects=True, **kwargs
++        )
++        created.append(http_client)
++        return http_client
++
++    monkeypatch.setattr(http_module, "create_mcp_http_client", in_process)
++    transport = StreamableHttpTransport(streamable_http_server.url)
++    async with Client(transport, timeout=client_timeout) as client:
++        await client.list_tools()
++
++    assert created
++    assert all(c.timeout == httpx2.Timeout(30.0, read=None) for c in created)
++
++
++def test_verify_client_has_no_read_timeout():
++    """The `verify=` client follows the same rule as the default one."""
++    transport = StreamableHttpTransport("https://example.com/mcp", verify=False)
++    factory = transport._make_verify_factory()
++    assert factory is not None
++    assert factory().timeout == httpx2.Timeout(30.0, read=None)

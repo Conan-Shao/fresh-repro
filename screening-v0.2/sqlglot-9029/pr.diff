@@ -1,0 +1,111 @@
+diff --git a/sqlglot/generator.py b/sqlglot/generator.py
+index 850dee20e8..530fd5291a 100644
+--- a/sqlglot/generator.py
++++ b/sqlglot/generator.py
+@@ -372,6 +372,12 @@ class Generator:
+     # Whether top-k distance/similarity joins are supported
+     SUPPORTS_NEAREST_JOIN = False
+ 
++    # Whether MATCH_CONDITION in ASOF joins is supported
++    SUPPORTS_MATCH_CONDITION = False
++
++    # Whether ASOF JOIN MATCH_CONDITION should be folded into the ON clause
++    MATCH_CONDITION_IN_ON = False
++
+     # Whether table hints should be generated
+     TABLE_HINTS = True
+ 
+@@ -3025,6 +3031,17 @@ def prior_sql(self, expression: exp.Prior) -> str:
+         return f"PRIOR {self.sql(expression, 'this')}"
+ 
+     def join_sql(self, expression: exp.Join, join_op: str | None = None) -> str:
++        if (
++            match_condition := expression.args.get("match_condition")
++        ) and not self.SUPPORTS_MATCH_CONDITION:
++            if self.MATCH_CONDITION_IN_ON and not expression.args.get("using"):
++                expression = expression.on(match_condition)
++                expression.set("match_condition", None)
++                # Snowflake ASOF joins preserve unmatched left rows.
++                expression.set("side", "LEFT")
++            else:
++                self.unsupported("MATCH_CONDITION is not supported")
++
+         if not self.SEMI_ANTI_JOIN_WITH_SIDE and expression.kind in ("SEMI", "ANTI"):
+             side = None
+         else:
+diff --git a/sqlglot/generators/clickhouse.py b/sqlglot/generators/clickhouse.py
+index d18c945988..028b216c03 100644
+--- a/sqlglot/generators/clickhouse.py
++++ b/sqlglot/generators/clickhouse.py
+@@ -186,6 +186,7 @@ class ClickHouseGenerator(generator.Generator):
+     SUPPORTS_TO_NUMBER = False
+     JOIN_HINTS = False
+     TABLE_HINTS = False
++    MATCH_CONDITION_IN_ON = True
+     GROUPINGS_SEP = ""
+     SET_OP_MODIFIERS = False
+     SET_OP_LIMITS = True
+diff --git a/sqlglot/generators/duckdb.py b/sqlglot/generators/duckdb.py
+index f26d95f839..02664243f5 100644
+--- a/sqlglot/generators/duckdb.py
++++ b/sqlglot/generators/duckdb.py
+@@ -1598,6 +1598,7 @@ class DuckDBGenerator(generator.Generator):
+     QUERY_HINTS = False
+     LIMIT_FETCH = "LIMIT"
+     SUPPORTS_NEAREST_JOIN = True
++    MATCH_CONDITION_IN_ON = True
+     STRUCT_DELIMITER = ("(", ")")
+     RENAME_TABLE_WITH_DB = False
+     NVL2_SUPPORTED = False
+diff --git a/sqlglot/generators/snowflake.py b/sqlglot/generators/snowflake.py
+index 4d788221aa..d38bddd87a 100644
+--- a/sqlglot/generators/snowflake.py
++++ b/sqlglot/generators/snowflake.py
+@@ -403,6 +403,7 @@ class SnowflakeGenerator(generator.Generator):
+ 
+     IS_BOOL_ALLOWED = False
+     DIRECTED_JOINS = True
++    SUPPORTS_MATCH_CONDITION = True
+     SUPPORTS_UESCAPE = False
+     TRY_SUPPORTED = False
+ 
+diff --git a/tests/dialects/test_snowflake.py b/tests/dialects/test_snowflake.py
+index f3c07a6167..6ad9abf0f9 100644
+--- a/tests/dialects/test_snowflake.py
++++ b/tests/dialects/test_snowflake.py
+@@ -13,6 +13,35 @@ class TestSnowflake(Validator):
+     maxDiff = None
+     dialect = "snowflake"
+ 
++    def test_asof_join(self):
++        for op in (">", ">=", "<", "<="):
++            with self.subTest(op=op):
++                self.validate_all(
++                    f"SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.ts {op} u.ts) ON t.id = u.id AND t.category = u.category",
++                    write={
++                        "snowflake": f"SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.ts {op} u.ts) ON t.id = u.id AND t.category = u.category",
++                        "duckdb": f"SELECT * FROM t ASOF LEFT JOIN u ON (t.id = u.id AND t.category = u.category) AND t.ts {op} u.ts",
++                        "clickhouse": f"SELECT * FROM t ASOF LEFT JOIN u ON (t.id = u.id AND t.category = u.category) AND t.ts {op} u.ts",
++                        "postgres": UnsupportedError,
++                    },
++                )
++
++        self.validate_all(
++            "SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.ts >= u.ts)",
++            write={
++                "snowflake": "SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.ts >= u.ts)",
++                "duckdb": "SELECT * FROM t ASOF LEFT JOIN u ON t.ts >= u.ts",
++            },
++        )
++        self.validate_all(
++            "SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.ts >= u.ts) USING (id)",
++            write={
++                "snowflake": "SELECT * FROM t ASOF JOIN u MATCH_CONDITION (t.ts >= u.ts) USING (id)",
++                "duckdb": UnsupportedError,
++                "clickhouse": UnsupportedError,
++            },
++        )
++
+     def test_base64_alphabet(self):
+         self.validate_all(
+             "SELECT BASE64_ENCODE(TO_BINARY('FBFF', 'HEX'), 0, '/+=')",

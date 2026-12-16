@@ -1,0 +1,199 @@
+diff --git a/src/datamodel_code_generator/__init__.py b/src/datamodel_code_generator/__init__.py
+index c79246ff27..3948f6408a 100644
+--- a/src/datamodel_code_generator/__init__.py
++++ b/src/datamodel_code_generator/__init__.py
+@@ -514,6 +514,10 @@ class _StructuredOutputUnavailableError(Error):
+     """Raised when the installed Pydantic is too old for the payload models of the JSON output of the CLI."""
+ 
+ 
++class _InvalidConfigTomlError(Error, ValueError):
++    """Raised for a configuration file that is not valid TOML: a configuration error, and the ``ValueError`` it was."""
++
++
+ def _written_paths(
+     output: Path | None, model_metadata: Path | None, lockfile: Path | None
+ ) -> tuple[tuple[str, Path | None], ...]:
+diff --git a/src/datamodel_code_generator/__main__.py b/src/datamodel_code_generator/__main__.py
+index cead9acab2..5f259af0bd 100644
+--- a/src/datamodel_code_generator/__main__.py
++++ b/src/datamodel_code_generator/__main__.py
+@@ -831,7 +831,7 @@ def _record_raw_batch_watch_dependencies(args: Namespace, dependencies: WatchDep
+     """Keep the latest invalid batch plan observable until it can be replanned."""
+     try:
+         project_config = _find_datamodel_codegen_project_config_with_path(Path.cwd())
+-    except (OSError, ValueError):
++    except (Error, OSError):
+         return
+     if project_config is None:
+         return
+diff --git a/src/datamodel_code_generator/_project_config.py b/src/datamodel_code_generator/_project_config.py
+index 352ae5ca46..b1f0f28eea 100644
+--- a/src/datamodel_code_generator/_project_config.py
++++ b/src/datamodel_code_generator/_project_config.py
+@@ -16,7 +16,7 @@
+ )
+ from datamodel_code_generator._option_names import FIELD_ALIASES, GENERATE_FIELD_NAMES, field_name
+ from datamodel_code_generator._paths import resolved
+-from datamodel_code_generator.util import load_toml
++from datamodel_code_generator.util import _load_config_toml
+ 
+ if TYPE_CHECKING:
+     from datamodel_code_generator.config import GenerateConfig
+@@ -92,7 +92,7 @@ def _find_datamodel_codegen_project_config_with_path(source: Path) -> tuple[Path
+     while current_path != current_path.parent:
+         pyproject_path = current_path / "pyproject.toml"
+         if pyproject_path.is_file():
+-            pyproject_toml = load_toml(pyproject_path)
++            pyproject_toml = _load_config_toml(pyproject_path)
+             tool_config = pyproject_toml.get("tool", {}).get("datamodel-codegen")
+             if isinstance(tool_config, Mapping):
+                 return pyproject_path, tool_config
+diff --git a/src/datamodel_code_generator/format.py b/src/datamodel_code_generator/format.py
+index ccae0a0415..f7d375ed54 100644
+--- a/src/datamodel_code_generator/format.py
++++ b/src/datamodel_code_generator/format.py
+@@ -29,7 +29,7 @@
+ from datamodel_code_generator._module_paths import is_below_name, is_within_name
+ from datamodel_code_generator.deprecations import warn_deprecated, warn_legacy_dependency
+ from datamodel_code_generator.python_literal import stable_repr
+-from datamodel_code_generator.util import load_toml
++from datamodel_code_generator.util import _load_config_toml
+ 
+ if TYPE_CHECKING:
+     from collections.abc import Generator, Iterable, Sequence
+@@ -443,10 +443,19 @@ def unsupported_black_message(python_version: PythonVersion) -> str:
+ 
+ 
+ def black_find_project_root(sources: Sequence[Path]) -> Path:
+-    """Find the project root directory for black configuration."""
++    """Find the project root directory for black configuration; an invalid pyproject.toml raises ``Error``."""
+     from black import find_project_root as _find_project_root  # noqa: PLC0415
+ 
+-    project_root = _find_project_root(tuple(str(s) for s in sources))
++    try:
++        project_root = _find_project_root(tuple(str(s) for s in sources))
++    except ValueError:
++        # Black (24.2.0 and later) parses each pyproject.toml on its way up without naming it; reading them again in
++        # the same order raises the error of the first invalid one, which names it, and reads no file past it.
++        start = sources[0].resolve()
++        for directory in (start, *start.parents):
++            if (path := directory / "pyproject.toml").is_file():
++                _load_config_toml(path)
++        raise  # pragma: no cover - only a file made valid between Black's read and this one
+     if isinstance(project_root, tuple):
+         # Black types the root as optional for sources without a common parent; one source always has one.
+         return cast("Path", project_root[0])
+@@ -556,7 +565,7 @@ def __init__(  # noqa: PLR0912, PLR0913, PLR0914, PLR0915, PLR0917
+                 builtin_format_line_length, _builtin_formatter_global("_is_valid_builtin_line_length")
+             )
+             builtin_tool_config = _builtin_formatter_attr("_load_builtin_tool_config")(
+-                settings_path, _builtin_formatter_global("_find_pyproject_toml"), load_toml
++                settings_path, _builtin_formatter_global("_find_pyproject_toml"), _load_config_toml
+             )
+ 
+         self.builtin_line_length = (
+@@ -595,7 +604,7 @@ def __init__(  # noqa: PLR0912, PLR0913, PLR0914, PLR0915, PLR0917
+             root = black_find_project_root((settings_path,))
+             path = root / "pyproject.toml"
+             if path.is_file():
+-                pyproject_toml = load_toml(path)
++                pyproject_toml = _load_config_toml(path)
+                 config = pyproject_toml.get("tool", {}).get("black", {})
+             else:
+                 config = {}
+diff --git a/src/datamodel_code_generator/util.py b/src/datamodel_code_generator/util.py
+index c19339fb61..fe372c2a0c 100644
+--- a/src/datamodel_code_generator/util.py
++++ b/src/datamodel_code_generator/util.py
+@@ -49,6 +49,22 @@ def load_toml(path: Path) -> dict[str, Any]:
+     return deepcopy(_parse_toml(path.read_bytes()))
+ 
+ 
++def _load_config_toml(path: Path) -> dict[str, Any]:
++    """Load a configuration file as ``load_toml`` does, raising an ``Error`` that names it where it is not valid TOML.
++
++    A file that is not valid TOML (``TOMLDecodeError``) or not UTF-8 (``UnicodeDecodeError``), both ``ValueError``,
++    is reported as an invalid configuration (#6844). The error is a ``ValueError`` as well, so a caller of
++    ``load_pyproject_config`` catches it as before. ``load_toml`` keeps raising them as it did for its callers.
++    """
++    try:
++        return load_toml(path)
++    except ValueError as exc:
++        from datamodel_code_generator import _InvalidConfigTomlError  # noqa: PLC0415
++
++        msg = f"Invalid TOML in {path}: {exc}"
++        raise _InvalidConfigTomlError(msg) from exc
++
++
+ def _find_pyproject_toml(settings_path: Path) -> Path | None:
+     """Return the nearest pyproject.toml in ``settings_path`` or one of its parents."""
+     for path in (settings_path, *settings_path.parents):
+diff --git a/tests/test_main_kr.py b/tests/test_main_kr.py
+index b222cc8442..2e2220203e 100644
+--- a/tests/test_main_kr.py
++++ b/tests/test_main_kr.py
+@@ -1516,6 +1516,52 @@ def test_pyproject_profile_not_found(tmp_path: Path, capsys: pytest.CaptureFixtu
+         assert_error_message(capsys, "Profile 'nonexistent' not found in pyproject.toml")
+ 
+ 
++# Black 24.2.0 (its changelog, "Configuration") looks for the project root past a pyproject.toml without [tool.black].
++BLACK_SEARCHES_PAST_PYPROJECT_WITHOUT_BLACK_TABLE = version.parse(black.__version__) >= version.parse("24.2.0")
++BLACK_ARGS = ["--input", "schema.json", "--ignore-pyproject", "--formatters", "black"]
++
++
++@pytest.mark.parametrize(
++    ("args", "project_dir"),
++    [
++        pytest.param(["--input", "schema.json"], ".", id="project-configuration"),
++        pytest.param(BLACK_ARGS, ".", id="black"),
++        pytest.param(
++            BLACK_ARGS,
++            "sub/inner",
++            id="black-ancestor",
++            marks=pytest.mark.skipif(
++                not BLACK_SEARCHES_PAST_PYPROJECT_WITHOUT_BLACK_TABLE,
++                reason="Installed black stops at a pyproject.toml without [tool.black]",
++            ),
++        ),
++        pytest.param(["--all-jobs"], ".", id="jobs"),
++    ],
++)
++def test_invalid_pyproject_toml_is_a_configuration_error(
++    args: list[str], project_dir: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
++) -> None:
++    """Report a pyproject.toml that is not valid TOML as an error naming the file, wherever the run reads it."""
++    (tmp_path / "pyproject.toml").write_text(
++        '[tool.datamodel-codegen]\ninput = "schema.json\noutput = "model.py"\n', encoding="utf-8"
++    )
++    (tmp_path / "sub" / "inner").mkdir(parents=True)
++    (tmp_path / "sub" / "pyproject.toml").write_text("[tool.other]\nkey = 1\n", encoding="utf-8")
++    (tmp_path / project_dir / "schema.json").write_text(
++        '{"type": "object", "properties": {"name": {"type": "string"}}}'
++    )
++
++    with chdir(tmp_path / project_dir):
++        run_main_with_args(
++            args,
++            expected_exit=Exit.ERROR,
++            capsys=capsys,
++            expected_stderr_contains="pyproject.toml: Illegal character '\\n' (at line 2, column 21)",
++        )
++
++    _assert_file_does_not_exist(tmp_path / "model.py")
++
++
+ @freeze_time("2019-07-26")
+ def test_ignore_pyproject_option(output_file: Path, tmp_path: Path) -> None:
+     """Test --ignore-pyproject ignores pyproject.toml configuration."""
+@@ -2203,6 +2249,11 @@ def fail_project_lookup(_path: Path) -> tuple[Path, dict[str, object]]:
+     assert_error_message(capsys, "Job 'models' must be a table")
+     assert invalid_job_dependencies.includes(pyproject_path)
+ 
++    pyproject_path.write_text('[tool.datamodel-codegen.jobs]\nmodels = "invalid\n', encoding="utf-8")
++    with chdir(tmp_path):
++        assert main_module._main(["--all-jobs"], start_watch=False, dependencies=WatchDependencies()) is Exit.ERROR
++    assert_error_message(capsys, "pyproject.toml: Illegal character")
++
+ 
+ @pytest.mark.parametrize(
+     "command_option",

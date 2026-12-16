@@ -1,0 +1,46 @@
+diff --git a/sqlglot/generators/postgres.py b/sqlglot/generators/postgres.py
+index 9c3cfac744..a014af0609 100644
+--- a/sqlglot/generators/postgres.py
++++ b/sqlglot/generators/postgres.py
+@@ -542,6 +542,20 @@ def bytestring_sql(self, expression: exp.ByteString) -> str:
+             exp.Literal.string("hex"),
+         )
+ 
++    def encode_sql(self, expression: exp.Encode) -> str:
++        charset = expression.args.get("charset")
++        # PostgreSQL ENCODE takes a binary output format. CONVERT_TO encodes text as bytes.
++        if charset and charset.is_string and charset.name.lower() in ("utf-8", "utf8"):
++            return self.func("CONVERT_TO", expression.this, charset)
++        return self.function_fallback_sql(expression)
++
++    def hex_sql(self, expression: exp.Hex) -> str:
++        self._warn_unsupported_arg(expression, "case")
++        digest = expression.this.unnest()
++        if isinstance(digest, exp.MD5Digest) and not digest.expressions:
++            return self.func("UPPER", self.func("MD5", digest.this))
++        return super().hex_sql(expression)
++
+     def jsonobjectagg_sql(self, expression: exp.JSONObjectAgg) -> str:
+         args = expression.expressions
+         pair = args[0] if len(args) == 1 else None
+diff --git a/tests/dialects/test_postgres.py b/tests/dialects/test_postgres.py
+index a37dedb90f..47b02d6e8e 100644
+--- a/tests/dialects/test_postgres.py
++++ b/tests/dialects/test_postgres.py
+@@ -82,6 +82,16 @@ def test_convert(self):
+             annotate_types(expression, dialect="postgres").type, exp.DataType.build("VARBINARY")
+         )
+ 
++    def test_hex_md5_digest(self):
++        self.validate_all(
++            "SELECT UPPER(MD5(CONVERT_TO(x, 'utf-8'))) FROM t",
++            read={"trino": "SELECT TO_HEX(MD5(TO_UTF8(x))) FROM t"},
++        )
++        self.validate_all(
++            "SELECT UPPER(MD5(b)) FROM t",
++            read={"trino": "SELECT TO_HEX(MD5(b)) FROM t"},
++        )
++
+     def test_generate_series_steps(self):
+         for sql in (
+             "SELECT COUNT(*) FROM GENERATE_SERIES(1, 3, '1')",

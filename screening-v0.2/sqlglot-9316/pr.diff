@@ -1,0 +1,133 @@
+diff --git a/sqlglot/generators/sqlite.py b/sqlglot/generators/sqlite.py
+index 6b390245bf..fc574e2a47 100644
+--- a/sqlglot/generators/sqlite.py
++++ b/sqlglot/generators/sqlite.py
+@@ -353,6 +353,17 @@ def _date_delta_sql(self, expression: exp.Expr, base: exp.Expr, modifier: exp.Ex
+         if unit_name == "WEEK":
+             modifier = modifier * 7
+             unit = exp.var("DAY")
++        elif unit_name == "QUARTER":
++            modifier = modifier * 3
++            unit = exp.var("MONTH")
++
++        floor = None
++        if unit_name in ("MONTH", "QUARTER", "YEAR"):
++            # SQLite otherwise rolls overflowing days into the following month.
++            if self.dialect.version >= (3, 46):
++                floor = "'floor'"
++            else:
++                self.unsupported("Clamping month-end interval arithmetic requires SQLite 3.46+")
+ 
+         # DATE + INTERVAL can return DATE or TIMESTAMP depending on the source dialect.
+         if expression.is_type(exp.DType.DATE, exp.DType.DATE32):
+@@ -375,16 +386,14 @@ def _date_delta_sql(self, expression: exp.Expr, base: exp.Expr, modifier: exp.Ex
+             and not isinstance(modifier, exp.Literal)
+             and not (isinstance(modifier, exp.Neg) and modifier.this.is_number)
+         ):
+-            return self.func(
+-                func,
+-                base,
+-                exp.DPipe(
+-                    this=exp.paren(modifier),
+-                    expression=exp.Literal.string(f" {unit.name}"),
+-                ),
++            modifier = exp.DPipe(
++                this=exp.paren(modifier),
++                expression=exp.Literal.string(f" {unit.name}"),
+             )
+-        value = modifier.name if modifier.is_string else self.sql(modifier)
+-        return self.func(func, base, exp.Literal.string(f"{value} {unit.name}" if unit else value))
++        else:
++            value = modifier.name if modifier.is_string else self.sql(modifier)
++            modifier = exp.Literal.string(f"{value} {unit.name}" if unit else value)
++        return self.func(func, base, modifier, floor)
+ 
+     # SQLite has no INTERVAL type, so `x +/- INTERVAL n unit` uses date modifiers.
+     # Intervals without a unit (e.g. Postgres INTERVAL '1 day 2 hours') are left as is.
+diff --git a/tests/dialects/test_sqlite.py b/tests/dialects/test_sqlite.py
+index 7d99788e0c..6109bbed33 100644
+--- a/tests/dialects/test_sqlite.py
++++ b/tests/dialects/test_sqlite.py
+@@ -475,12 +475,54 @@ def test_interval_arithmetic_execution(self):
+             ):
+                 with self.subTest(sql=sql):
+                     generated = annotate_types(parse_one(sql, read=read), dialect=read).sql(
+-                        "sqlite"
++                        f"sqlite, version={sqlite3.sqlite_version}"
+                     )
+                     self.assertEqual([(expected,)], connection.execute(generated).fetchall())
+         finally:
+             connection.close()
+ 
++    @unittest.skipIf(sqlite3.sqlite_version_info < (3, 46), "Requires SQLite's floor modifier")
++    def test_month_end_interval_arithmetic(self):
++        with closing(sqlite3.connect(":memory:")) as connection:
++            for read, sql, expected in (
++                (
++                    "postgres",
++                    "SELECT DATE '2024-01-31' + INTERVAL '1 month'",
++                    "2024-02-29 00:00:00",
++                ),
++                (
++                    "postgres",
++                    "SELECT DATE '2024-02-29' + INTERVAL '1 year'",
++                    "2025-02-28 00:00:00",
++                ),
++                (
++                    "postgres",
++                    "SELECT INTERVAL '2 months' + TIMESTAMP '2023-12-31 12:34:56'",
++                    "2024-02-29 12:34:56",
++                ),
++                ("mysql", "SELECT DATE_ADD(DATE '2024-01-31', INTERVAL 1 QUARTER)", "2024-04-30"),
++                (
++                    "mysql",
++                    "SELECT DATE_SUB(t.d, INTERVAL t.n QUARTER) "
++                    "FROM (SELECT DATE '2024-05-31' AS d, 1 AS n) AS t",
++                    "2024-02-29",
++                ),
++            ):
++                with self.subTest(sql=sql):
++                    generated = annotate_types(parse_one(sql, read=read), dialect=read).sql(
++                        "sqlite"
++                    )
++                    self.assertEqual(connection.execute(generated).fetchone(), (expected,))
++
++    def test_month_end_interval_before_sqlite_3_46(self):
++        expression = parse_one("SELECT d - INTERVAL 1 MONTH FROM t", read="mysql")
++        with self.assertRaises(UnsupportedError):
++            expression.sql("sqlite, version=3.45", unsupported_level=ErrorLevel.RAISE)
++        self.assertEqual(
++            expression.sql("sqlite, version=3.45", unsupported_level=ErrorLevel.IGNORE),
++            "SELECT DATE(d, '-1 MONTH') FROM t",
++        )
++
+     def test_date_add_sub_day_units_retain_time(self):
+         connection = sqlite3.connect(":memory:")
+         try:
+@@ -889,7 +931,7 @@ def test_sqlite(self):
+             },
+         )
+         self.validate_all(
+-            "SELECT DATE(d, (-n) || ' MONTH') FROM t",
++            "SELECT DATE(d, (-n) || ' MONTH', 'floor') FROM t",
+             read={
+                 "duckdb": "SELECT DATE_ADD(d, INTERVAL (-n) MONTH) FROM t",
+             },
+@@ -901,7 +943,7 @@ def test_sqlite(self):
+             },
+         )
+         self.validate_all(
+-            "SELECT DATE(d, '-1 MONTH') FROM t",
++            "SELECT DATE(d, '-1 MONTH', 'floor') FROM t",
+             read={
+                 "bigquery": "SELECT DATE_SUB(d, INTERVAL 1 MONTH) FROM t",
+                 "mysql": "SELECT DATE_SUB(d, INTERVAL 1 MONTH) FROM t",
+@@ -981,7 +1023,7 @@ def test_sqlite(self):
+             },
+         )
+         self.validate_all(
+-            "SELECT DATE(d, '-1 MONTH') FROM t",
++            "SELECT DATE(d, '-1 MONTH', 'floor') FROM t",
+             read={"mysql": "SELECT d - INTERVAL 1 MONTH FROM t"},
+         )
+         self.validate_all(

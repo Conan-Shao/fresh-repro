@@ -1,0 +1,90 @@
+diff --git a/sqlglot/dialects/exasol.py b/sqlglot/dialects/exasol.py
+index 0f6299911c..aef60abbfa 100644
+--- a/sqlglot/dialects/exasol.py
++++ b/sqlglot/dialects/exasol.py
+@@ -58,6 +58,7 @@ class Tokenizer(tokens.Tokenizer):
+             # https://docs.exasol.com/db/latest/sql_references/functions/alphabeticallistfunctions/if.htm
+             "ENDIF": TokenType.END,
+             "LONG VARCHAR": TokenType.TEXT,
++            "HASHTYPE": TokenType.HASHTYPE,
+             "REGEXP_LIKE": TokenType.RLIKE,
+             "SEPARATOR": TokenType.SEPARATOR,
+             "SYSTIMESTAMP": TokenType.SYSTIMESTAMP,
+diff --git a/sqlglot/expressions/datatypes.py b/sqlglot/expressions/datatypes.py
+index 269743844b..7ae880a0d3 100644
+--- a/sqlglot/expressions/datatypes.py
++++ b/sqlglot/expressions/datatypes.py
+@@ -74,6 +74,7 @@ class DType(AutoName):
+     GEOGRAPHY = auto()
+     GEOGRAPHYPOINT = auto()
+     GEOMETRY = auto()
++    HASHTYPE = auto()
+     POINT = auto()
+     RING = auto()
+     LINESTRING = auto()
+diff --git a/sqlglot/generators/exasol.py b/sqlglot/generators/exasol.py
+index 25d27098ff..9dce36069a 100644
+--- a/sqlglot/generators/exasol.py
++++ b/sqlglot/generators/exasol.py
+@@ -266,6 +266,7 @@ def _group_by_all(expression: exp.Expr) -> exp.Expr:
+ 
+ 
+ class ExasolGenerator(generator.Generator):
++    DATA_TYPE_SPECIFIERS_ALLOWED = True
+     SELECT_KINDS = ()
+     TRY_SUPPORTED = False
+     SUPPORTS_UESCAPE = False
+diff --git a/sqlglot/parser.py b/sqlglot/parser.py
+index 5591736db4..a79170d558 100644
+--- a/sqlglot/parser.py
++++ b/sqlglot/parser.py
+@@ -621,6 +621,7 @@ class Parser:
+         TokenType.GEOGRAPHY,
+         TokenType.GEOGRAPHYPOINT,
+         TokenType.GEOMETRY,
++        TokenType.HASHTYPE,
+         TokenType.POINT,
+         TokenType.RING,
+         TokenType.LINESTRING,
+diff --git a/sqlglot/tokenizer_core.py b/sqlglot/tokenizer_core.py
+index b5f0828934..869cab4c45 100644
+--- a/sqlglot/tokenizer_core.py
++++ b/sqlglot/tokenizer_core.py
+@@ -195,6 +195,7 @@ class TokenType(IntEnum):
+     GEOGRAPHYPOINT = auto()
+     NULLABLE = auto()
+     GEOMETRY = auto()
++    HASHTYPE = auto()
+     POINT = auto()
+     RING = auto()
+     LINESTRING = auto()
+diff --git a/tests/dialects/test_exasol.py b/tests/dialects/test_exasol.py
+index 4409d21c7b..553f020091 100644
+--- a/tests/dialects/test_exasol.py
++++ b/tests/dialects/test_exasol.py
+@@ -137,6 +137,25 @@ def test_type_mappings(self):
+             "CAST(x AS TIMESTAMP WITH LOCAL TIME ZONE)",
+         )
+ 
++    def test_hashtype(self):
++        for data_type in (
++            "HASHTYPE",
++            "HASHTYPE(1 BYTE)",
++            "HASHTYPE(16 BYTE)",
++            "HASHTYPE(1024 BYTE)",
++            "HASHTYPE(8 BIT)",
++            "HASHTYPE(128 BIT)",
++            "HASHTYPE(8192 BIT)",
++        ):
++            with self.subTest(data_type=data_type):
++                expression = self.validate_identity(f"SELECT CAST(NULL AS {data_type}) AS h")
++                self.assertEqual(expression.find(exp.DataType).this, exp.DType.HASHTYPE)
++
++    def test_create_table_hashtype(self):
++        self.validate_identity(
++            "CREATE TABLE t (h1 HASHTYPE, h2 HASHTYPE(16 BYTE), h3 HASHTYPE(128 BIT))"
++        )
++
+     def test_mod(self):
+         self.validate_all(
+             "SELECT MOD(x, 10)",

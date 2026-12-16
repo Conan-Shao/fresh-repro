@@ -1,0 +1,20 @@
+{
+ "number": 6672,
+ "title": "MCPMixin @mcp_resource rejects security= on templated URIs",
+ "body": "### What happened?\n\n`@mcp.resource` accepts `security=` on a templated resource, but the `MCPMixin` decorator `@mcp_resource` rejects the same argument with a `TypeError` as soon as the class is defined. So a mixin can't give a templated resource its own path-security policy (`security=None` or `ResourceSecurity(exempt_params=...)`).\n\nI expected `@mcp_resource` to accept `security` on a templated URI and apply it, as `@mcp.resource` does.\n\n### Example Code\n\n```Python\nfrom fastmcp import FastMCP\nfrom fastmcp.contrib.mcp_mixin import MCPMixin, mcp_resource\n\nmcp = FastMCP()\n\n\n# Works: the server decorator accepts security= on a templated resource\n@mcp.resource(\"file:///direct/{path*}\", security=None)\ndef read_direct(path: str) -> str:\n    return path\n\n\n# Fails: the mixin decorator rejects the same argument\nclass Files(MCPMixin):\n    @mcp_resource(\"file:///mixin/{path*}\", security=None)\n    def read(self, path: str) -> str:\n        return path\n\n\nFiles().register_resources(mcp)\n\n# TypeError: mcp_resource() got unexpected keyword argument(s): ['security']. Valid keyword arguments are: ['annotations', 'auth', 'description', 'icons', 'meta', 'mime_type', 'name', 'tags', 'title', 'version']\n```\n\n### Version Information\n\n```Text\nFastMCP version:                                                           4.2.4\nMCP version:                                                               2.3.0\nPython version:                                                           3.14.5\nPlatform:                                    macOS-26.7.1-arm64-arm-64bit-Mach-O\n\nAlso reproduces on main (12a2db1c).\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6672",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-22T07:32:32Z"
+}

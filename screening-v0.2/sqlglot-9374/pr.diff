@@ -1,0 +1,78 @@
+diff --git a/sqlglot/generators/databricks.py b/sqlglot/generators/databricks.py
+index 5bda0f3f1f..25044c0734 100644
+--- a/sqlglot/generators/databricks.py
++++ b/sqlglot/generators/databricks.py
+@@ -33,6 +33,7 @@ class DatabricksGenerator(SparkGenerator):
+     MERGE_SCHEMA_EVOLUTION_MIN_VERSION = (15, 2)
+     ORDERED_PERCENTILE_MIN_VERSIONS = {exp.PercentileCont: (10, 4), exp.PercentileDisc: (11, 3)}
+     LISTAGG_MIN_VERSION = (16, 4)
++    RESERVED_KEYWORDS = SparkGenerator.RESERVED_KEYWORDS | {"current_path"}
+ 
+     # Known limitation: with no partition keys to order by, CUME_DIST() OVER () becomes
+     # CUME_DIST() OVER (ORDER BY NULL), which Databricks still rejects with
+@@ -51,6 +52,7 @@ class DatabricksGenerator(SparkGenerator):
+         k: v
+         for k, v in {
+             **SparkGenerator.TRANSFORMS,
++            exp.CurrentPath: lambda *_: "CURRENT_PATH",
+             exp.CurrentVersion: lambda *_: "CURRENT_VERSION()",
+             exp.DateAdd: date_delta_sql("DATEADD"),
+             exp.DateDiff: date_delta_sql("DATEDIFF"),
+diff --git a/sqlglot/parsers/databricks.py b/sqlglot/parsers/databricks.py
+index 7c2fc2cae9..ce1edf6b3a 100644
+--- a/sqlglot/parsers/databricks.py
++++ b/sqlglot/parsers/databricks.py
+@@ -33,7 +33,12 @@ class DatabricksParser(SparkParser):
+ 
+     NO_PAREN_FUNCTION_PARSERS = {
+         **SparkParser.NO_PAREN_FUNCTION_PARSERS,
+-        "CURDATE": lambda self: self._parse_curdate(),
++        "CURDATE": lambda self: self.expression(
++            self._parse_wrapped(exp.CurrentDate, optional=True)
++        ),
++        "CURRENT_PATH": lambda self: self.expression(
++            self._parse_wrapped(exp.CurrentPath, optional=True)
++        ),
+     }
+ 
+     FUNCTION_PARSERS = {
+@@ -88,12 +93,6 @@ def _parse_optimize(self) -> exp.Optimize | exp.Command:
+         command.set("this", start.text.upper())
+         return self.expression(command)
+ 
+-    def _parse_curdate(self) -> exp.CurrentDate:
+-        # CURDATE, an alias for CURRENT_DATE, has optional parentheses
+-        if self._match(TokenType.L_PAREN):
+-            self._match_r_paren()
+-        return self.expression(exp.CurrentDate())
+-
+     def _parse_primary_key_part(self) -> exp.Expr | None:
+         this = super()._parse_primary_key_part()
+         if this and self._match_text_seq("TIMESERIES"):
+diff --git a/tests/dialects/test_databricks.py b/tests/dialects/test_databricks.py
+index 19c2f1e476..7811c28b91 100644
+--- a/tests/dialects/test_databricks.py
++++ b/tests/dialects/test_databricks.py
+@@ -6,6 +6,22 @@
+ class TestDatabricks(Validator):
+     dialect = "databricks"
+ 
++    def test_current_path(self):
++        query = self.validate_identity(
++            "SELECT CuRrEnT_PaTh, CURRENT_PATH()", "SELECT CURRENT_PATH, CURRENT_PATH"
++        )
++        for function in query.selects:
++            function.assert_is(exp.CurrentPath)
++        self.validate_all(
++            "SELECT `current_path`, t.`current_path` FROM (SELECT 42 AS `current_path`) AS t",
++            read={
++                "postgres": "SELECT current_path, t.current_path FROM (SELECT 42 AS current_path) AS t"
++            },
++            write={
++                "postgres": 'SELECT "current_path", t."current_path" FROM (SELECT 42 AS "current_path") AS t'
++            },
++        )
++
+     def test_unnest(self):
+         self.validate_all(
+             "SELECT b.name, t.id FROM a CROSS JOIN LATERAL EXPLODE(a.ids) AS t(id) "

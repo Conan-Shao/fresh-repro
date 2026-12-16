@@ -1,0 +1,55 @@
+diff --git a/fastmcp_slim/fastmcp/client/transports/config.py b/fastmcp_slim/fastmcp/client/transports/config.py
+index dec9c2461f..021989aede 100644
+--- a/fastmcp_slim/fastmcp/client/transports/config.py
++++ b/fastmcp_slim/fastmcp/client/transports/config.py
+@@ -127,6 +127,12 @@ def legacy_only(self) -> bool:  # ty:ignore[incompatible-property-override]
+             return self.transport.legacy_only
+         return self._resolved_legacy_only
+ 
++    def get_session_id(self) -> str | None:
++        """Return the single server's session ID; a composite has none."""
++        if len(self.config.mcpServers) == 1:
++            return self.transport.get_session_id()
++        return None
++
+     @contextlib.asynccontextmanager
+     async def connect_session(
+         self,
+diff --git a/tests/client/transports/test_transports.py b/tests/client/transports/test_transports.py
+index 4d5a423fdf..1f1ac4e40e 100644
+--- a/tests/client/transports/test_transports.py
++++ b/tests/client/transports/test_transports.py
+@@ -13,6 +13,7 @@
+ from fastmcp.client.auth.oauth import OAuth
+ from fastmcp.client.transports import (
+     ClientTransport,
++    MCPConfigTransport,
+     SSETransport,
+     StreamableHttpTransport,
+ )
+@@ -406,3 +407,25 @@ def test_warns_when_both_factory_and_verify_provided_sse(self):
+                 httpx_client_factory=factory,
+                 verify=False,
+             )
++
++
++def test_single_server_config_transport_reports_inner_session_id(monkeypatch):
++    transport = MCPConfigTransport(
++        {"mcpServers": {"only": {"url": "http://localhost:8000/mcp"}}}
++    )
++    monkeypatch.setattr(transport.transport, "get_session_id", lambda: "abc123")
++
++    assert transport.get_session_id() == "abc123"
++
++
++def test_multi_server_config_transport_has_no_session_id():
++    transport = MCPConfigTransport(
++        {
++            "mcpServers": {
++                "a": {"url": "http://localhost:8000/mcp"},
++                "b": {"url": "http://localhost:8001/mcp"},
++            }
++        }
++    )
++
++    assert transport.get_session_id() is None

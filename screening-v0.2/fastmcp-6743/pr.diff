@@ -1,0 +1,46 @@
+diff --git a/fastmcp_slim/fastmcp/cli/apps_dev.py b/fastmcp_slim/fastmcp/cli/apps_dev.py
+index e620710fd9..4f68fd033f 100644
+--- a/fastmcp_slim/fastmcp/cli/apps_dev.py
++++ b/fastmcp_slim/fastmcp/cli/apps_dev.py
+@@ -1576,6 +1576,10 @@ async def _stream_and_cleanup(resp: httpx2.Response) -> Any:
+                 status_code=503,
+                 media_type="application/json",
+             )
++        except BaseException:
++            # No streaming response took ownership of the client.
++            await client.aclose()
++            raise
+ 
+     async def api_logs(request: Request) -> Response:
+         """Return message log entries since a given id."""
+diff --git a/tests/cli/test_apps_dev_server.py b/tests/cli/test_apps_dev_server.py
+index b3dbe69a8d..176fc32c4b 100644
+--- a/tests/cli/test_apps_dev_server.py
++++ b/tests/cli/test_apps_dev_server.py
+@@ -662,6 +662,26 @@ def client_factory(**kwargs: Any) -> httpx2.AsyncClient:
+             "frame-ancestors 'none'; sandbox allow-scripts allow-forms"
+         )
+ 
++    def test_proxy_closes_client_when_send_fails(self, monkeypatch: pytest.MonkeyPatch):
++        original_client = httpx2.AsyncClient
++        created: list[httpx2.AsyncClient] = []
++
++        def backend(request: httpx2.Request) -> httpx2.Response:
++            raise RuntimeError("non-connect send failure")
++
++        def client_factory(**kwargs: Any) -> httpx2.AsyncClient:
++            client = original_client(transport=httpx2.MockTransport(backend), **kwargs)
++            created.append(client)
++            return client
++
++        monkeypatch.setattr(apps_dev.httpx2, "AsyncClient", client_factory)
++
++        client = build_client(session=True)
++        with pytest.raises(RuntimeError, match="non-connect send failure"):
++            client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
++
++        assert [c.is_closed for c in created] == [True]
++
+ 
+ class TestPickerForm:
+     @pytest.mark.parametrize(

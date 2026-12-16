@@ -1,0 +1,53 @@
+{
+ "number": 6295,
+ "title": "Redirect URI helpers accept raw-string URIs that resolve to a different host or path (backslash, trailing space/C0, IPv4 shorthand, percent-encoded or IDNA hosts)",
+ "body": "### What happened?\n\nThe public helpers in `fastmcp.server.auth.redirect_validation` accept `str | AnyUrl`. When given a plain string, `validate_redirect_uri` (and `matches_allowed_pattern`) and `is_redirect_uri_allowed_for_application_type` return `True` for URIs that a URL parser following the WHATWG rules reads differently. Examples: `https://evil.com\\.example.com/cb` passes the pattern `https://*.example.com/*`, `https://app.example.com/cb/..\\steal` passes `https://app.example.com/cb/*`, `http://evil.com\\.localhost/cb` passes as a loopback URI for a native client, and `https://127.1/cb` passes as a non-loopback URI for a web client. Passing the same URIs as `AnyUrl` gives `False` for all of them. `AnyUrl` normalizes them first (`\\` becomes `/`, `..` is resolved, `127.1` becomes `127.0.0.1`, trailing control characters are removed), the same way the WHATWG URL Standard that browsers follow reads them.\n\nI expected the string form to give the same result as the `AnyUrl` form. The built-in OAuthProxy DCR and authorize paths pass `AnyUrl` and reject all of these URIs (I checked over HTTP), so this only affects code that calls the helpers with strings. `CIMDFetcher.validate_redirect_uri(doc, redirect_uri: str)` also takes a string.\n\nFound with an automated property-based tester. This report was written with AI assistance.\n\n### Example Code\n\n```Python\nfrom pydantic import AnyUrl\n\nfrom fastmcp.server.auth.redirect_validation import (\n    is_redirect_uri_allowed_for_application_type,\n    validate_redirect_uri,\n)\n\n# validate_redirect_uri: (uri, allowed pattern)\nfor uri, pattern in [\n    (\"https://evil.com\\\\.example.com/cb\", \"https://*.example.com/*\"),\n    (\"https://app.example.com/cb/..\\\\steal\", \"https://app.example.com/cb/*\"),\n    (\"https://app.example.com/cb/.. \", \"https://app.example.com/cb/*\"),\n]:\n    print(f\"{uri!r:40} str={validate_redirect_uri(uri, [pattern])!s:5} \"\n          f\"AnyUrl={validate_redirect_uri(AnyUrl(uri), [pattern])!s:5} AnyUrl(uri)={AnyUrl(uri)}\")\n\n# is_redirect_uri_allowed_for_application_type: (uri, application_type)\nfor uri, app_type in [\n    (\"http://evil.com\\\\.localhost/cb\", \"native\"),\n    (\"https://127.1/cb\", \"web\"),\n    (\"https://loc%61lhost/cb\", \"web\"),\n    (\"https://a。localhost/cb\", \"web\"),\n    (\"https://localhost\\x00\", \"web\"),\n]:\n    print(f\"{app_type:6} {uri!r:33} str={is_redirect_uri_allowed_for_application_type(uri, app_type)!s:5} \"\n          f\"AnyUrl={is_redirect_uri_allowed_for_application_type(AnyUrl(uri), app_type)!s:5} AnyUrl(uri)={AnyUrl(uri)}\")\n```\n\nOutput:\n\n```\n'https://evil.com\\\\.example.com/cb'      str=True  AnyUrl=False AnyUrl(uri)=https://evil.com/.example.com/cb\n'https://app.example.com/cb/..\\\\steal'   str=True  AnyUrl=False AnyUrl(uri)=https://app.example.com/steal\n'https://app.example.com/cb/.. '         str=True  AnyUrl=False AnyUrl(uri)=https://app.example.com/\nnative 'http://evil.com\\\\.localhost/cb'  str=True  AnyUrl=False AnyUrl(uri)=http://evil.com/.localhost/cb\nweb    'https://127.1/cb'                str=True  AnyUrl=False AnyUrl(uri)=https://127.0.0.1/cb\nweb    'https://loc%61lhost/cb'          str=True  AnyUrl=False AnyUrl(uri)=https://localhost/cb\nweb    'https://a。localhost/cb'          str=True  AnyUrl=False AnyUrl(uri)=https://a.localhost/cb\nweb    'https://localhost\\x00'           str=True  AnyUrl=False AnyUrl(uri)=https://localhost/\n```\n\n### Version Information\n\n```Text\nFastMCP version:   4.1.6 (also reproduces on main at f32d524c)\nMCP version:       2.3.0\nPython version:    3.12.15\nPlatform:          macOS-26.7-arm64\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6295",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10434063695,
+   "node_id": "LA_kwDONWxnec8AAAACbestTw",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/security",
+   "name": "security",
+   "color": "d73a4a",
+   "default": false,
+   "description": "Security fixes: input validation, SSRF/LFI prevention, auth hardening, injection defenses.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11760309236,
+   "node_id": "LA_kwDONWxnec8AAAACvPgT9A",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/high-priority",
+   "name": "high-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-03T20:25:10Z"
+}

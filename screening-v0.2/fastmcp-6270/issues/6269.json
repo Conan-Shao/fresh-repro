@@ -1,0 +1,42 @@
+{
+ "number": 6269,
+ "title": "Resource listing fetches proxy tools without the optional renderer",
+ "body": "On a default installation without the apps extra, listing resources through a proxy also fetches the backend's tool catalog. With a large catalog this serializes every tool schema during a resource-only request, even though the gateway cannot synthesize a Prefab renderer. I expected zero backend tool listings when the optional renderer is absent.\n\nRun this with a plain `fastmcp` installation, without `fastmcp[apps]`:\n\n```python\nimport asyncio\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.server import create_proxy\nfrom fastmcp.server.middleware import Middleware\n\n\nclass CountToolLists(Middleware):\n    calls = 0\n\n    async def on_list_tools(self, context, call_next):\n        self.calls += 1\n        return await call_next(context)\n\n\ncounter = CountToolLists()\nbackend = FastMCP(\"backend\", middleware=[counter])\n\n\n@backend.tool\ndef greet() -> str:\n    return \"hello\"\n\n\n@backend.resource(\"data://status\")\ndef status() -> str:\n    return \"ready\"\n\n\nasync def main():\n    async with Client(create_proxy(backend)) as client:\n        resources = await client.list_resources()\n    print([str(resource.uri) for resource in resources])\n    print(\"Backend tool listings:\", counter.calls)\n\n\nasyncio.run(main())\n```\n\nIt prints `['data://status']` and `Backend tool listings: 1`; the expected count is zero.\n\nReproduced on main at `901575873111515457755df6872d7b0ccdf9407b`, MCP 2.3.0, Python 3.12.12, macOS 26.6.2 arm64. The same resource-only request also makes the extra catalog RPC through separate HTTP and stdio proxy processes.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6269",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10091908550,
+   "node_id": "LA_kwDONWxnec8AAAACWYZNxg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/mcp%20apps",
+   "name": "mcp apps",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to MCP Apps - user-facing applications with frontend bundles served by MCP servers.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-03T02:01:04Z"
+}

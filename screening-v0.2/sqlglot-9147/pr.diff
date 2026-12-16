@@ -1,0 +1,60 @@
+diff --git a/sqlglot/generators/sqlite.py b/sqlglot/generators/sqlite.py
+index bb5d94ac40..76050926b0 100644
+--- a/sqlglot/generators/sqlite.py
++++ b/sqlglot/generators/sqlite.py
+@@ -406,6 +406,15 @@ def groupconcat_sql(self, expression: exp.GroupConcat) -> str:
+             )
+             expression.set("this", expression.this.this)
+ 
++        this = expression.this
++        if isinstance(this, exp.Order):
++            this = this.this
++        if isinstance(this, exp.Distinct) and expression.args.get(
++            "separator"
++        ) == exp.Literal.string(","):
++            # DISTINCT aggregates accept one argument; SQLite already defaults to a comma separator.
++            expression.set("separator", None)
++
+         return groupconcat_sql(
+             self, expression, func_name="GROUP_CONCAT", sep=None, within_group=False
+         )
+diff --git a/tests/dialects/test_sqlite.py b/tests/dialects/test_sqlite.py
+index 764017ab28..3fffd21cca 100644
+--- a/tests/dialects/test_sqlite.py
++++ b/tests/dialects/test_sqlite.py
+@@ -10,6 +10,35 @@
+ class TestSQLite(Validator):
+     dialect = "sqlite"
+ 
++    def test_group_concat_distinct_separator(self):
++        self.validate_all(
++            "SELECT GROUP_CONCAT(DISTINCT x) FROM t",
++            read={
++                "postgres": "SELECT STRING_AGG(DISTINCT x, ',') FROM t",
++                "duckdb": "SELECT STRING_AGG(DISTINCT x, ',') FROM t",
++                "mysql": "SELECT GROUP_CONCAT(DISTINCT x SEPARATOR ',') FROM t",
++            },
++        )
++        self.validate_all(
++            "SELECT GROUP_CONCAT(DISTINCT x ORDER BY x NULLS LAST) FROM t",
++            read={"postgres": "SELECT STRING_AGG(DISTINCT x, ',' ORDER BY x) FROM t"},
++        )
++        connection = sqlite3.connect(":memory:")
++        try:
++            connection.executescript(
++                "CREATE TABLE t(x TEXT); INSERT INTO t VALUES ('a'), ('a'), ('b'), (NULL);"
++            )
++            for where in ("", " WHERE x IS NULL", " WHERE FALSE"):
++                generated = parse_one(
++                    f"SELECT STRING_AGG(DISTINCT x, ',') FROM t{where}", dialect="postgres"
++                ).sql("sqlite")
++                self.assertEqual(
++                    connection.execute(generated).fetchall(),
++                    connection.execute(f"SELECT GROUP_CONCAT(DISTINCT x) FROM t{where}").fetchall(),
++                )
++        finally:
++            connection.close()
++
+     def test_unary_plus(self):
+         for sql in (
+             "SELECT +x FROM t",

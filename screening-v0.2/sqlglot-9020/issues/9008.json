@@ -1,0 +1,8 @@
+{
+ "number": 9008,
+ "title": "Postgres: transpile writes a function parameter mode twice",
+ "body": "Read dialect: postgres\nWrite dialect: postgres\nThe issue still exists on main (539d7b9). Reproduced on 30.31.0.\n\n**Fully reproducible code snippet**\n```python\nimport sqlglot\n\nsql = \"CREATE FUNCTION foo(IN a INT)\"\n\nprint(sqlglot.transpile(sql, read=\"postgres\", write=\"postgres\"))\n\nast = sqlglot.parse_one(sql, read=\"postgres\")\nprint(ast.sql(dialect=\"postgres\", copy=False))\nprint(ast.sql(dialect=\"postgres\"))\n```\n\nActual output:\n```\n['CREATE FUNCTION foo(IN a INT IN)']\nCREATE FUNCTION foo(IN a INT IN)\nCREATE FUNCTION foo(IN a INT)\n```\nExpected output:\n```\n['CREATE FUNCTION foo(IN a INT)']\nCREATE FUNCTION foo(IN a INT)\nCREATE FUNCTION foo(IN a INT)\n```\n\nOnly the default copy=True gives the correct output. The same happens with OUT, INOUT and VARIADIC.\n\n**Official Documentation**\nhttps://www.postgresql.org/docs/current/sql-createfunction.html\n",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9008",
+ "labels": [],
+ "created_at": "2026-11-11T23:28:50Z"
+}

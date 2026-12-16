@@ -1,0 +1,31 @@
+{
+ "number": 6042,
+ "title": "Scalar schema references drop sibling constraints",
+ "body": "Scalar schema references lose validation keywords written beside `$ref` when passed to `json_schema_to_type()`.\n\nOn current main (`6d665f0f8d2707609b9d77b2671f93e439ff2352`), this accepts a four-character string despite `maxLength: 3`:\n\n```python\nfrom pydantic import TypeAdapter\nfrom fastmcp.utilities.json_schema_type import json_schema_to_type\n\nschema = {\n    \"$defs\": {\"Text\": {\"type\": \"string\"}},\n    \"$ref\": \"#/$defs/Text\",\n    \"maxLength\": 3,\n}\nadapter = TypeAdapter(json_schema_to_type(schema))\nprint(adapter.validate_python(\"long\"))  # long\n```\n\nFor modern JSON Schema, the rules beside the reference should apply alongside the referenced rules. Explicit Draft 4 through 7 schemas should retain their reference-only behavior.\n\nI've prepared a focused fix in #6041. It covers scalar references, transitive aliases and separate constraints on multiple uses of one definition. The selected schema/output tests pass (634 passed, 1 skipped). This report concerns direct schema conversion, rather than a claim that invalid tool output gets past the SDK's own validation.\n\nPlease assign this to me so I can continue with that PR.\n\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6042",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-26T03:45:13Z"
+}

@@ -1,0 +1,272 @@
+diff --git a/sqlglot-integration-tests b/sqlglot-integration-tests
+index d65579fa2d..dced639e31 160000
+--- a/sqlglot-integration-tests
++++ b/sqlglot-integration-tests
+@@ -1 +1 @@
+-Subproject commit d65579fa2de1587f6b81006fe8d546538fadb804
++Subproject commit dced639e31edb1251eba91b72d9bc56ee2691cd1
+diff --git a/sqlglot/expressions/string.py b/sqlglot/expressions/string.py
+index 4dbf4622b5..e8c946fd4f 100644
+--- a/sqlglot/expressions/string.py
++++ b/sqlglot/expressions/string.py
+@@ -51,7 +51,9 @@ class EndsWith(Expression, Func):
+ 
+ 
+ class Format(Expression, Func):
+-    arg_types = {"this": True, "expressions": False}
++    """Formats values using printf syntax, or brace syntax when is_fmt is set."""
++
++    arg_types = {"this": True, "expressions": False, "is_fmt": False}
+     is_var_len_args = True
+ 
+ 
+diff --git a/sqlglot/generator.py b/sqlglot/generator.py
+index e1657f876f..573d3c15d8 100644
+--- a/sqlglot/generator.py
++++ b/sqlglot/generator.py
+@@ -4116,6 +4116,18 @@ def json_path_part(self, expression: int | str | exp.JSONPathPart) -> str:
+ 
+         return escaped
+ 
++    def format_sql(self, expression: exp.Format) -> str:
++        if (
++            expression.args.get("is_fmt")
++            and expression.this.is_string
++            and not expression.expressions
++            and not any(c in expression.name for c in "{}")
++        ):
++            return self.sql(expression.this)
++
++        self._warn_unsupported_arg(expression, "is_fmt")
++        return self.function_fallback_sql(expression)
++
+     def formatjson_sql(self, expression: exp.FormatJson) -> str:
+         return f"{self.sql(expression, 'this')} FORMAT JSON"
+ 
+diff --git a/sqlglot/generators/duckdb.py b/sqlglot/generators/duckdb.py
+index 24b8429f79..76c998ba18 100644
+--- a/sqlglot/generators/duckdb.py
++++ b/sqlglot/generators/duckdb.py
+@@ -2259,7 +2259,7 @@ class DuckDBGenerator(generator.Generator):
+                 SUBSTR(h, 1, 8) || '-' ||
+                 SUBSTR(h, 9, 4) || '-' ||
+                 '5' || SUBSTR(h, 14, 3) || '-' ||
+-                FORMAT('{:02x}', CAST('0x' || SUBSTR(h, 17, 2) AS INT) & 63 | 128) || SUBSTR(h, 19, 2) || '-' ||
++                PRINTF('%02x', CAST('0x' || SUBSTR(h, 17, 2) AS INT) & 63 | 128) || SUBSTR(h, 19, 2) || '-' ||
+                 SUBSTR(h, 21, 12)
+             )
+         FROM (
+@@ -4667,10 +4667,22 @@ def addmonths_sql(self, expression: exp.AddMonths) -> str:
+         return self.sql(result_expr)
+ 
+     def format_sql(self, expression: exp.Format) -> str:
+-        if expression.name.lower() == "%s" and len(expression.expressions) == 1:
+-            return self.func("FORMAT", "'{}'", expression.expressions[0])
++        if expression.args.get("is_fmt"):
++            return self.func("FORMAT", expression.this, *expression.expressions)
+ 
+-        return self.function_fallback_sql(expression)
++        fmt = expression.name
++        if expression.this.is_string and fmt == "%S" and len(expression.expressions) == 1:
++            return self.func(
++                "UPPER", self.func("FORMAT", exp.Literal.string("{}"), expression.expressions[0])
++            )
++
++        if expression.this.is_string and "%s" in fmt and "%" not in re.sub(r"%%|%s", "", fmt):
++            # Use brace formatting to support non-string %s arguments, as in PostgreSQL.
++            fmt = fmt.replace("{", "{{").replace("}", "}}")
++            fmt = re.sub(r"%%|%s", lambda m: "%" if m[0] == "%%" else "{}", fmt)
++            return self.func("FORMAT", exp.Literal.string(fmt), *expression.expressions)
++
++        return self.func("PRINTF", expression.this, *expression.expressions)
+ 
+     def hexstring_sql(
+         self, expression: exp.HexString, binary_function_repr: str | None = None
+diff --git a/sqlglot/generators/snowflake.py b/sqlglot/generators/snowflake.py
+index bc37ad4733..c224f5ffb6 100644
+--- a/sqlglot/generators/snowflake.py
++++ b/sqlglot/generators/snowflake.py
+@@ -1123,6 +1123,9 @@ def modelattribute_sql(self, expression: exp.ModelAttribute) -> str:
+         return f"{self.sql(expression, 'this')}!{self.sql(expression, 'expression')}"
+ 
+     def format_sql(self, expression: exp.Format) -> str:
++        if expression.args.get("is_fmt"):
++            return super().format_sql(expression)
++
+         if expression.name.lower() == "%s" and len(expression.expressions) == 1:
+             return self.func("TO_CHAR", expression.expressions[0])
+ 
+diff --git a/sqlglot/generators/spark2.py b/sqlglot/generators/spark2.py
+index a644026274..1871ca7725 100644
+--- a/sqlglot/generators/spark2.py
++++ b/sqlglot/generators/spark2.py
+@@ -187,7 +187,6 @@ class Spark2Generator(HiveGenerator):
+             # (DAY_OF_WEEK(datetime) % 7) + 1 is equivalent to DAYOFWEEK_ISO(datetime)
+             exp.DayOfWeekIso: lambda self, e: f"(({self.func('DAYOFWEEK', e.this)} % 7) + 1)",
+             exp.DayOfYear: rename_func("DAYOFYEAR"),
+-            exp.Format: rename_func("FORMAT_STRING"),
+             exp.From: transforms.preprocess([_unalias_pivot]),
+             exp.FromTimeZone: lambda self, e: self.func(
+                 "TO_UTC_TIMESTAMP", e.this, e.args.get("zone")
+@@ -240,6 +239,12 @@ class Spark2Generator(HiveGenerator):
+     WRAP_DERIVED_VALUES = False
+     CREATE_FUNCTION_RETURN_AS = False
+ 
++    def format_sql(self, expression: exp.Format) -> str:
++        if expression.args.get("is_fmt"):
++            return super().format_sql(expression)
++
++        return self.func("FORMAT_STRING", expression.this, *expression.expressions)
++
+     def dateadd_sql(self, expression: exp.DateAdd | exp.DateSub) -> str:
+         if expression.text("unit").upper() in (
+             "HOUR",
+diff --git a/sqlglot/parsers/duckdb.py b/sqlglot/parsers/duckdb.py
+index 0a99b75d12..88a17c4cc6 100644
+--- a/sqlglot/parsers/duckdb.py
++++ b/sqlglot/parsers/duckdb.py
+@@ -206,6 +206,7 @@ class DuckDBParser(parser.Parser):
+         ),
+         "EPOCH": exp.TimeToUnix.from_arg_list,
+         "EPOCH_MS": lambda args: exp.UnixToTime(this=seq_get(args, 0), scale=exp.UnixToTime.MILLIS),
++        "FORMAT": lambda args: exp.Format(this=seq_get(args, 0), expressions=args[1:], is_fmt=True),
+         "FROM_HEX": exp.Unhex.from_arg_list,
+         "GENERATE_SERIES": _build_generate_series(),
+         "GET_CURRENT_TIME": exp.CurrentTime.from_arg_list,
+@@ -238,6 +239,7 @@ class DuckDBParser(parser.Parser):
+         "MAKE_DATE": exp.DateFromParts.from_arg_list,
+         "MAKE_TIME": exp.TimeFromParts.from_arg_list,
+         "MAKE_TIMESTAMP": _build_make_timestamp,
++        "PRINTF": exp.Format.from_arg_list,
+         "QUANTILE_CONT": exp.PercentileCont.from_arg_list,
+         "QUANTILE_DISC": exp.PercentileDisc.from_arg_list,
+         "RANGE": _build_generate_series(end_exclusive=True),
+diff --git a/tests/dialects/test_dialect.py b/tests/dialects/test_dialect.py
+index bde4aa00b2..d5773d6131 100644
+--- a/tests/dialects/test_dialect.py
++++ b/tests/dialects/test_dialect.py
+@@ -5582,7 +5582,7 @@ def test_format(self):
+                 "": "FORMAT('str fmt1 fmt2', 1, 'a')",
+                 "bigquery": "FORMAT('str fmt1 fmt2', 1, 'a')",
+                 "postgres": "FORMAT('str fmt1 fmt2', 1, 'a')",
+-                "duckdb": "FORMAT('str fmt1 fmt2', 1, 'a')",
++                "duckdb": "PRINTF('str fmt1 fmt2', 1, 'a')",
+             },
+             write={
+                 "bigquery": "FORMAT('str fmt1 fmt2', 1, 'a')",
+@@ -5590,7 +5590,7 @@ def test_format(self):
+                 "spark2": "FORMAT_STRING('str fmt1 fmt2', 1, 'a')",
+                 "spark": "FORMAT_STRING('str fmt1 fmt2', 1, 'a')",
+                 "databricks": "FORMAT_STRING('str fmt1 fmt2', 1, 'a')",
+-                "duckdb": "FORMAT('str fmt1 fmt2', 1, 'a')",
++                "duckdb": "PRINTF('str fmt1 fmt2', 1, 'a')",
+             },
+         )
+ 
+diff --git a/tests/dialects/test_duckdb.py b/tests/dialects/test_duckdb.py
+index 319d8ace9d..99b5077b56 100644
+--- a/tests/dialects/test_duckdb.py
++++ b/tests/dialects/test_duckdb.py
+@@ -10,6 +10,89 @@
+ class TestDuckDB(Validator):
+     dialect = "duckdb"
+ 
++    def test_format(self):
++        for sql in (
++            "FORMAT('{}-{}', 1, 2)",
++            "FORMAT('{:02x}', 15)",
++            "FORMAT('%s', 1)",
++            "FORMAT('{{{}}}', 'a')",
++            "SELECT FORMAT(fmt, 1) FROM (VALUES ('{}')) AS t(fmt)",
++        ):
++            with self.subTest(sql=sql):
++                expression = self.validate_identity(sql)
++                self.assertTrue(expression.find(exp.Format).args.get("is_fmt"))
++                self.validate_all(
++                    sql,
++                    write=dict.fromkeys(
++                        ("bigquery", "spark", "sqlite", "postgres", "snowflake"),
++                        UnsupportedError,
++                    ),
++                )
++
++        expression = self.validate_identity("PRINTF('%d-%s', 1, 'a')")
++        self.assertIsInstance(expression, exp.Format)
++        self.assertFalse(expression.args.get("is_fmt"))
++        self.validate_all(
++            "PRINTF('%d-%s', 1, 'a')",
++            read={
++                "bigquery": "FORMAT('%d-%s', 1, 'a')",
++                "spark": "FORMAT_STRING('%d-%s', 1, 'a')",
++                "sqlite": "FORMAT('%d-%s', 1, 'a')",
++            },
++            write={
++                "bigquery": "FORMAT('%d-%s', 1, 'a')",
++                "spark": "FORMAT_STRING('%d-%s', 1, 'a')",
++                "sqlite": "FORMAT('%d-%s', 1, 'a')",
++            },
++        )
++        self.validate_all(
++            "PRINTF('%04d-%.2f-%%', 1, 1.25)",
++            read={
++                "bigquery": "FORMAT('%04d-%.2f-%%', 1, 1.25)",
++                "sqlite": "FORMAT('%04d-%.2f-%%', 1, 1.25)",
++            },
++        )
++        self.validate_identity("SELECT PRINTF(fmt, 1, 'a') FROM (VALUES ('%d-%s')) AS t(fmt)")
++
++        for fmt, expected in (
++            ("%s", "{}"),
++            ("%s-%s", "{}-{}"),
++            ("{%s}-%s-%%", "{{{}}}-{}-%"),
++            ("%%s-%s", "%s-{}"),
++            ("%%%s", "%{}"),
++            ("%%d-%s", "%d-{}"),
++        ):
++            with self.subTest(fmt=fmt):
++                self.validate_all(
++                    f"FORMAT('{expected}', 1, 'a')",
++                    read={"postgres": f"FORMAT('{fmt}', 1, 'a')"},
++                )
++
++    def test_format_uppercase(self):
++        for arg in ("1", "'abc'", "TRUE"):
++            with self.subTest(arg=arg):
++                self.validate_all(
++                    f"UPPER(FORMAT('{{}}', {arg}))",
++                    read={"spark": f"FORMAT_STRING('%S', {arg})"},
++                )
++
++    def test_format_literal(self):
++        for literal in ("'hello'", "''", "'100%'", "'%%s'", "'it''s %s'"):
++            expression = self.validate_identity(f"FORMAT({literal})")
++            for dialect in ("bigquery", "spark", "sqlite", "postgres", "snowflake"):
++                with self.subTest(literal=literal, dialect=dialect):
++                    self.assertEqual(
++                        expression.sql(dialect, unsupported_level=ErrorLevel.RAISE),
++                        parse_one(literal, read="duckdb").sql(dialect),
++                    )
++
++        self.validate_all(
++            "FORMAT('hello', NULL)",
++            write=dict.fromkeys(
++                ("bigquery", "spark", "sqlite", "postgres", "snowflake"), UnsupportedError
++            ),
++        )
++
+     def test_binary_strposition(self):
+         for sql, schema, expected in (
+             (
+diff --git a/tests/dialects/test_snowflake.py b/tests/dialects/test_snowflake.py
+index 07349b0554..6df8f31964 100644
+--- a/tests/dialects/test_snowflake.py
++++ b/tests/dialects/test_snowflake.py
+@@ -2489,7 +2489,7 @@ def test_snowflake(self):
+                 "spark2": "CAST(UUID() AS STRING)",
+                 "spark": "CAST(UUID() AS STRING)",
+                 "databricks": "CAST(UUID() AS STRING)",
+-                "duckdb": "(SELECT LOWER(SUBSTRING(h, 1, 8) || '-' || SUBSTRING(h, 9, 4) || '-' || '5' || SUBSTRING(h, 14, 3) || '-' || FORMAT('{:02x}', CAST('0x' || SUBSTRING(h, 17, 2) AS INT) & 63 | 128) || SUBSTRING(h, 19, 2) || '-' || SUBSTRING(h, 21, 12)) FROM (SELECT SUBSTRING(SHA1(UNHEX(REPLACE('fe971b24-9572-4005-b22f-351e9c09274d', '-', '')) || ENCODE('foo')), 1, 32) AS h))",
++                "duckdb": "(SELECT LOWER(SUBSTRING(h, 1, 8) || '-' || SUBSTRING(h, 9, 4) || '-' || '5' || SUBSTRING(h, 14, 3) || '-' || PRINTF('%02x', CAST('0x' || SUBSTRING(h, 17, 2) AS INT) & 63 | 128) || SUBSTRING(h, 19, 2) || '-' || SUBSTRING(h, 21, 12)) FROM (SELECT SUBSTRING(SHA1(UNHEX(REPLACE('fe971b24-9572-4005-b22f-351e9c09274d', '-', '')) || ENCODE('foo')), 1, 32) AS h))",
+                 "presto": "CAST(UUID() AS VARCHAR)",
+                 "trino": "CAST(UUID() AS VARCHAR)",
+                 "postgres": "GEN_RANDOM_UUID()",

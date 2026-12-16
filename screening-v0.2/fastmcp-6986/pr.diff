@@ -1,0 +1,160 @@
+diff --git a/fastmcp_slim/fastmcp/cli/client.py b/fastmcp_slim/fastmcp/cli/client.py
+index 19846d51e6..cf6e76bc08 100644
+--- a/fastmcp_slim/fastmcp/cli/client.py
++++ b/fastmcp_slim/fastmcp/cli/client.py
+@@ -870,7 +870,12 @@ async def list_command(
+     try:
+         client = _build_client(resolved, timeout=timeout, auth=auth, skills=skills)
+         async with client:
+-            tools = await client.list_tools()
++            capabilities = client.server_capabilities
++            tools = (
++                await client.list_tools()
++                if capabilities and capabilities.tools is not None
++                else []
++            )
+             skill_entries: list[MCPSkill] = []
+             skills_unavailable: str | None = None
+             if skills:
+@@ -882,7 +887,11 @@ async def list_command(
+             if json_output:
+                 data: dict[str, Any] = {"tools": _tools_to_json(tools)}
+                 if resources:
+-                    res = await client.list_resources()
++                    res = (
++                        await client.list_resources()
++                        if capabilities and capabilities.resources is not None
++                        else []
++                    )
+                     data["resources"] = [
+                         {
+                             "uri": str(r.uri),
+@@ -893,7 +902,11 @@ async def list_command(
+                         for r in res
+                     ]
+                 if prompts:
+-                    prm = await client.list_prompts()
++                    prm = (
++                        await client.list_prompts()
++                        if capabilities and capabilities.prompts is not None
++                        else []
++                    )
+                     data["prompts"] = [
+                         {
+                             "name": p.name,
+@@ -930,7 +943,11 @@ async def list_command(
+                     console.print()
+ 
+             if resources:
+-                res = await client.list_resources()
++                res = (
++                    await client.list_resources()
++                    if capabilities and capabilities.resources is not None
++                    else []
++                )
+                 console.print(f"[bold]Resources ({len(res)})[/bold]")
+                 console.print()
+                 if not res:
+@@ -946,7 +963,11 @@ async def list_command(
+                 console.print()
+ 
+             if prompts:
+-                prm = await client.list_prompts()
++                prm = (
++                    await client.list_prompts()
++                    if capabilities and capabilities.prompts is not None
++                    else []
++                )
+                 console.print(f"[bold]Prompts ({len(prm)})[/bold]")
+                 console.print()
+                 if not prm:
+diff --git a/tests/cli/test_list_capabilities.py b/tests/cli/test_list_capabilities.py
+new file mode 100644
+index 0000000000..79f1bc5991
+--- /dev/null
++++ b/tests/cli/test_list_capabilities.py
+@@ -0,0 +1,84 @@
++import json
++from typing import Any, Literal
++
++import mcp_types
++import pytest
++from mcp.server import Server
++from mcp.server.context import ServerRequestContext
++from mcp.server.mcpserver import MCPServer
++
++from fastmcp import Client
++from fastmcp.cli import client as client_module
++from fastmcp.cli.cli import app
++
++
++@pytest.mark.parametrize("mode", ["auto", "legacy"])
++@pytest.mark.parametrize("feature", ["tools", "resources", "prompts", "none"])
++@pytest.mark.parametrize("json_output", [True, False])
++async def test_list_respects_advertised_capabilities(
++    mode: Literal["auto", "legacy"],
++    feature: str,
++    json_output: bool,
++    monkeypatch: pytest.MonkeyPatch,
++    capsys: pytest.CaptureFixture[str],
++) -> None:
++    called: list[str] = []
++
++    async def tools(
++        context: ServerRequestContext[Any],
++        params: mcp_types.PaginatedRequestParams | None,
++    ) -> mcp_types.ListToolsResult:
++        called.append("tools")
++        return mcp_types.ListToolsResult(
++            tools=[mcp_types.Tool(name="echo", input_schema={"type": "object"})]
++        )
++
++    async def resources(
++        context: ServerRequestContext[Any],
++        params: mcp_types.PaginatedRequestParams | None,
++    ) -> mcp_types.ListResourcesResult:
++        called.append("resources")
++        return mcp_types.ListResourcesResult(
++            resources=[mcp_types.Resource(uri="data://catalog", name="catalog")]
++        )
++
++    async def prompts(
++        context: ServerRequestContext[Any],
++        params: mcp_types.PaginatedRequestParams | None,
++    ) -> mcp_types.ListPromptsResult:
++        called.append("prompts")
++        return mcp_types.ListPromptsResult(prompts=[mcp_types.Prompt(name="welcome")])
++
++    server = MCPServer("single-feature")
++    server._lowlevel_server = Server(
++        "single-feature",
++        on_list_tools=tools if feature == "tools" else None,
++        on_list_resources=resources if feature == "resources" else None,
++        on_list_prompts=prompts if feature == "prompts" else None,
++    )
++
++    def build_client(*args: Any, **kwargs: Any) -> Client:
++        return Client(server, mode=mode)
++
++    monkeypatch.setattr(client_module, "resolve_server_spec", lambda *a, **k: "unused")
++    monkeypatch.setattr(client_module, "_build_client", build_client)
++    argv = ["list", "server", "--resources", "--prompts"]
++    if json_output:
++        argv.append("--json")
++    await app.run_async(argv, result_action="return_value")
++    text = capsys.readouterr().out
++    if json_output:
++        output = json.loads(text)
++        for section, name in (
++            ("tools", "echo"),
++            ("resources", "catalog"),
++            ("prompts", "welcome"),
++        ):
++            assert [item["name"] for item in output[section]] == (
++                [name] if feature == section else []
++            )
++    else:
++        assert ("Tools (1)" if feature == "tools" else "No tools found.") in text
++        assert f"Resources ({int(feature == 'resources')})" in text
++        assert f"Prompts ({int(feature == 'prompts')})" in text
++    assert called == ([feature] if feature != "none" else [])

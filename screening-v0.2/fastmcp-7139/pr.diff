@@ -1,0 +1,889 @@
+diff --git a/docs/servers/authorization.mdx b/docs/servers/authorization.mdx
+index 5d598ff90c..9bcfce8336 100644
+--- a/docs/servers/authorization.mdx
++++ b/docs/servers/authorization.mdx
+@@ -369,6 +369,8 @@ def read_record(id: str) -> str:
+     return f"Record {id}"
+ ```
+ 
++With [versioned components](/servers/versioning), the middleware checks each version on its own. When it hides the highest version of a tool, resource, or prompt from a caller, the list shows that caller the highest version they're allowed to use, and a request that names no version runs that same version.
++
+ ### Signaling Scope Shortfalls
+ 
+ <VersionBadge version="4.0.0" />
+diff --git a/fastmcp_slim/fastmcp/server/middleware/authorization.py b/fastmcp_slim/fastmcp/server/middleware/authorization.py
+index e12a9b47ef..91cf077c0e 100644
+--- a/fastmcp_slim/fastmcp/server/middleware/authorization.py
++++ b/fastmcp_slim/fastmcp/server/middleware/authorization.py
+@@ -24,14 +24,14 @@
+ from __future__ import annotations
+ 
+ import logging
+-from collections.abc import Mapping, Sequence
+-from typing import Any
++from collections.abc import Awaitable, Callable, Mapping, Sequence
++from typing import Any, TypeVar
+ 
+ import mcp_types as mt
+ 
+ from fastmcp.exceptions import AuthorizationError, InsufficientScopeError
+ from fastmcp.prompts.base import Prompt, PromptResult
+-from fastmcp.resources.base import Resource
++from fastmcp.resources.base import Resource, ResourceResult
+ from fastmcp.resources.template import ResourceTemplate
+ from fastmcp.server.dependencies import get_access_token
+ from fastmcp.server.middleware.middleware import (
+@@ -48,6 +48,7 @@
+     run_auth_checks_with_shortfall,
+     scope_requirements,
+ )
++from fastmcp.utilities.components import FastMCPComponent
+ from fastmcp.utilities.versions import VersionSpec
+ 
+ logger = logging.getLogger(__name__)
+@@ -80,6 +81,51 @@ def _requested_version(meta: Mapping[str, Any] | None) -> VersionSpec | None:
+     return None
+ 
+ 
++_ParamsT = TypeVar(
++    "_ParamsT",
++    mt.CallToolRequestParams,
++    mt.ReadResourceRequestParams,
++    mt.GetPromptRequestParams,
++)
++
++
++_AUTH_PINNED = "auth_pinned"
++"""Marks a version an `AuthMiddleware` chose, as opposed to one the caller named."""
++
++
++async def _pin_listed_version(
++    context: MiddlewareContext[_ParamsT],
++    listed_version: Callable[[], Awaitable[VersionSpec | None]],
++) -> MiddlewareContext[_ParamsT]:
++    """Pin the version the caller's list shows when the request names none.
++
++    A request without a version resolves to the highest version, but the
++    list hooks show the highest version the caller may use. When those
++    differ, the request carries the listed version from here on, so this
++    check, every later middleware, and the core path all use that version.
++    Each `AuthMiddleware` chooses from inside the chain, counting only itself
++    and the ones before it, so checks that depend on context set by earlier
++    middleware see that context. A later one may lower a version an earlier
++    one chose, but never a version the caller named.
++    """
++    fastmcp_meta = (context.message.meta or {}).get("fastmcp")
++    chosen_by_auth = isinstance(fastmcp_meta, dict) and bool(
++        fastmcp_meta.get(_AUTH_PINNED)
++    )
++    if _requested_version(context.message.meta) is not None and not chosen_by_auth:
++        return context
++    version = await listed_version()
++    if version is None:
++        return context
++    meta: dict[str, Any] = dict(context.message.meta or {})
++    meta["fastmcp"] = {
++        **(fastmcp_meta if isinstance(fastmcp_meta, dict) else {}),
++        "version": version.eq,
++        _AUTH_PINNED: True,
++    }
++    return context.copy(message=context.message.model_copy(update={"meta": meta}))
++
++
+ class AuthMiddleware(Middleware):
+     """Global authorization middleware using callable checks.
+ 
+@@ -114,6 +160,22 @@ class AuthMiddleware(Middleware):
+     def __init__(self, auth: AuthCheck | list[AuthCheck]) -> None:
+         self.auth = auth
+ 
++    async def allows(self, component: FastMCPComponent) -> bool:
++        """Whether this middleware's list hooks would show `component`.
++
++        The server uses this to pick the version a request that names none
++        runs: the one the caller sees listed.
++        """
++        from fastmcp.server.context import _current_transport
++
++        if _current_transport.get() == "stdio":
++            return True
++        ctx = AuthContext(token=get_access_token(), component=component)
++        try:
++            return await run_auth_checks(self.auth, ctx)
++        except AuthorizationError:
++            return False
++
+     async def on_request(
+         self,
+         context: MiddlewareContext[Any],
+@@ -260,6 +322,9 @@ async def on_call_tool(
+             raise AuthorizationError(
+                 f"Authorization failed for tool '{tool_name}': missing context"
+             )
++        context = await _pin_listed_version(
++            context, lambda: fastmcp.fastmcp._listed_tool_version(tool_name, upto=self)
++        )
+ 
+         # get_tool returns None both when the tool does not exist and when
+         # component-level auth denied access, so the two cases are
+@@ -332,6 +397,31 @@ async def on_list_resources(
+ 
+         return authorized_resources
+ 
++    async def on_read_resource(
++        self,
++        context: MiddlewareContext[mt.ReadResourceRequestParams],
++        call_next: CallNext[mt.ReadResourceRequestParams, ResourceResult],
++    ) -> ResourceResult:
++        """Check auth before resource read."""
++        context = await self._pin_resource_version(context)
++        await self.check_resource_access(context)
++        return await call_next(context)
++
++    async def _pin_resource_version(
++        self, context: MiddlewareContext[mt.ReadResourceRequestParams]
++    ) -> MiddlewareContext[mt.ReadResourceRequestParams]:
++        """Return the read with the version the caller's list shows."""
++        from fastmcp.server.context import _current_transport
++
++        fastmcp = context.fastmcp_context
++        if _current_transport.get() == "stdio" or fastmcp is None:
++            return context
++        uri = str(context.message.uri)
++        return await _pin_listed_version(
++            context,
++            lambda: fastmcp.fastmcp._listed_resource_version(uri, upto=self),
++        )
++
+     async def check_resource_access(
+         self, context: MiddlewareContext[mt.ReadResourceRequestParams]
+     ) -> None:
+@@ -353,6 +443,7 @@ async def check_resource_access(
+             raise AuthorizationError(
+                 f"Authorization failed for resource '{uri}': missing context"
+             )
++        context = await self._pin_resource_version(context)
+ 
+         # get_resource/get_resource_template return None both when the resource
+         # does not exist and when component-level auth denied access, so the two
+@@ -482,6 +573,10 @@ async def on_get_prompt(
+             raise AuthorizationError(
+                 f"Authorization failed for prompt '{prompt_name}': missing context"
+             )
++        context = await _pin_listed_version(
++            context,
++            lambda: fastmcp.fastmcp._listed_prompt_version(prompt_name, upto=self),
++        )
+ 
+         # get_prompt returns None both when the prompt does not exist and when
+         # component-level auth denied access, so the two cases are
+diff --git a/fastmcp_slim/fastmcp/server/server.py b/fastmcp_slim/fastmcp/server/server.py
+index f6b04eb5ad..f4cd598741 100644
+--- a/fastmcp_slim/fastmcp/server/server.py
++++ b/fastmcp_slim/fastmcp/server/server.py
+@@ -11,6 +11,7 @@
+     Awaitable,
+     Callable,
+     Collection,
++    Mapping,
+     Sequence,
+ )
+ from contextlib import (
+@@ -187,6 +188,19 @@ def _version_request_meta(
+     return {"fastmcp": {"version": version_value}}
+ 
+ 
++def _message_version(
++    meta: Mapping[str, Any] | None, default: VersionSpec | None
++) -> VersionSpec | None:
++    """The version a request carries after middleware, else `default`.
++
++    Middleware may pin a version on a request that named none (see
++    `AuthMiddleware`), so the core path reads it back from the message.
++    """
++    from fastmcp.server.middleware.authorization import _requested_version
++
++    return _requested_version(meta) or default
++
++
+ # The MCP SDK warns "Tool X not listed, no validation will be performed"
+ # for every call addressed by hashed backend name, since that address is
+ # an identity rather than a listed tool name. This fires even when
+@@ -207,12 +221,14 @@ def filter(self, record: logging.LogRecord) -> bool:
+ async def _highest_available_version(
+     candidates: Sequence[FastMCPComponent],
+     lookup: Callable[[VersionSpec], Awaitable[ComponentT | None]],
++    accept: Callable[[ComponentT], Awaitable[bool]] | None = None,
+ ) -> ComponentT | None:
+     """Look up each candidate version, highest first, until one is returned.
+ 
+     Each version goes through `lookup`, the same path an explicit version
+     request takes, so transforms, `get_*` overrides, and auth decide the
+     fallback exactly as they would decide a direct request for that version.
++    When `accept` is given, a version it rejects is passed over too.
+     Unversioned candidates are skipped: they have no lower version to fall
+     back to.
+     """
+@@ -222,7 +238,7 @@ async def _highest_available_version(
+             continue
+         tried.add(candidate.version)
+         found = await lookup(VersionSpec(eq=candidate.version))
+-        if found is not None:
++        if found is not None and (accept is None or await accept(found)):
+             return found
+     return None
+ 
+@@ -1095,6 +1111,112 @@ async def list_tools(self, *, run_middleware: bool = True) -> Sequence[Tool]:
+ 
+                 return [tool for tool in tools if await _component_auth_allows(tool)]
+ 
++    async def _listed_by_auth_middleware(
++        self, component: FastMCPComponent, upto: Middleware | None = None
++    ) -> bool:
++        """Whether each `AuthMiddleware` on this server lists `component`.
++
++        With `upto`, only that middleware and the ones before it count: the
++        ones after it haven't run yet, so context they depend on may not be
++        set.
++        """
++        from fastmcp.server.middleware.authorization import AuthMiddleware
++
++        for mw in self.middleware:
++            if isinstance(mw, AuthMiddleware) and not await mw.allows(component):
++                return False
++            if mw is upto:
++                break
++        return True
++
++    async def _listed_version(
++        self,
++        found: ComponentT | None,
++        candidates: Callable[[], Awaitable[Sequence[ComponentT]]],
++        lookup: Callable[[VersionSpec], Awaitable[ComponentT | None]],
++        upto: Middleware | None = None,
++    ) -> VersionSpec | None:
++        """The version to pin so a request that names none runs the listed one.
++
++        A request without a version resolves to the highest version, but
++        `AuthMiddleware` lists the highest version the caller may use. When it
++        hides `found`, return the version it lists instead, so every
++        middleware checks, and the core path runs, that one version. Returns
++        None when there is nothing to change, including when no version is
++        listed: the request is then refused as before.
++        """
++        from fastmcp.server.middleware.authorization import AuthMiddleware
++
++        if found is None or found.version is None:
++            return None
++        if not any(isinstance(mw, AuthMiddleware) for mw in self.middleware):
++            return None
++        if await self._listed_by_auth_middleware(found, upto):
++            return None
++        listed = await _highest_available_version(
++            await candidates(),
++            lookup,
++            lambda component: self._listed_by_auth_middleware(component, upto),
++        )
++        if listed is None or listed.version is None:
++            return None
++        return VersionSpec(eq=listed.version)
++
++    async def _listed_tool_version(
++        self, name: str, upto: Middleware | None = None
++    ) -> VersionSpec | None:
++        async def candidates() -> Sequence[Tool]:
++            return [
++                t for t in await self.list_tools(run_middleware=False) if t.name == name
++            ]
++
++        return await self._listed_version(
++            await self.get_tool(name),
++            candidates,
++            lambda spec: self.get_tool(name, spec),
++            upto,
++        )
++
++    async def _listed_resource_version(
++        self, uri: str, upto: Middleware | None = None
++    ) -> VersionSpec | None:
++        # Resolve as AuthMiddleware does: a concrete resource, else a template.
++        resource = await self.get_resource(uri)
++        if resource is not None:
++
++            async def resources() -> Sequence[Resource]:
++                listed = await self.list_resources(run_middleware=False)
++                return [r for r in listed if str(r.uri) == uri]
++
++            return await self._listed_version(
++                resource, resources, lambda spec: self.get_resource(uri, spec), upto
++            )
++
++        async def templates() -> Sequence[ResourceTemplate]:
++            listed = await self.list_resource_templates(run_middleware=False)
++            return [t for t in listed if t.matches(uri) is not None]
++
++        return await self._listed_version(
++            await self.get_resource_template(uri),
++            templates,
++            lambda spec: self.get_resource_template(uri, spec),
++            upto,
++        )
++
++    async def _listed_prompt_version(
++        self, name: str, upto: Middleware | None = None
++    ) -> VersionSpec | None:
++        async def candidates() -> Sequence[Prompt]:
++            listed = await self.list_prompts(run_middleware=False)
++            return [p for p in listed if p.name == name]
++
++        return await self._listed_version(
++            await self.get_prompt(name),
++            candidates,
++            lambda spec: self.get_prompt(name, spec),
++            upto,
++        )
++
+     async def _get_tool(
+         self, name: str, version: VersionSpec | None = None
+     ) -> Tool | None:
+@@ -1728,7 +1850,7 @@ async def call_tool(
+                             lambda context: self.call_tool(
+                                 context.message.name,
+                                 context.message.arguments or {},
+-                                version=version,
++                                version=_message_version(context.message.meta, version),
+                                 run_middleware=False,
+                             )
+                         ),
+@@ -1890,7 +2012,7 @@ async def read_resource(
+                     context=mw_context,
+                     call_next=lambda context: self.read_resource(
+                         str(context.message.uri),
+-                        version=version,
++                        version=_message_version(context.message.meta, version),
+                         run_middleware=False,
+                     ),
+                 )
+@@ -2073,7 +2195,7 @@ async def render_prompt(
+                     call_next=lambda context: self.render_prompt(
+                         context.message.name,
+                         context.message.arguments,
+-                        version=version,
++                        version=_message_version(context.message.meta, version),
+                         run_middleware=False,
+                     ),
+                 )
+diff --git a/tests/pbt/test_middleware.py b/tests/pbt/test_middleware.py
+index 6786980cff..ac23323829 100644
+--- a/tests/pbt/test_middleware.py
++++ b/tests/pbt/test_middleware.py
+@@ -39,8 +39,6 @@
+     SlidingWindowRateLimitingMiddleware,
+ )
+ 
+-from .known import still_open
+-
+ SCOPES = ["read", "write", "admin"]
+ TAGS = ["admin", "beta"]
+ NAMES = ["t0", "t1", "t2"]
+@@ -215,33 +213,6 @@ def _denial(e: Exception) -> str:
+     return "insufficient" if ": insufficient " in text else "hidden"
+ 
+ 
+-def _issue_6691_probe() -> bool:
+-    """AuthMiddleware lists an older version a caller may use, but an
+-    unversioned call is authorized against (and would run) the highest.
+-    https://github.com/PrefectHQ/fastmcp/issues/6691"""
+-    catalog = {"t0": {"1": frozenset(), "2": frozenset({"admin"})}}
+-    mw = [AuthMiddleware(auth=restrict_tag("admin", scopes=["read"]))]
+-    server = build_server("tool", catalog, mw)
+-
+-    async def probe() -> bool:
+-        async with Client(server) as client:
+-            if await _list(client, "tool") != {"t0": "1"}:
+-                return False
+-            if await _use(client, "tool", "t0", "1") != "t0@1":
+-                return False
+-            try:
+-                await client.call_tool("t0", {})
+-            except Exception as e:
+-                return _denial(e) == "insufficient"
+-            return False
+-
+-    with caller(None):
+-        return asyncio.run(probe())
+-
+-
+-ISSUE_6691_OPEN = still_open("#6691", _issue_6691_probe)
+-
+-
+ @given(
+     kind=st.sampled_from(KINDS),
+     catalog=catalogs,
+@@ -280,23 +251,12 @@ async def run() -> None:
+                         expect = f"{name}@{asked}"
+                     else:
+                         expect = "denied"
+-                    why = None
+                     try:
+                         got = await _use(client, kind, name, asked)
+                     except Exception as e:
+                         note(f"{name}@{asked}: {type(e).__name__}: {e}"[:200])
+-                        why = _denial(e)
++                        _denial(e)
+                         got = "denied"
+-                    top = max(versions, key=vkey)
+-                    if (
+-                        asked is None
+-                        and why == "insufficient"
+-                        and expect != "denied"
+-                        and expect != f"{name}@{top}"
+-                        and ISSUE_6691_OPEN
+-                    ):
+-                        event("known: #6691")
+-                        continue
+                     note(f"use {name}@{asked}: got {got}, want {expect}")
+                     assert got == expect, "a call disagrees with the listing"
+ 
+diff --git a/tests/server/auth/test_authorization.py b/tests/server/auth/test_authorization.py
+index d6d71d82fb..3541cb3cc8 100644
+--- a/tests/server/auth/test_authorization.py
++++ b/tests/server/auth/test_authorization.py
+@@ -1,5 +1,6 @@
+ """Tests for authorization checks and AuthMiddleware."""
+ 
++import contextvars
+ from collections.abc import Sequence
+ from unittest.mock import Mock
+ 
+@@ -7,6 +8,7 @@
+ from mcp import MCPError
+ from mcp.server.auth.middleware.auth_context import auth_context_var
+ from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
++from mcp.types import TextContent
+ 
+ from fastmcp import FastMCP, FastMCPApp
+ from fastmcp.apps.config import PrefabAppConfig
+@@ -23,7 +25,7 @@
+     restrict_tag,
+     run_auth_checks,
+ )
+-from fastmcp.server.middleware import AuthMiddleware
++from fastmcp.server.middleware import AuthMiddleware, Middleware
+ from fastmcp.server.providers.addressing import (
+     hashed_backend_name,
+ )
+@@ -1101,6 +1103,413 @@ def greet_v2() -> str:
+             auth_context_var.reset(tok)
+ 
+ 
++class TestAuthMiddlewareUnversionedFallback:
++    """A request without a version runs the version the caller's list shows.
++
++    When `AuthMiddleware` hides the highest version, the listing serves the
++    highest one left, so an unversioned call, read, or render must use it
++    rather than being refused against the hidden one (#6691).
++    """
++
++    async def test_unversioned_tool_call_runs_listed_version(self):
++        mcp = make_restricted_tag_server()
++
++        @mcp.tool(name="calc", version="1")
++        def calc_v1() -> str:
++            return "v1"
++
++        @mcp.tool(name="calc", version="2", tags={"admin"})
++        def calc_v2() -> str:
++            return "v2"
++
++        tok = set_token(make_token(scopes=["read"]))
++        try:
++            async with Client(mcp) as client:
++                tools = await client.list_tools()
++                assert [t.meta["fastmcp"]["version"] for t in tools] == ["1"]
++                result = await client.call_tool("calc", {})
++                assert result.data == "v1"
++        finally:
++            auth_context_var.reset(tok)
++
++    async def test_unversioned_tool_call_runs_highest_when_allowed(self):
++        mcp = make_restricted_tag_server()
++
++        @mcp.tool(name="calc", version="1")
++        def calc_v1() -> str:
++            return "v1"
++
++        @mcp.tool(name="calc", version="2", tags={"admin"})
++        def calc_v2() -> str:
++            return "v2"
++
++        tok = set_token(make_token(scopes=["admin"]))
++        try:
++            result = await mcp.call_tool("calc", {})
++            assert result.structured_content == {"result": "v2"}
++        finally:
++            auth_context_var.reset(tok)
++
++    async def test_unversioned_tool_call_still_refused_when_no_version_listed(self):
++        mcp = make_restricted_tag_server()
++
++        @mcp.tool(name="calc", version="1", tags={"admin"})
++        def calc_v1() -> str:
++            return "v1"
++
++        @mcp.tool(name="calc", version="2", tags={"admin"})
++        def calc_v2() -> str:
++            return "v2"
++
++        tok = set_token(make_token(scopes=["read"]))
++        try:
++            with pytest.raises(InsufficientScopeError):
++                await mcp.call_tool("calc", {})
++        finally:
++            auth_context_var.reset(tok)
++
++    async def test_fallback_skips_versions_any_layer_hides(self):
++        mcp = FastMCP(
++            middleware=[
++                AuthMiddleware(auth=restrict_tag("admin", scopes=["admin"])),
++                AuthMiddleware(auth=restrict_tag("beta", scopes=["beta"])),
++            ]
++        )
++
++        @mcp.tool(name="calc", version="1")
++        def calc_v1() -> str:
++            return "v1"
++
++        @mcp.tool(name="calc", version="2", tags={"beta"})
++        def calc_v2() -> str:
++            return "v2"
++
++        @mcp.tool(name="calc", version="3", tags={"admin"})
++        def calc_v3() -> str:
++            return "v3"
++
++        tok = set_token(make_token(scopes=["admin"]))
++        try:
++            async with Client(mcp) as client:
++                tools = await client.list_tools()
++                assert [t.meta["fastmcp"]["version"] for t in tools] == ["3"]
++            result = await mcp.call_tool("calc", {})
++            assert result.structured_content == {"result": "v3"}
++        finally:
++            auth_context_var.reset(tok)
++
++        tok = set_token(make_token(scopes=["read"]))
++        try:
++            result = await mcp.call_tool("calc", {})
++            assert result.structured_content == {"result": "v1"}
++        finally:
++            auth_context_var.reset(tok)
++
++    async def test_unversioned_tool_call_through_mount(self):
++        child = FastMCP("child")
++
++        @child.tool(name="calc", version="1")
++        def calc_v1() -> str:
++            return "v1"
++
++        @child.tool(name="calc", version="2", tags={"admin"})
++        def calc_v2() -> str:
++            return "v2"
++
++        parent = make_restricted_tag_server()
++        parent.mount(child, namespace="c")
++
++        tok = set_token(make_token(scopes=["read"]))
++        try:
++            async with Client(parent) as client:
++                result = await client.call_tool("c_calc", {})
++                assert result.data == "v1"
++        finally:
++            auth_context_var.reset(tok)
++
++    async def test_unversioned_resource_read_uses_listed_version(self):
++        mcp = make_restricted_tag_server()
++
++        @mcp.resource("data://info", version="1")
++        def info_v1() -> str:
++            return "v1"
++
++        @mcp.resource("data://info", version="2", tags={"admin"})
++        def info_v2() -> str:
++            return "v2"
++
++        tok = set_token(make_token(scopes=["read"]))
++        try:
++            async with Client(mcp) as client:
++                contents = await client.read_resource("data://info")
++                assert contents[0].text == "v1"
++        finally:
++            auth_context_var.reset(tok)
++
++    async def test_unversioned_template_read_uses_listed_version(self):
++        mcp = make_restricted_tag_server()
++
++        @mcp.resource("data://items/{item_id}", version="1")
++        def item_v1(item_id: str) -> str:
++            return f"v1 {item_id}"
++
++        @mcp.resource("data://items/{item_id}", version="2", tags={"admin"})
++        def item_v2(item_id: str) -> str:
++            return f"v2 {item_id}"
++
++        tok = set_token(make_token(scopes=["read"]))
++        try:
++            async with Client(mcp) as client:
++                contents = await client.read_resource("data://items/7")
++                assert contents[0].text == "v1 7"
++        finally:
++            auth_context_var.reset(tok)
++
++    async def test_skipping_middleware_skips_its_version_choice(self):
++        """`run_middleware=False` runs the highest version, as before."""
++        checked: list[str] = []
++
++        def no_admin(ctx: AuthContext) -> bool:
++            checked.append(ctx.component.key)
++            return "admin" not in ctx.component.tags
++
++        mcp = FastMCP(middleware=[AuthMiddleware(auth=no_admin)])
++
++        @mcp.tool(name="calc", version="1")
++        def calc_v1() -> str:
++            return "v1"
++
++        @mcp.tool(name="calc", version="2", tags={"admin"})
++        def calc_v2() -> str:
++            return "v2"
++
++        @mcp.resource("data://info", version="1")
++        def info_v1() -> str:
++            return "v1"
++
++        @mcp.resource("data://info", version="2", tags={"admin"})
++        def info_v2() -> str:
++            return "v2"
++
++        @mcp.resource("data://items/{item_id}", version="1")
++        def item_v1(item_id: str) -> str:
++            return "v1"
++
++        @mcp.resource("data://items/{item_id}", version="2", tags={"admin"})
++        def item_v2(item_id: str) -> str:
++            return "v2"
++
++        @mcp.prompt(name="greet", version="1")
++        def greet_v1() -> str:
++            return "v1"
++
++        @mcp.prompt(name="greet", version="2", tags={"admin"})
++        def greet_v2() -> str:
++            return "v2"
++
++        tok = set_token(make_token(scopes=["read"]))
++        try:
++            tool = await mcp.call_tool("calc", {}, run_middleware=False)
++            assert tool.structured_content == {"result": "v2"}
++            info = await mcp.read_resource("data://info", run_middleware=False)
++            assert info.contents[0].content == "v2"
++            item = await mcp.read_resource("data://items/7", run_middleware=False)
++            assert item.contents[0].content == "v2"
++            prompt = await mcp.render_prompt("greet", run_middleware=False)
++            content = prompt.messages[0].content
++            assert isinstance(content, TextContent)
++            assert content.text == "v2"
++        finally:
++            auth_context_var.reset(tok)
++        assert checked == []
++
++    async def test_version_choice_sees_context_from_earlier_middleware(self):
++        """A check that depends on context set by an earlier middleware picks
++        the same version for a call as it did for the listing."""
++        tenant: contextvars.ContextVar[str | None] = contextvars.ContextVar(
++            "tenant", default=None
++        )
++
++        class SetTenant(Middleware):
++            async def on_message(self, context, call_next):
++                reset = tenant.set("acme")
++                try:
++                    return await call_next(context)
++                finally:
++                    tenant.reset(reset)
++
++        def tenant_only(ctx: AuthContext) -> bool:
++            return "tenant" not in ctx.component.tags or tenant.get() == "acme"
++
++        mcp = FastMCP(middleware=[SetTenant(), AuthMiddleware(auth=tenant_only)])
++
++        @mcp.tool(name="calc", version="1")
++        def calc_v1() -> str:
++            return "v1"
++
++        @mcp.tool(name="calc", version="2", tags={"tenant"})
++        def calc_v2() -> str:
++            return "v2"
++
++        @mcp.prompt(name="greet", version="1")
++        def greet_v1() -> str:
++            return "v1"
++
++        @mcp.prompt(name="greet", version="2", tags={"tenant"})
++        def greet_v2() -> str:
++            return "v2"
++
++        @mcp.resource("data://info", version="1")
++        def info_v1() -> str:
++            return "v1"
++
++        @mcp.resource("data://info", version="2", tags={"tenant"})
++        def info_v2() -> str:
++            return "v2"
++
++        tok = set_token(make_token(scopes=["read"]))
++        try:
++            async with Client(mcp) as client:
++                tools = await client.list_tools()
++                assert [t.meta["fastmcp"]["version"] for t in tools] == ["2"]
++                result = await client.call_tool("calc", {})
++                assert result.data == "v2"
++                prompt = await client.get_prompt("greet")
++                content = prompt.messages[0].content
++                assert isinstance(content, TextContent)
++                assert content.text == "v2"
++                contents = await client.read_resource("data://info")
++                assert contents[0].text == "v2"
++        finally:
++            auth_context_var.reset(tok)
++
++    async def test_context_middleware_between_two_auth_middlewares(self):
++        """Each AuthMiddleware picks the version with only the checks that
++        have run so far, so a later one sees context set before it."""
++        tenant: contextvars.ContextVar[str | None] = contextvars.ContextVar(
++            "tenant", default=None
++        )
++
++        class SetTenant(Middleware):
++            async def on_message(self, context, call_next):
++                reset = tenant.set("acme")
++                try:
++                    return await call_next(context)
++                finally:
++                    tenant.reset(reset)
++
++        def tenant_only(ctx: AuthContext) -> bool:
++            return "tenant" not in ctx.component.tags or tenant.get() == "acme"
++
++        mcp = FastMCP(
++            middleware=[
++                AuthMiddleware(auth=restrict_tag("admin", scopes=["admin"])),
++                SetTenant(),
++                AuthMiddleware(auth=tenant_only),
++            ]
++        )
++
++        @mcp.tool(name="calc", version="1")
++        def calc_v1() -> str:
++            return "v1"
++
++        @mcp.tool(name="calc", version="2", tags={"tenant"})
++        def calc_v2() -> str:
++            return "v2"
++
++        @mcp.tool(name="calc", version="3", tags={"admin"})
++        def calc_v3() -> str:
++            return "v3"
++
++        tok = set_token(make_token(scopes=["read"]))
++        try:
++            async with Client(mcp) as client:
++                tools = await client.list_tools()
++                assert [t.meta["fastmcp"]["version"] for t in tools] == ["2"]
++                result = await client.call_tool("calc", {})
++                assert result.data == "v2"
++        finally:
++            auth_context_var.reset(tok)
++
++    async def test_later_auth_middleware_lowers_an_earlier_choice(self):
++        mcp = FastMCP(
++            middleware=[
++                AuthMiddleware(auth=restrict_tag("admin", scopes=["admin"])),
++                AuthMiddleware(auth=restrict_tag("beta", scopes=["beta"])),
++            ]
++        )
++
++        @mcp.tool(name="calc", version="1")
++        def calc_v1() -> str:
++            return "v1"
++
++        @mcp.tool(name="calc", version="2", tags={"beta"})
++        def calc_v2() -> str:
++            return "v2"
++
++        @mcp.tool(name="calc", version="3", tags={"admin"})
++        def calc_v3() -> str:
++            return "v3"
++
++        tok = set_token(make_token(scopes=["read"]))
++        try:
++            async with Client(mcp) as client:
++                tools = await client.list_tools()
++                assert [t.meta["fastmcp"]["version"] for t in tools] == ["1"]
++                result = await client.call_tool("calc", {})
++                assert result.data == "v1"
++        finally:
++            auth_context_var.reset(tok)
++
++    async def test_resource_read_calls_check_resource_access_override(self):
++        checked: list[str] = []
++
++        class Recording(AuthMiddleware):
++            async def check_resource_access(self, context):
++                checked.append(str(context.message.uri))
++                await super().check_resource_access(context)
++
++        mcp = FastMCP(
++            middleware=[Recording(auth=restrict_tag("admin", scopes=["admin"]))]
++        )
++
++        @mcp.resource("data://info", version="1")
++        def info_v1() -> str:
++            return "v1"
++
++        @mcp.resource("data://info", version="2", tags={"admin"})
++        def info_v2() -> str:
++            return "v2"
++
++        tok = set_token(make_token(scopes=["read"]))
++        try:
++            async with Client(mcp) as client:
++                contents = await client.read_resource("data://info")
++                assert contents[0].text == "v1"
++        finally:
++            auth_context_var.reset(tok)
++        assert checked == ["data://info"]
++
++    async def test_unversioned_prompt_render_uses_listed_version(self):
++        mcp = make_restricted_tag_server()
++
++        @mcp.prompt(name="greet", version="1")
++        def greet_v1() -> str:
++            return "v1"
++
++        @mcp.prompt(name="greet", version="2", tags={"admin"})
++        def greet_v2() -> str:
++            return "v2"
++
++        tok = set_token(make_token(scopes=["read"]))
++        try:
++            async with Client(mcp) as client:
++                result = await client.get_prompt("greet")
++                assert result.messages[0].content.text == "v1"
++        finally:
++            auth_context_var.reset(tok)
++
++
+ # =============================================================================
+ # Tests for component-level auth denial messaging (issue #4054 bug 1)
+ # =============================================================================

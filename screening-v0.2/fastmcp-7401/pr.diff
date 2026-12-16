@@ -1,0 +1,781 @@
+diff --git a/docs/integrations/openapi.mdx b/docs/integrations/openapi.mdx
+index e3a4446bd7..3533df382c 100644
+--- a/docs/integrations/openapi.mdx
++++ b/docs/integrations/openapi.mdx
+@@ -92,6 +92,12 @@ Use `timeout=None` on the HTTP client to disable timeouts, or an `httpx2.Timeout
+ 
+ If you omit the `client` argument, FastMCP creates an HTTP client with a 30-second timeout using the first server URL in your OpenAPI specification.
+ 
++### Successful response schemas
++
++With output validation enabled (the default), generated tools accept the JSON schemas of all declared successful responses. For example, an operation can return a completed report with HTTP 200 or a job identifier with HTTP 202, even when those bodies have different fields. Error and `default` response schemas do not broaden the tool's output schema. An operation that also declares a bodiless success, such as HTTP 204, has no output schema because it may return without structured content.
++
++The primary response keeps its existing result format. If it is an object, object responses appear directly in `structured_content`; non-object alternatives use a `{"result": value}` wrapper, also present in `Client.call_tool(...).data`. If the primary response is non-object, all results use that wrapper and `.data` exposes the unwrapped value. `Client.call_tool(...).data` hydrates each object response to its own dataclass, so `result.data.report_id` keeps working for the HTTP 200 response and `result.data.job_id` works for the HTTP 202 response. Setting `validate_output=False` retains the primary response's existing behavior.
++
+ ## Upstream HTTP errors
+ 
+ When an OpenAPI request receives a non-success status, FastMCP reports the status and reason to the MCP caller. HTTP 429 retains the rate-limit message, "Rate limited by upstream API, please retry later". If your HTTP client returns a redirect response, the error includes its `Location` header. Redirect following is controlled by the HTTP client configuration.
+diff --git a/fastmcp_slim/fastmcp/server/providers/openapi/provider.py b/fastmcp_slim/fastmcp/server/providers/openapi/provider.py
+index f89d793208..b86e9a08ee 100644
+--- a/fastmcp_slim/fastmcp/server/providers/openapi/provider.py
++++ b/fastmcp_slim/fastmcp/server/providers/openapi/provider.py
+@@ -300,8 +300,19 @@ def _create_openapi_tool(
+     ) -> None:
+         """Create and register an OpenAPITool."""
+         combined_schema = route.flat_param_schema
++        responses = route.responses
++        if not self._validate_output and responses:
++            # The parser keeps the primary response first. With validation
++            # disabled, retain its existing wrapping behavior (and the
++            # schema-free behavior of operations with a bodiless success).
++            primary_status = next(iter(responses))
++            responses = {
++                status: response
++                for status, response in responses.items()
++                if status == primary_status or not response.content_schema
++            }
+         output_schema = extract_output_schema_from_responses(
+-            route.responses,
++            responses,
+             route.response_schemas,
+             route.openapi_version,
+         )
+diff --git a/fastmcp_slim/fastmcp/utilities/json_schema_type.py b/fastmcp_slim/fastmcp/utilities/json_schema_type.py
+index 30aeba6986..a15822d670 100644
+--- a/fastmcp_slim/fastmcp/utilities/json_schema_type.py
++++ b/fastmcp_slim/fastmcp/utilities/json_schema_type.py
+@@ -405,7 +405,11 @@ def _convert_normalized(schema: dict[str, Any], name: str | None) -> type:
+     token = _conversion.set(conversion)
+     try:
+         # Always use the top-level schema for references
+-        if schema.get("type") == "object":
++        if _is_object_union(schema):
++            # An object root whose shape comes only from anyOf converts like
++            # any nested anyOf, so each branch keeps its own class.
++            result = _schema_to_type(schema, schemas=schema)
++        elif schema.get("type") == "object":
+             result = _object_schema_to_type(schema, schemas=schema, name=name)
+             if not schema.get("properties") and ("const" in schema or "enum" in schema):
+                 result = Annotated[
+@@ -428,6 +432,18 @@ def _convert_normalized(schema: dict[str, Any], name: str | None) -> type:
+         _conversion.reset(token)
+ 
+ 
++def _is_object_union(schema: Mapping[str, Any]) -> bool:
++    """Whether an object root takes its shape only from its anyOf branches."""
++    return (
++        schema.get("type") == "object"
++        and "anyOf" in schema
++        and not schema.get("properties")
++        and "additionalProperties" not in schema
++        and "const" not in schema
++        and "enum" not in schema
++    )
++
++
+ def _root_class_name(schema: Mapping[str, Any], name: str | None) -> str | None:
+     """Name of the class the root schema converts to, or None if it has none.
+ 
+diff --git a/fastmcp_slim/fastmcp/utilities/openapi/parser.py b/fastmcp_slim/fastmcp/utilities/openapi/parser.py
+index 86da339fc6..5730b000a3 100644
+--- a/fastmcp_slim/fastmcp/utilities/openapi/parser.py
++++ b/fastmcp_slim/fastmcp/utilities/openapi/parser.py
+@@ -452,7 +452,7 @@ def _is_success_status_code(self, status_code: str) -> bool:
+     def _get_primary_success_response(
+         self, operation_responses: dict[str, Any]
+     ) -> tuple[str, Any] | None:
+-        """Get the primary success response for an MCP tool. We only need one success response."""
++        """Get the primary success response for MIME inference and schema ordering."""
+         if not operation_responses:
+             return None
+ 
+@@ -472,45 +472,21 @@ def _get_primary_success_response(
+         # If no success codes found, return None (tool will have no output schema)
+         return None
+ 
+-    def _extract_bodiless_success_responses(
+-        self, operation_responses: dict[str, Any], primary_status_code: str
+-    ) -> dict[str, ResponseInfo]:
+-        """Extract the success responses, besides the primary one, that declare no body.
+-
+-        Such a response (e.g. a 204 next to a 201) means the operation may answer
+-        without a body, so the tool cannot promise structured output.
+-        """
+-        bodiless_responses: dict[str, ResponseInfo] = {}
+-        for status_code, resp_or_ref in operation_responses.items():
+-            if status_code == primary_status_code or not str(status_code).startswith(
+-                "2"
+-            ):
+-                continue
+-            try:
+-                response = self._resolve_ref(resp_or_ref)
+-            except ValueError as e:
+-                logger.debug(f"Skipping unresolved response {status_code}: {e}")
+-                continue
+-            if isinstance(response, self.response_cls) and not response.content:
+-                bodiless_responses[str(status_code)] = ResponseInfo(
+-                    description=response.description
+-                )
+-        return bodiless_responses
+-
+     def _extract_responses(
+-        self, operation_responses: dict[str, Any] | None
++        self, operation_responses: dict[str, Any] | None, *, json_only: bool = False
+     ) -> dict[str, ResponseInfo]:
+         """Extract and resolve response information.
+ 
+-        Only includes the primary success response for MCP tools, plus any other
+-        success response that has no body.
++        Keeps the primary response and other JSON or bodiless successes,
++        without importing error schemas into the tool's output schema.
+         """
+         extracted_responses: dict[str, ResponseInfo] = {}
+ 
+         if not operation_responses:
+             return extracted_responses
+ 
+-        # For MCP tools, we only need the primary success response
++        # Keep the primary response first for MIME inference and the established
++        # single-response output schema, then collect other declared successes.
+         primary_response = self._get_primary_success_response(operation_responses)
+         if not primary_response:
+             logger.debug("No success responses found, tool will have no output schema")
+@@ -535,6 +511,13 @@ def _extract_responses(
+             # Extract content schemas
+             if hasattr(response, "content") and response.content:
+                 for media_type_str, media_type_obj in response.content.items():
++                    if json_only:
++                        media_type = media_type_str.split(";", 1)[0].strip().lower()
++                        if media_type not in {
++                            "application/json",
++                            "text/json",
++                        } and not media_type.endswith("+json"):
++                            continue
+                     if (
+                         media_type_obj
+                         and hasattr(media_type_obj, "media_type_schema")
+@@ -584,6 +567,9 @@ def _extract_responses(
+                         # type inference can still use the declared content type.
+                         resp_info.content_schema.setdefault(media_type_str, {})
+ 
++                if json_only and not resp_info.content_schema:
++                    return extracted_responses
++
+             extracted_responses[str(status_code)] = resp_info
+         except ValueError as e:
+             # Re-raise ValueError for external reference errors
+@@ -603,9 +589,13 @@ def _extract_responses(
+                 exc_info=False,
+             )
+ 
+-        extracted_responses.update(
+-            self._extract_bodiless_success_responses(operation_responses, status_code)
+-        )
++        for other_status, other_response in operation_responses.items():
++            if other_status != status_code and str(other_status).startswith("2"):
++                extracted_responses.update(
++                    self._extract_responses(
++                        {other_status: other_response}, json_only=True
++                    )
++                )
+         return extracted_responses
+ 
+     def _extract_schema_dependencies(
+diff --git a/fastmcp_slim/fastmcp/utilities/openapi/schemas.py b/fastmcp_slim/fastmcp/utilities/openapi/schemas.py
+index fbc290627a..c26379907d 100644
+--- a/fastmcp_slim/fastmcp/utilities/openapi/schemas.py
++++ b/fastmcp_slim/fastmcp/utilities/openapi/schemas.py
+@@ -2,9 +2,17 @@
+ 
+ import re
+ from collections import Counter
++from collections.abc import Iterator
+ from typing import Any
+ 
+-from fastmcp.utilities.json_schema import ref_target_name
++from fastmcp.utilities.json_schema import (
++    _SUBSCHEMA_LIST_KEYS,
++    _SUBSCHEMA_MAP_KEYS,
++    _SUBSCHEMA_VALUE_KEYS,
++    _copy_schema,
++    ref_target_name,
++)
++from fastmcp.utilities.json_schema_type import _json_values_equal
+ from fastmcp.utilities.logging import get_logger
+ 
+ from .json_schema_converter import (
+@@ -1050,11 +1058,11 @@ def extract_output_schema_from_responses(
+     """
+     Extract output schema from OpenAPI responses for use as MCP tool output schema.
+ 
+-    This function finds the first successful response (200, 201, 202, 204) with a
+-    JSON-compatible content type and extracts its schema. If the schema is not an
+-    object type, it wraps it to comply with MCP requirements. When any successful
+-    response has no content, there is no output schema, since the operation may
+-    answer without a body.
++    The primary success response keeps its existing schema. Distinct JSON
++    schemas from other declared successes form a union, since any of them can
++    be returned by the operation. Non-object results are wrapped to comply
++    with MCP requirements. If any successful response has no content, there
++    is no output schema, since the operation may answer without a body.
+ 
+     Args:
+         responses: Dictionary of ResponseInfo objects keyed by status code
+@@ -1095,6 +1103,48 @@ def extract_output_schema_from_responses(
+     if response_info is None or not response_info.content_schema:
+         return None
+ 
++    primary_schema = _extract_response_output_schema(
++        response_info, schema_definitions, openapi_version
++    )
++    if primary_schema is None:
++        return None
++
++    output_schemas = [primary_schema]
++    for status_code, alternative in responses.items():
++        if alternative is response_info or not status_code.startswith("2"):
++            continue
++        # Other media types retain their existing handling. This union covers
++        # JSON successes, whose structured content is validated by MCP clients.
++        json_content = {
++            media_type: schema
++            for media_type, schema in alternative.content_schema.items()
++            if (normalized := media_type.split(";", 1)[0].strip().lower())
++            in {"application/json", "text/json"}
++            or normalized.endswith("+json")
++        }
++        if not json_content:
++            continue
++        schema = _extract_response_output_schema(
++            ResponseInfo(content_schema=json_content),
++            schema_definitions,
++            openapi_version,
++        )
++        if schema is None:
++            return None
++        if not any(_json_values_equal(schema, existing) for existing in output_schemas):
++            output_schemas.append(schema)
++
++    if len(output_schemas) == 1:
++        return primary_schema
++    return _combine_response_output_schemas(output_schemas)
++
++
++def _extract_response_output_schema(
++    response_info: ResponseInfo,
++    schema_definitions: dict[str, Any] | None,
++    openapi_version: str | None,
++) -> dict[str, Any] | None:
++    """Convert one response using the established media-type and wrapping rules."""
+     # Prefer application/json, then fall back to other JSON-compatible types
+     json_compatible_types = [
+         "application/json",
+@@ -1200,6 +1250,103 @@ def extract_output_schema_from_responses(
+     return output_schema
+ 
+ 
++def _combine_response_output_schemas(schemas: list[dict[str, Any]]) -> dict[str, Any]:
++    """Union response contracts without dropping validation or duplicating $defs."""
++    # Keep the primary response's wire format. When it is an object, only
++    # non-object alternatives use the runtime's existing "result" fallback.
++    wrap_result = bool(schemas[0].get("x-fastmcp-wrap-result"))
++    branches = []
++    definitions: dict[str, Any] = {}
++    conflicting_defs = False
++    for schema in schemas:
++        response_schema = (
++            schema["properties"]["result"]
++            if schema.get("x-fastmcp-wrap-result")
++            else schema
++        )
++        # A named schema is its own resource: its definitions cannot be hoisted
++        # into the surrounding union without changing local reference targets.
++        if "$id" in response_schema:
++            continue
++        for name, definition in schema.get("$defs", {}).items():
++            if name in definitions and not _json_values_equal(
++                definitions[name], definition
++            ):
++                conflicting_defs = True
++            definitions[name] = definition
++
++    # Usually all responses share the operation's component definitions. Inline
++    # $defs may instead use the same name for different schemas; those need
++    # separate roots so one successful response cannot overwrite another.
++    if conflicting_defs:
++        definitions = {}
++    for index, schema in enumerate(schemas):
++        if wrap_result and schema.get("x-fastmcp-wrap-result"):
++            branch = _copy_schema(schema["properties"]["result"])
++        else:
++            branch = _copy_schema(schema)
++            branch.pop("x-fastmcp-wrap-result", None)
++        if "$id" in branch:
++            branches.append(branch)
++            continue
++        if conflicting_defs:
++            branch["$defs"] = _copy_schema(schema.get("$defs", {}))
++        else:
++            branch.pop("$defs", None)
++
++        # A local pointer into a response's own properties must also keep that
++        # root after nesting under anyOf (shared #/$defs pointers can stay put).
++        local_refs = [
++            node
++            for node in _response_schema_nodes(branch)
++            if isinstance(ref := node.get("$ref"), str)
++            and ref.startswith("#/")
++            and (conflicting_defs or not ref.startswith("#/$defs/"))
++        ]
++        if local_refs:
++            name = f"Response{index}"
++            while name in definitions:
++                name = f"_{name}"
++            prefix = f"#/$defs/{name}"
++            for node in local_refs:
++                node["$ref"] = prefix + node["$ref"][1:]
++            definitions[name] = branch
++            branch = {"$ref": prefix}
++        branches.append(branch)
++
++    union: dict[str, Any] = {"anyOf": branches}
++    if wrap_result:
++        result: dict[str, Any] = {
++            "type": "object",
++            "properties": {"result": union},
++            "required": ["result"],
++            "x-fastmcp-wrap-result": True,
++        }
++    else:
++        result = {"type": "object", **union}
++    if definitions:
++        result["$defs"] = definitions
++    return result
++
++
++def _response_schema_nodes(schema: dict[str, Any]) -> Iterator[dict[str, Any]]:
++    """Walk one schema resource, excluding named resources and literal data."""
++    stack: list[Any] = [schema]
++    while stack:
++        node = stack.pop()
++        if isinstance(node, dict):
++            if "$id" in node:
++                continue
++            yield node
++            for key, value in node.items():
++                if key in _SUBSCHEMA_MAP_KEYS and isinstance(value, dict):
++                    stack.extend(value.values())
++                elif key in _SUBSCHEMA_VALUE_KEYS or key in _SUBSCHEMA_LIST_KEYS:
++                    stack.append(value)
++        elif isinstance(node, list):
++            stack.extend(node)
++
++
+ # Export public symbols
+ __all__ = [
+     "_combine_schemas",
+diff --git a/tests/server/providers/openapi/test_alternate_json_success.py b/tests/server/providers/openapi/test_alternate_json_success.py
+new file mode 100644
+index 0000000000..a6910e7af1
+--- /dev/null
++++ b/tests/server/providers/openapi/test_alternate_json_success.py
+@@ -0,0 +1,308 @@
++"""Successful JSON responses must be accepted for every advertised status."""
++
++from copy import deepcopy
++from dataclasses import asdict, is_dataclass
++from typing import Any
++
++import httpx2
++import pytest
++from jsonschema import Draft202012Validator
++
++from fastmcp import Client, FastMCP
++from fastmcp.utilities.openapi import parse_openapi_to_http_routes
++from fastmcp.utilities.openapi.schemas import extract_output_schema_from_responses
++
++READY_SCHEMA = {
++    "type": "object",
++    "properties": {"report_id": {"type": "integer"}},
++    "required": ["report_id"],
++}
++QUEUED_SCHEMA = {
++    "type": "object",
++    "properties": {"job_id": {"type": "string"}},
++    "required": ["job_id"],
++}
++
++
++def response(schema: dict[str, Any]) -> dict[str, Any]:
++    return {"description": "OK", "content": {"application/json": {"schema": schema}}}
++
++
++def spec_for(responses: dict[str, Any], version: str = "3.1.0") -> dict[str, Any]:
++    return {
++        "openapi": version,
++        "info": {"title": "Report generation", "version": "1.0"},
++        "paths": {
++            "/reports": {
++                "post": {
++                    "operationId": "generate_report",
++                    "responses": responses,
++                }
++            }
++        },
++    }
++
++
++async def call_report(
++    spec: dict[str, Any],
++    status_code: int,
++    payload: Any,
++    *,
++    validate_output: bool = True,
++):
++    calls = 0
++
++    def respond(request: httpx2.Request) -> httpx2.Response:
++        nonlocal calls
++        calls += 1
++        return httpx2.Response(status_code, json=payload)
++
++    async with httpx2.AsyncClient(
++        base_url="https://reports.example.test", transport=httpx2.MockTransport(respond)
++    ) as upstream:
++        server = FastMCP.from_openapi(
++            openapi_spec=spec, client=upstream, validate_output=validate_output
++        )
++        async with Client(server) as client:
++            (tool,) = await client.list_tools()
++            try:
++                result = await client.call_tool("generate_report", {})
++            finally:
++                assert calls == 1
++    return tool, result
++
++
++@pytest.mark.parametrize("version", ["3.0.3", "3.1.0"])
++@pytest.mark.parametrize("status_code", [200, 202])
++@pytest.mark.parametrize("references", [False, True])
++@pytest.mark.parametrize("reverse", [False, True])
++async def test_alternate_json_success_reaches_client(
++    version: str, status_code: int, references: bool, reverse: bool
++) -> None:
++    schemas = {"Ready": READY_SCHEMA, "Queued": QUEUED_SCHEMA}
++    responses = {
++        code: response(
++            {"$ref": f"#/components/schemas/{name}"} if references else schemas[name]
++        )
++        for code, name in [("200", "Ready"), ("202", "Queued")]
++    }
++    if reverse:
++        responses = dict(reversed(list(responses.items())))
++    spec = spec_for(responses, version)
++    spec["components"] = {"schemas": schemas}
++    expected = {"report_id": 42} if status_code == 200 else {"job_id": "job-42"}
++    tool, result = await call_report(spec, status_code, expected)
++
++    assert tool.output_schema is not None
++    assert tool.output_schema["type"] == "object"
++    assert result.is_error is False
++    assert result.structured_content == expected
++    # Each declared response still hydrates to its own dataclass.
++    assert is_dataclass(result.data)
++    assert asdict(result.data) == expected
++    if status_code == 200:
++        assert result.data.report_id == 42
++    else:
++        assert result.data.job_id == "job-42"
++
++
++@pytest.mark.parametrize(
++    "schema,value",
++    [
++        ({"type": "string"}, "job-42"),
++        ({"type": "integer"}, 42),
++        ({"type": "array", "items": {"type": "integer"}}, [41, 42]),
++    ],
++)
++@pytest.mark.parametrize("status_code", [200, 202])
++@pytest.mark.parametrize("primary_object", [False, True])
++async def test_mixed_object_and_non_object_successes(
++    schema: dict[str, Any], value: Any, status_code: int, primary_object: bool
++) -> None:
++    schemas = (READY_SCHEMA, schema) if primary_object else (schema, READY_SCHEMA)
++    spec = spec_for({code: response(s) for code, s in zip(("200", "202"), schemas)})
++    is_object = (status_code == 200) == primary_object
++    expected = {"report_id": 42} if is_object else value
++    tool, result = await call_report(spec, status_code, expected)
++
++    assert tool.output_schema is not None
++    assert bool(tool.output_schema.get("x-fastmcp-wrap-result")) is not primary_object
++    structured = expected if primary_object and is_object else {"result": expected}
++    assert result.structured_content == structured
++    data = asdict(result.data) if is_dataclass(result.data) else result.data
++    assert data == (structured if primary_object else expected)
++
++
++async def test_overlapping_json_success_schemas_accept_a_shared_result() -> None:
++    spec = spec_for({"200": response(READY_SCHEMA), "202": response(QUEUED_SCHEMA)})
++    expected = {"report_id": 42, "job_id": "job-42"}
++    _, result = await call_report(spec, 202, expected)
++    assert result.structured_content == expected
++
++
++@pytest.mark.parametrize("other_status", ["400", "500", "default"])
++async def test_error_response_schema_does_not_widen_success_output(
++    other_status: str,
++) -> None:
++    spec = spec_for(
++        {
++            "200": response(READY_SCHEMA),
++            "202": response(QUEUED_SCHEMA),
++            other_status: response({"type": "object"}),
++        }
++    )
++    with pytest.raises(RuntimeError, match="Invalid structured content"):
++        await call_report(spec, 200, {"unexpected": True})
++
++
++@pytest.mark.parametrize("status_code", [200, 202])
++@pytest.mark.parametrize("field", ["value", "default"])
++async def test_distinct_response_local_definitions_remain_distinct(
++    status_code: int, field: str
++) -> None:
++    schemas = {}
++    for code, kind, value_type in [
++        ("200", "ready", "integer"),
++        ("202", "queued", "string"),
++    ]:
++        schemas[code] = {
++            "type": "object",
++            "properties": {
++                "kind": {"type": "string", "enum": [kind]},
++                field: {"$ref": "#/$defs/Value"},
++            },
++            "required": ["kind", field],
++            "$defs": {"Value": {"type": value_type}},
++        }
++    spec = spec_for({code: response(schema) for code, schema in schemas.items()})
++    before = deepcopy(spec)
++    expected = (
++        {"kind": "ready", field: 42}
++        if status_code == 200
++        else {"kind": "queued", field: "job-42"}
++    )
++    _, result = await call_report(spec, status_code, expected)
++    assert result.structured_content == expected
++    assert spec == before
++
++
++async def test_identical_json_successes_keep_single_output_schema() -> None:
++    spec = spec_for({"200": response(READY_SCHEMA), "202": response(READY_SCHEMA)})
++    tool, result = await call_report(spec, 202, {"report_id": 42})
++    assert tool.output_schema == READY_SCHEMA
++    assert result.structured_content == {"report_id": 42}
++
++
++@pytest.mark.parametrize(
++    "schema,value",
++    [
++        ({"type": "integer"}, 42),
++        ({"type": "array", "items": {"type": "integer"}}, [41, 42]),
++    ],
++)
++@pytest.mark.parametrize("status_code", [200, 202])
++async def test_disabled_validation_preserves_primary_response_wrapping(
++    schema: dict[str, Any], value: Any, status_code: int
++) -> None:
++    spec = spec_for({"200": response(READY_SCHEMA), "202": response(schema)})
++    payload = {"report_id": 42} if status_code == 200 else value
++    tool, result = await call_report(spec, status_code, payload, validate_output=False)
++
++    assert tool.output_schema == {"type": "object", "additionalProperties": True}
++    expected = payload if status_code == 200 else {"result": payload}
++    assert result.structured_content == expected
++    assert result.data == expected
++
++
++@pytest.mark.parametrize("status_code", [200, 202])
++@pytest.mark.parametrize("local_definitions", [False, True])
++async def test_boolean_and_number_success_values_remain_distinct(
++    status_code: int, local_definitions: bool
++) -> None:
++    responses = {}
++    for code, value in [("200", 1), ("202", True)]:
++        value_schema = {"enum": [value]}
++        schema: dict[str, Any] = {
++            "type": "object",
++            "properties": {"value": value_schema},
++            "required": ["value"],
++        }
++        if local_definitions:
++            # Distinct response shapes must not share conflicting definitions.
++            schema["properties"] = {
++                "kind": {"enum": [code]},
++                "value": {"$ref": "#/$defs/Value"},
++            }
++            schema["required"] = ["kind", "value"]
++            schema["$defs"] = {"Value": value_schema}
++        responses[code] = response(schema)
++
++    expected: dict[str, Any] = {"value": 1 if status_code == 200 else True}
++    if local_definitions:
++        expected["kind"] = str(status_code)
++    _, result = await call_report(spec_for(responses), status_code, expected)
++    assert result.structured_content == expected
++    assert type(result.structured_content["value"]) is type(expected["value"])
++
++
++@pytest.mark.parametrize("status_code", [200, 202])
++@pytest.mark.parametrize("conflicting_definitions", [False, True])
++async def test_response_schema_ids_keep_local_definitions(
++    status_code: int, conflicting_definitions: bool
++) -> None:
++    responses = {}
++    for code in ["200", "202"]:
++        value_type = (
++            "string" if conflicting_definitions and code == "202" else "integer"
++        )
++        schema = {
++            "$id": f"https://schemas.example.test/reports/{code}",
++            "type": "object",
++            "properties": {"value": {"$ref": "#/$defs/Value"}},
++            "required": ["value"],
++            "$defs": {"Value": {"type": value_type}},
++        }
++        responses[code] = response(schema)
++    spec = spec_for(responses)
++    before = deepcopy(spec)
++    value = "job-42" if conflicting_definitions and status_code == 202 else 42
++
++    # Validate the exported schema before Tool's compression can inline refs.
++    (route,) = parse_openapi_to_http_routes(spec)
++    output_schema = extract_output_schema_from_responses(
++        route.responses, route.response_schemas, route.openapi_version
++    )
++    assert output_schema is not None
++    Draft202012Validator(output_schema).validate({"value": value})
++
++    _, result = await call_report(spec, status_code, {"value": value})
++
++    assert result.structured_content == {"value": value}
++    assert spec == before
++
++
++@pytest.mark.parametrize("status_code", [200, 202])
++async def test_embedded_schema_ids_keep_their_reference_scope(status_code: int) -> None:
++    responses = {}
++    for code in ["200", "202"]:
++        schema = {
++            "type": "object",
++            "properties": {
++                "kind": {"$ref": "#/$defs/Kind"},
++                "item": {
++                    "$id": f"https://schemas.example.test/items/{code}",
++                    "type": "object",
++                    "properties": {"value": {"$ref": "#/$defs/Value"}},
++                    "required": ["value"],
++                    "$defs": {"Value": {"type": "integer"}},
++                },
++            },
++            "required": ["kind", "item"],
++            "$defs": {"Kind": {"enum": [code]}},
++        }
++        responses[code] = response(schema)
++    expected = {"kind": str(status_code), "item": {"value": 42}}
++
++    _, result = await call_report(spec_for(responses), status_code, expected)
++
++    assert result.structured_content == expected
+diff --git a/tests/utilities/json_schema_type/test_unions.py b/tests/utilities/json_schema_type/test_unions.py
+index afa624bdbc..3f09b52c24 100644
+--- a/tests/utilities/json_schema_type/test_unions.py
++++ b/tests/utilities/json_schema_type/test_unions.py
+@@ -126,3 +126,51 @@ def test_nested_object_integer_id(self, nested_union_object):
+         result = validator.validate_python({"id": 123, "data": None})
+         assert result.id == 123
+         assert result.data is None
++
++
++class TestObjectRootWithAnyOf:
++    """An object root that declares its shape only through anyOf."""
++
++    @pytest.fixture
++    def root_union(self):
++        return TypeAdapter(
++            json_schema_to_type(
++                {
++                    "type": "object",
++                    "anyOf": [
++                        {
++                            "type": "object",
++                            "properties": {"report_id": {"type": "integer"}},
++                            "required": ["report_id"],
++                        },
++                        {
++                            "type": "object",
++                            "properties": {"job_id": {"type": "string"}},
++                            "required": ["job_id"],
++                        },
++                    ],
++                }
++            )
++        )
++
++    def test_first_branch_hydrates_to_dataclass(self, root_union):
++        assert root_union.validate_python({"report_id": 1}).report_id == 1
++
++    def test_second_branch_hydrates_to_dataclass(self, root_union):
++        assert root_union.validate_python({"job_id": "j"}).job_id == "j"
++
++    def test_value_matching_no_branch_is_rejected(self, root_union):
++        with pytest.raises(ValidationError):
++            root_union.validate_python({"other": 1})
++
++    def test_root_with_properties_keeps_its_class(self):
++        validator = TypeAdapter(
++            json_schema_to_type(
++                {
++                    "type": "object",
++                    "properties": {"a": {"type": "integer"}},
++                    "anyOf": [{"required": ["a"]}],
++                }
++            )
++        )
++        assert validator.validate_python({"a": 1}).a == 1
+diff --git a/tests/utilities/openapi/test_parser.py b/tests/utilities/openapi/test_parser.py
+index 061ac16dd8..46e4358768 100644
+--- a/tests/utilities/openapi/test_parser.py
++++ b/tests/utilities/openapi/test_parser.py
+@@ -553,7 +553,7 @@ def test_parameter_example_propagation(self):
+ class TestBodilessSuccessResponses:
+     """Test which success responses the parser keeps for an operation."""
+ 
+-    def test_only_primary_and_bodiless_success_responses_are_extracted(self):
++    def test_json_and_bodiless_success_responses_are_extracted(self):
+         json_content = {"application/json": {"schema": {"type": "object"}}}
+         spec = {
+             "openapi": "3.0.0",
+@@ -567,6 +567,12 @@ def test_only_primary_and_bodiless_success_responses_are_extracted(self):
+                             "202": {"description": "Accepted"},
+                             "204": {"$ref": "#/components/responses/NoContent"},
+                             "206": {"description": "Partial", "content": json_content},
++                            "207": {
++                                "description": "Other media",
++                                "content": {
++                                    "application/pdf": {"schema": {"type": "string"}}
++                                },
++                            },
+                             "404": {"description": "Not found"},
+                             "default": {"description": "Error"},
+                         },
+@@ -578,7 +584,7 @@ def test_only_primary_and_bodiless_success_responses_are_extracted(self):
+ 
+         (route,) = parse_openapi_to_http_routes(spec)
+ 
+-        assert list(route.responses) == ["201", "202", "204"]
++        assert list(route.responses) == ["201", "202", "204", "206"]
+         assert route.responses["201"].content_schema == {
+             "application/json": {"type": "object"}
+         }

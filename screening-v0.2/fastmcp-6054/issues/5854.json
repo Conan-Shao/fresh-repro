@@ -1,0 +1,20 @@
+{
+ "number": 5854,
+ "title": "[Bug] Resource templates with Pydantic field aliases register but every read fails",
+ "body": "## Summary\n\nA resource template whose function parameter uses a Pydantic field alias registers successfully and matches its URI template, but every read that supplies that parameter fails validation:\n\n```python\n@mcp.resource(\"data://items/{id}\")\ndef item(id: str = Field(alias=\"identifier\")) -> str:\n    return f\"item:{id}\"\n```\n\n`read_resource(\"data://items/7\")` raises:\n\n```\nResourceError: 2 validation errors for item\nidentifier Missing required argument\nid Unexpected keyword argument\n```\n\nQuery-string templates (`data://search{?q}` with `q: str = Field(alias=\"query\")`, read via `?q=hi`) fail identically. Reads that only use a default work by accident. This is the resource-template counterpart of the prompt bug fixed in #5836: tools support aliases because they validate against the call schema directly.\n\n## Reproduction (current `main` adf90b66, offline)\n\n```python\nfrom pydantic import Field\n\n@mcp.resource(\"data://items/{id}\")\ndef item(id: str = Field(alias=\"identifier\")) -> str:\n    return f\"item:{id}\"\n\n@mcp.resource(\"data://search{?q}\")\ndef search(q: str = Field(default=\"all\", alias=\"query\")) -> str:\n    return f\"search:{q}\"\n```\n\nObserved: `data://items/7` and `data://search?q=hi` raise the validation error above, while `data://search` returns `search:all`.\n\nExpected: `item:7` and `search:hi`.\n\n## Root cause\n\n`fastmcp_slim/fastmcp/resources/template.py`:\n\n- `FunctionResourceTemplate.read` receives path/query values keyed by Python parameter names (URI placeholders are normalized to Python identifiers by `from_function`/`match_uri_template`).\n- `from_function` wraps the function with `validate_call(...)` (~line 823), and Pydantic's call schema names the parameter after its alias (`identifier`), so passing `id=...` fails both the missing-alias and unexpected-name checks.\n- `from_function` (~685-804) also only maps URI names to Python names, so registering `{identifier}` for the Python parameter `id` is rejected.\n\n## Suggested fix\n\nMirror the prompt Field-alias mapping: derive an advertised(alias) → Python-name mapping from resolved type hints and Pydantic `FieldInfo` (`validation_alias` string, then `alias` string, else Python name), exclude injected parameters, and translate extracted path/query params to the call-schema name before invocation. Keep unknown/extra argument filtering unchanged. Registering the alias as the URI placeholder remains a separate design decision and can stay rejected.\n\n## Tests\n\nA fix with six regression tests is ready (aliased path, aliased query with override and default, `validation_alias`, unaliased control, injected Context excluded, unknown argument behavior unchanged). I'll open the linked PR with red/green evidence.\n\n\n<!-- oss-candidate:9e11f400572d4330d5aff047 -->",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5854",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T14:23:25Z"
+}

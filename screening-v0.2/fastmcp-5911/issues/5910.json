@@ -1,0 +1,31 @@
+{
+ "number": 5910,
+ "title": "Proxied tools/call and prompts/get results report the backend's serverInfo instead of the gateway's",
+ "body": "A gateway built with `create_proxy` is supposed to present its own identity (the docs say \"By default the gateway keeps its own `serverInfo`\"). With the 2026-07-28 protocol every result carries `_meta[\"io.modelcontextprotocol/serverInfo\"]`, and `resources/read` through the proxy correctly names the gateway. But `tools/call` and `prompts/get` results come back stamped with the backend's name, so a client cannot tell which server answered and the backend's internal name leaks through the gateway. Anyone running a gateway in front of an internal server and talking to it with a current client hits this.\n\n```python\nimport asyncio\n\nimport mcp_types\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.server import create_proxy\n\nbackend = FastMCP(\"backend-server\")\n\n\n@backend.tool\ndef echo(text: str) -> str:\n    return text\n\n\n@backend.resource(\"data://hello\")\ndef hello() -> str:\n    return \"hi\"\n\n\n@backend.prompt\ndef greet() -> str:\n    return \"hello\"\n\n\nasync def main() -> None:\n    proxy = create_proxy(backend, name=\"gateway\")\n    async with Client(proxy) as client:\n        results = {\n            \"tools/call\": await client.call_tool_mcp(\"echo\", {\"text\": \"x\"}),\n            \"resources/read\": await client.read_resource_mcp(\"data://hello\"),\n            \"prompts/get\": await client.get_prompt_mcp(\"greet\", {}),\n        }\n    for operation, result in results.items():\n        stamp = (result.meta or {})[mcp_types.SERVER_INFO_META_KEY]\n        print(operation, stamp[\"name\"])\n\n\nasyncio.run(main())\n```\n\nRun with `uv run python repro.py`.\n\nActual output:\n\n```\ntools/call backend-server\nresources/read gateway\nprompts/get backend-server\n```\n\nExpected: all three results name `gateway`, the proxy the client is connected to.\n\nThe proxy already strips the backend's stamp on the resource paths, and the SDK only adds its own stamp when the key is absent, so the copied value wins on tools and prompts.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5910",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T22:18:37Z"
+}

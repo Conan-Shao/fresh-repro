@@ -1,0 +1,129 @@
+diff --git a/sqlglot/expressions/aggregate.py b/sqlglot/expressions/aggregate.py
+index 92b6fe1486..fff83d9b78 100644
+--- a/sqlglot/expressions/aggregate.py
++++ b/sqlglot/expressions/aggregate.py
+@@ -138,7 +138,12 @@ class FirstValue(Expression, AggFunc):
+ 
+ 
+ class GroupConcat(Expression, AggFunc):
+-    arg_types = {"this": True, "separator": False, "on_overflow": False}
++    arg_types = {
++        "this": True,
++        "separator": False,
++        "on_overflow": False,
++        "null_separator_is_empty": False,
++    }
+ 
+ 
+ class Grouping(Expression, AggFunc):
+diff --git a/sqlglot/generators/duckdb.py b/sqlglot/generators/duckdb.py
+index d09a687d16..a3235a944c 100644
+--- a/sqlglot/generators/duckdb.py
++++ b/sqlglot/generators/duckdb.py
+@@ -1745,7 +1745,6 @@ class DuckDBGenerator(generator.Generator):
+         exp.GenerateSeries: generate_series_sql("GENERATE_SERIES", "RANGE"),
+         exp.GenerateTimestampArray: _generate_datetime_array_sql,
+         exp.Getbit: getbit_sql,
+-        exp.GroupConcat: lambda self, e: groupconcat_sql(self, e, within_group=False),
+         exp.Explode: rename_func("UNNEST"),
+         exp.IcebergProperty: lambda *_: "",
+         exp.IntDiv: lambda self, e: self.binary(e, "//"),
+@@ -3716,6 +3715,18 @@ def arrayexcept_sql(self, expression: exp.ArrayExcept) -> str:
+             exp.replace_placeholders(self.ARRAY_EXCEPT_SET_TEMPLATE, arr1=arr1, arr2=arr2)
+         )
+ 
++    def groupconcat_sql(self, expression: exp.GroupConcat) -> str:
++        separator = expression.args.get("separator")
++        if (
++            expression.args.get("null_separator_is_empty")
++            and separator is not None
++            and not separator.is_string
++        ):
++            expression.set(
++                "separator", exp.Coalesce(this=separator, expressions=[exp.Literal.string("")])
++            )
++        return groupconcat_sql(self, expression, within_group=False)
++
+     def arrayslice_sql(self, expression: exp.ArraySlice) -> str:
+         """
+         Spark's SLICE uses a length, so normalize negative starts before computing
+diff --git a/sqlglot/parsers/sqlite.py b/sqlglot/parsers/sqlite.py
+index b181eee4cf..ea7cc88edc 100644
+--- a/sqlglot/parsers/sqlite.py
++++ b/sqlglot/parsers/sqlite.py
+@@ -166,6 +166,12 @@ def _parse_is(self, this: exp.Expr | None) -> exp.Expr | None:
+ 
+         return this
+ 
++    def _parse_string_agg(self) -> exp.GroupConcat:
++        expression = super()._parse_string_agg()
++        separator = expression.args.get("separator")
++        expression.set("null_separator_is_empty", True)
++        return expression
++
+     def _parse_is_rhs(self, distinct: bool = False) -> exp.Expr | None:
+         # Ordering comparisons bind above IS, but range predicates bind below it.
+         this = self._parse_bitwise()
+diff --git a/tests/dialects/test_duckdb.py b/tests/dialects/test_duckdb.py
+index 75f48b5477..761c8f58b2 100644
+--- a/tests/dialects/test_duckdb.py
++++ b/tests/dialects/test_duckdb.py
+@@ -2081,6 +2081,7 @@ def test_duckdb(self):
+         )
+         self.validate_identity("LISTAGG(x, ', ')")
+         self.validate_identity("STRING_AGG(x, ', ')", "LISTAGG(x, ', ')")
++        self.validate_identity("STRING_AGG(x, NULL)", "LISTAGG(x, NULL)")
+ 
+         self.validate_all(
+             "SELECT CONCAT(foo)",
+diff --git a/tests/dialects/test_sqlite.py b/tests/dialects/test_sqlite.py
+index 3fffd21cca..50191e6a87 100644
+--- a/tests/dialects/test_sqlite.py
++++ b/tests/dialects/test_sqlite.py
+@@ -10,6 +10,46 @@
+ class TestSQLite(Validator):
+     dialect = "sqlite"
+ 
++    def test_group_concat_null_separator(self):
++        for separator, duckdb_separator in (
++            ("NULL", "NULL"),
++            (":separator", "$separator"),
++            ("CAST(NULL AS TEXT)", "CAST(NULL AS TEXT)"),
++        ):
++            sql = f"SELECT GROUP_CONCAT(x, {separator}) FROM t"
++            self.validate_all(
++                sql,
++                write={
++                    "sqlite": sql,
++                    "duckdb": f"SELECT LISTAGG(x, COALESCE({duckdb_separator}, '')) FROM t",
++                },
++            )
++
++        self.validate_all(
++            "SELECT GROUP_CONCAT(x, NULL ORDER BY y) FILTER(WHERE z > 0) FROM t",
++            write={
++                "sqlite": "SELECT GROUP_CONCAT(x, NULL ORDER BY y) FILTER(WHERE z > 0) FROM t",
++                "duckdb": "SELECT LISTAGG(x, COALESCE(NULL, '') ORDER BY y NULLS FIRST) FILTER(WHERE z > 0) FROM t",
++            },
++        )
++        self.validate_all(
++            "SELECT STRING_AGG(x, NULL) FROM t",
++            write={
++                "sqlite": "SELECT GROUP_CONCAT(x, NULL) FROM t",
++                "duckdb": "SELECT LISTAGG(x, COALESCE(NULL, '')) FROM t",
++            },
++        )
++        for sql, expected in (
++            ("GROUP_CONCAT(x)", "LISTAGG(x, ',')"),
++            ("GROUP_CONCAT(x, '')", "LISTAGG(x, '')"),
++            ("GROUP_CONCAT(x, ',')", "LISTAGG(x, ',')"),
++            ("GROUP_CONCAT(x, 'NULL')", "LISTAGG(x, 'NULL')"),
++        ):
++            self.validate_all(
++                sql,
++                write={"duckdb": expected},
++            )
++
+     def test_group_concat_distinct_separator(self):
+         self.validate_all(
+             "SELECT GROUP_CONCAT(DISTINCT x) FROM t",

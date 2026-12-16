@@ -1,0 +1,533 @@
+diff --git a/fastmcp_slim/fastmcp/server/auth/jwt_issuer.py b/fastmcp_slim/fastmcp/server/auth/jwt_issuer.py
+index 6715e40833..01ce6509b1 100644
+--- a/fastmcp_slim/fastmcp/server/auth/jwt_issuer.py
++++ b/fastmcp_slim/fastmcp/server/auth/jwt_issuer.py
+@@ -179,6 +179,7 @@ def issue_refresh_token(
+         jti: str,
+         expires_in: int,
+         upstream_claims: dict[str, Any] | None = None,
++        grant_id: str | None = None,
+     ) -> str:
+         """Issue a minimal FastMCP refresh token.
+ 
+@@ -192,6 +193,9 @@ def issue_refresh_token(
+             jti: Unique token identifier (maps to upstream token)
+             expires_in: Token lifetime in seconds (should match upstream refresh expiry)
+             upstream_claims: Optional claims from upstream IdP token to include
++            grant_id: The grant this token belongs to, which stays the same
++                across rotations, so revocation can end the grant without
++                looking the token up in storage
+ 
+         Returns:
+             Signed JWT token
+@@ -209,6 +213,8 @@ def issue_refresh_token(
+             "jti": jti,
+             "token_use": "refresh",
+         }
++        if grant_id:
++            payload["grant"] = grant_id
+ 
+         if upstream_claims:
+             payload["upstream_claims"] = upstream_claims
+diff --git a/fastmcp_slim/fastmcp/server/auth/oauth_proxy/proxy.py b/fastmcp_slim/fastmcp/server/auth/oauth_proxy/proxy.py
+index facb5901f1..728b8d500c 100644
+--- a/fastmcp_slim/fastmcp/server/auth/oauth_proxy/proxy.py
++++ b/fastmcp_slim/fastmcp/server/auth/oauth_proxy/proxy.py
+@@ -1599,6 +1599,7 @@ async def exchange_authorization_code(
+                 jti=refresh_jti,
+                 expires_in=refresh_expires_in,
+                 upstream_claims=upstream_claims,
++                grant_id=upstream_token_id,
+             )
+ 
+         # Store JTI mappings
+@@ -2208,6 +2209,7 @@ async def exchange_refresh_token(
+             jti=new_refresh_jti,
+             expires_in=refresh_ttl,
+             upstream_claims=upstream_claims,
++            grant_id=upstream_token_set.upstream_token_id,
+         )
+ 
+         # Store new refresh token JTI mapping with aligned expiry
+@@ -2469,6 +2471,11 @@ async def load_access_token(self, token: str) -> AccessToken | None:  # type: ig
+                     "Upstream token not found: %s", jti_mapping.upstream_token_id
+                 )
+                 return None
++            # A refresh that raced the grant's end can leave its record behind
++            # (`_store_upstream_token_set`), so the marker has the last word.
++            if await self._ended_grant_store.get(key=jti_mapping.upstream_token_id):
++                logger.debug("Grant has ended: %s", jti_mapping.upstream_token_id)
++                return None
+ 
+             # 3. Validate with upstream provider (delegated to TokenVerifier)
+             # This calls the real token validator (GitHub API, JWKS, etc.)
+@@ -2633,9 +2640,12 @@ async def load_access_token(self, token: str) -> AccessToken | None:  # type: ig
+     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
+         """Revoke token locally and with upstream server if supported.
+ 
+-        For refresh tokens, removes from local storage by hash and ends the
+-        grant, so the access tokens issued alongside it stop validating too
+-        (RFC 7009 section 2.1). For an access
++        For refresh tokens, ends the grant, so the access tokens issued
++        alongside it stop validating too (RFC 7009 section 2.1), then removes
++        the token from local storage. The grant is ended first so that a
++        revocation interrupted by a store failure can be completed by a retry.
++        A refresh token that was already rotated still names its grant, so
++        revoking it ends the grant as well. For an access
+         token presented to the revocation route, removes its JTI mapping, so
+         the token cannot validate again after a refresh puts a new upstream
+         token behind its grant. An `AccessToken` from `load_access_token`
+@@ -2645,8 +2655,8 @@ async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
+         """
+         # For refresh tokens, delete from local storage by hash
+         if isinstance(token, RefreshToken):
+-            await self._refresh_token_store.delete(key=_hash_token(token.token))
+             await self._revoke_refresh_grant(token)
++            await self._refresh_token_store.delete(key=_hash_token(token.token))
+             return
+ 
+         # ID-JAG access tokens are self-contained and never known upstream, so
+@@ -2690,6 +2700,11 @@ async def _revoke_refresh_grant(self, token: RefreshToken) -> None:
+         RFC 7009 says revoking a refresh token should also invalidate the
+         access tokens of the same grant. Every FastMCP token of a grant maps
+         to one upstream record, so removing that record ends them all.
++
++        The token names its grant in its signed `grant` claim, so this works
++        whatever a concurrent refresh has done to the token's records.
++        Tokens issued before the claim existed are resolved by their JTI
++        mapping.
+         """
+         try:
+             refresh_payload = self.jwt_issuer.verify_token(
+@@ -2700,14 +2715,15 @@ async def _revoke_refresh_grant(self, token: RefreshToken) -> None:
+             logger.warning("Failed to revoke token with upstream server: %s", e)
+             return
+ 
+-        jti_mapping = await self._jti_mapping_store.get(key=refresh_jti)
+-        if jti_mapping is None:
+-            logger.warning("No JTI mapping found for refresh token")
+-            return
++        grant_id = refresh_payload.get("grant")
++        if not isinstance(grant_id, str) or not grant_id:
++            jti_mapping = await self._jti_mapping_store.get(key=refresh_jti)
++            if jti_mapping is None:
++                logger.warning("No JTI mapping found for refresh token")
++                return
++            grant_id = jti_mapping.upstream_token_id
+ 
+-        upstream_token_set = await self._upstream_token_store.get(
+-            key=jti_mapping.upstream_token_id
+-        )
++        upstream_token_set = await self._upstream_token_store.get(key=grant_id)
+         if upstream_token_set is None or not upstream_token_set.refresh_token:
+             logger.warning("No upstream refresh token found")
+         else:
+@@ -2715,8 +2731,8 @@ async def _revoke_refresh_grant(self, token: RefreshToken) -> None:
+             # the FastMCP-issued JWT wrapper.
+             await self._revoke_upstream(upstream_token_set.refresh_token)
+ 
++        await self._end_grant(grant_id)
+         await self._jti_mapping_store.delete(key=refresh_jti)
+-        await self._end_grant(jti_mapping.upstream_token_id)
+         logger.debug("Revoked refresh token and ended its grant")
+ 
+     async def _revoke_upstream(self, upstream_token: str) -> None:
+diff --git a/fastmcp_slim/fastmcp/server/auth/oauth_proxy/revocation.py b/fastmcp_slim/fastmcp/server/auth/oauth_proxy/revocation.py
+index 84978b9a89..e934c0c045 100644
+--- a/fastmcp_slim/fastmcp/server/auth/oauth_proxy/revocation.py
++++ b/fastmcp_slim/fastmcp/server/auth/oauth_proxy/revocation.py
+@@ -122,7 +122,26 @@ async def load_access_token(self, token: str) -> AccessToken | None:
+     async def load_refresh_token(
+         self, client: OAuthClientInformationFull, refresh_token: str
+     ) -> RefreshToken | None:
+-        return await self._proxy.load_refresh_token(client, refresh_token)
++        # The signed token is enough to prove what it is and whose it is.
++        # Its storage record may already be gone to a concurrent rotation or
++        # a revocation that failed part-way, and either way the grant must
++        # still end.
++        try:
++            payload = self._proxy.jwt_issuer.verify_token(
++                refresh_token, expected_token_use="refresh"
++            )
++        except (JoseError, ValueError, KeyError):
++            return None
++        if payload.get("client_id") != client.client_id:
++            return None
++        scope = payload.get("scope")
++        exp = payload.get("exp")
++        return RefreshToken(
++            token=refresh_token,
++            client_id=client.client_id,
++            scopes=scope.split() if isinstance(scope, str) else [],
++            expires_at=int(exp) if isinstance(exp, (int, float)) else None,
++        )
+ 
+     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
+         await self._proxy.revoke_token(token)
+diff --git a/tests/pbt/test_oauth_proxy_machine.py b/tests/pbt/test_oauth_proxy_machine.py
+index dcffe6c8cb..6356b9d0d4 100644
+--- a/tests/pbt/test_oauth_proxy_machine.py
++++ b/tests/pbt/test_oauth_proxy_machine.py
+@@ -16,9 +16,10 @@
+   (refresh-token rotation, RFC 9700 4.14.2)
+ - of two concurrent redemptions of one code or one refresh token, exactly one
+   succeeds
+-- a revoked refresh token never works again, and revoking a grant's live
+-  refresh token ends the grant's access tokens too; a revoked access token
+-  stops validating and never validates again (RFC 7009 2.1)
++- a revoked refresh token never works again, and revoking any refresh token
++  of a grant, live or already rotated, ends the grant's access tokens too; a
++  revoked access token stops validating and never validates again (RFC 7009
++  2.1)
+ - revoking an access token may revoke its whole grant (RFC 7009 2.1): every
+   access token of the grant stops validating until a refresh gives the grant
+   a new upstream token
+@@ -358,14 +359,13 @@ def revoke_refresh(self, data):
+         rt = RefreshToken(token=token, client_id=client, scopes=["read"])
+         self.run(self.proxy.revoke_token(rt))
+         event("revoke refresh token")
+-        if token in self.refresh:
+-            del self.refresh[token]
+-            self.dead_refresh[token] = client
+-            # Revoking a grant's live refresh token ends the grant, so its
+-            # access tokens stop validating too (RFC 7009 2.1). A rotated
+-            # refresh token no longer names the grant, so revoking it is a
+-            # no-op.
+-            self.grant_live[self.grant[token]] = False
++        # Revoking any refresh token of a grant, live or already rotated, ends
++        # the grant: its access tokens stop validating too (RFC 7009 2.1), and
++        # so does the refresh token a rotation put in its place.
++        grant = self.grant[token]
++        for live in [t for t in self.refresh if self.grant[t] == grant]:
++            self.dead_refresh[live] = self.refresh.pop(live)
++        self.grant_live[grant] = False
+ 
+     @precondition(lambda self: self.access)
+     @rule(data=st.data())
+diff --git a/tests/server/auth/oauth_proxy/test_revocation.py b/tests/server/auth/oauth_proxy/test_revocation.py
+index 834454da1a..ea6d12fdd7 100644
+--- a/tests/server/auth/oauth_proxy/test_revocation.py
++++ b/tests/server/auth/oauth_proxy/test_revocation.py
+@@ -1,5 +1,6 @@
+ """Revocation ownership must not replace the identity used for authentication."""
+ 
++import asyncio
+ import time
+ from collections.abc import Awaitable, Callable
+ from unittest.mock import AsyncMock, patch
+@@ -8,7 +9,7 @@
+ import httpx2
+ import pytest
+ from key_value.aio.stores.memory import MemoryStore
+-from mcp.server.auth.provider import AccessToken
++from mcp.server.auth.provider import AccessToken, TokenError
+ from mcp.server.transport_security import DEFAULT_MAX_REQUEST_BODY_SIZE
+ from mcp.shared.auth import OAuthClientInformationFull
+ from pydantic import AnyUrl
+@@ -18,6 +19,7 @@
+ from fastmcp.server.auth.identity_assertion import IdentityAssertion
+ from fastmcp.server.auth.oauth_proxy import OAuthProxy
+ from fastmcp.server.auth.oauth_proxy.models import (
++    EndedGrant,
+     JTIMapping,
+     RefreshTokenMetadata,
+     UpstreamTokenSet,
+@@ -340,8 +342,14 @@ async def test_owner_revokes_upstream_refresh_token(
+     assert await proxy._refresh_token_store.get(key=_hash_token(token)) is None
+ 
+ 
+-async def _issue_refresh_token(proxy: OAuthProxy, user: str) -> str:
+-    """A refresh token on `user`'s grant, with its own jti like a real exchange."""
++async def _issue_refresh_token(
++    proxy: OAuthProxy, user: str, *, names_grant: bool = True
++) -> str:
++    """A refresh token on `user`'s grant, with its own jti like a real exchange.
++
++    `names_grant=False` mints one without the `grant` claim, as tokens issued
++    before the claim existed are.
++    """
+     upstream = await proxy._upstream_token_store.get(key=user)
+     assert upstream is not None
+     await proxy._upstream_token_store.put(
+@@ -356,7 +364,11 @@ async def _issue_refresh_token(proxy: OAuthProxy, user: str) -> str:
+         ttl=3600,
+     )
+     token = proxy.jwt_issuer.issue_refresh_token(
+-        client_id="dcr-client", scopes=["read"], jti=jti, expires_in=3600
++        client_id="dcr-client",
++        scopes=["read"],
++        jti=jti,
++        expires_in=3600,
++        grant_id=user if names_grant else None,
+     )
+     await proxy._refresh_token_store.put(
+         key=_hash_token(token),
+@@ -396,6 +408,27 @@ async def test_revoking_refresh_token_ends_its_access_tokens(
+     assert await proxy.verify_token(bob) is not None
+ 
+ 
++async def test_revoking_refresh_token_without_grant_claim_ends_its_grant(
++    proxy: OAuthProxy,
++    issue_token: Callable[[str], Awaitable[str]],
++    httpx_mock: HTTPXMock,
++) -> None:
++    """A token issued before the `grant` claim is resolved by its JTI mapping."""
++    alice = await issue_token("alice")
++    refresh = await _issue_refresh_token(proxy, "alice", names_grant=False)
++    httpx_mock.add_response(url="https://idp.example.com/revoke", method="POST")
++    async with httpx2.AsyncClient(
++        transport=httpx2.ASGITransport(app=Starlette(routes=proxy.get_routes("/mcp"))),
++        base_url="https://proxy.example.com",
++    ) as client:
++        response = await client.post(
++            "/revoke",
++            data={"token": refresh, "client_id": "dcr-client", "client_secret": ""},
++        )
++    assert response.status_code == 200
++    assert await proxy.verify_token(alice) is None
++
++
+ async def test_revoking_refresh_token_ends_grant_without_upstream_endpoint(
+     proxy: OAuthProxy,
+     issue_token: Callable[[str], Awaitable[str]],
+@@ -460,3 +493,240 @@ async def test_id_jag_revocation_remains_local(
+     assert response.status_code == 200
+     assert await proxy.verify_token(token) is None
+     assert httpx_mock.get_requests() == []
++
++
++async def test_revoking_refresh_token_mid_rotation_ends_grant(
++    proxy: OAuthProxy,
++    jwt_verifier,
++    issue_token: Callable[[str], Awaitable[str]],
++    httpx_mock: HTTPXMock,
++) -> None:
++    """Revoking a refresh token after refresh claims it still ends the grant."""
++    alice_access = await issue_token("alice")
++    old_refresh = await _issue_refresh_token(proxy, "alice")
++    client_info = await proxy.get_client("dcr-client")
++    assert client_info is not None
++
++    refreshed_upstream = AsyncMock()
++    refreshed_upstream.client_secret = "test-secret"
++    refreshed_upstream.refresh_token = AsyncMock(
++        return_value={
++            "access_token": "upstream-alice",
++            "token_type": "Bearer",
++            "expires_in": 3600,
++            "refresh_token": "upstream-refresh-alice-2",
++        }
++    )
++
++    # Pause exchange_refresh_token right after it consumes the old refresh token
++    # and begins storing the new access JTI mapping.
++    entered = asyncio.Event()
++    release = asyncio.Event()
++    original_jti_put = proxy._jti_mapping_store.put
++    paused_once = False
++
++    async def pause_on_first_jti_put(*args, **kwargs):
++        nonlocal paused_once
++        if not paused_once:
++            paused_once = True
++            entered.set()
++            await release.wait()
++        return await original_jti_put(*args, **kwargs)
++
++    httpx_mock.add_response(url="https://idp.example.com/revoke", method="POST")
++
++    with (
++        patch.object(
++            proxy, "_create_upstream_oauth_client", return_value=refreshed_upstream
++        ),
++        patch.object(
++            proxy._jti_mapping_store, "put", side_effect=pause_on_first_jti_put
++        ),
++    ):
++        refresh_task = asyncio.create_task(
++            proxy.exchange_refresh_token(
++                client_info,
++                RefreshToken(
++                    token=old_refresh, client_id="dcr-client", scopes=["read"]
++                ),
++                ["read"],
++            )
++        )
++        await entered.wait()
++
++        async with httpx2.AsyncClient(
++            transport=httpx2.ASGITransport(
++                app=Starlette(routes=proxy.get_routes("/mcp"))
++            ),
++            base_url="https://proxy.example.com",
++        ) as http_client:
++            response = await http_client.post(
++                "/revoke",
++                data={
++                    "token": old_refresh,
++                    "client_id": "dcr-client",
++                    "client_secret": "",
++                },
++            )
++        assert response.status_code == 200
++
++        release.set()
++        try:
++            rotated = await refresh_task
++        except TokenError:
++            rotated = None
++
++    assert await proxy.verify_token(alice_access) is None
++    if rotated is not None:
++        assert await proxy.verify_token(rotated.access_token) is None
++        assert rotated.refresh_token is not None
++        with patch.object(
++            proxy, "_create_upstream_oauth_client", return_value=refreshed_upstream
++        ):
++            with pytest.raises(TokenError) as exc_info:
++                await proxy.exchange_refresh_token(
++                    client_info,
++                    RefreshToken(
++                        token=rotated.refresh_token,
++                        client_id="dcr-client",
++                        scopes=["read"],
++                    ),
++                    ["read"],
++                )
++        assert exc_info.value.error == "invalid_grant"
++
++
++async def test_revoking_recently_rotated_refresh_token_ignores_grace_period(
++    proxy: OAuthProxy,
++    issue_token: Callable[[str], Awaitable[str]],
++    httpx_mock: HTTPXMock,
++) -> None:
++    """Explicit revocation of a rotated refresh token ends the grant even within grace."""
++    await issue_token("alice")
++    old_refresh = await _issue_refresh_token(proxy, "alice")
++    client_info = await proxy.get_client("dcr-client")
++    assert client_info is not None
++
++    refreshed_upstream = AsyncMock()
++    refreshed_upstream.client_secret = "test-secret"
++    refreshed_upstream.refresh_token = AsyncMock(
++        return_value={
++            "access_token": "upstream-alice",
++            "token_type": "Bearer",
++            "expires_in": 3600,
++            "refresh_token": "upstream-refresh-alice-2",
++        }
++    )
++    with patch.object(
++        proxy, "_create_upstream_oauth_client", return_value=refreshed_upstream
++    ):
++        rotated = await proxy.exchange_refresh_token(
++            client_info,
++            RefreshToken(token=old_refresh, client_id="dcr-client", scopes=["read"]),
++            ["read"],
++        )
++    assert await proxy.verify_token(rotated.access_token) is not None
++
++    # Another client must not be able to revoke the rotated refresh token.
++    async with httpx2.AsyncClient(
++        transport=httpx2.ASGITransport(app=Starlette(routes=proxy.get_routes("/mcp"))),
++        base_url="https://proxy.example.com",
++    ) as http_client:
++        non_owner_resp = await http_client.post(
++            "/revoke",
++            data={
++                "token": old_refresh,
++                "client_id": "other-client",
++                "client_secret": "",
++            },
++        )
++    assert non_owner_resp.status_code == 200
++    assert await proxy.verify_token(rotated.access_token) is not None
++
++    # The owning client explicitly revoking the old refresh token immediately ends the grant.
++    httpx_mock.add_response(url="https://idp.example.com/revoke", method="POST")
++    async with httpx2.AsyncClient(
++        transport=httpx2.ASGITransport(app=Starlette(routes=proxy.get_routes("/mcp"))),
++        base_url="https://proxy.example.com",
++    ) as http_client:
++        owner_resp = await http_client.post(
++            "/revoke",
++            data={
++                "token": old_refresh,
++                "client_id": "dcr-client",
++                "client_secret": "",
++            },
++        )
++    assert owner_resp.status_code == 200
++    assert await proxy.verify_token(rotated.access_token) is None
++
++
++async def test_failed_refresh_revocation_can_be_completed_on_retry(
++    proxy: OAuthProxy,
++    issue_token: Callable[[str], Awaitable[str]],
++    httpx_mock: HTTPXMock,
++) -> None:
++    """If a store call fails mid-revocation, retrying /revoke still ends the grant."""
++    alice_access = await issue_token("alice")
++    refresh = await _issue_refresh_token(proxy, "alice")
++    httpx_mock.add_response(url="https://idp.example.com/revoke", method="POST")
++    httpx_mock.add_response(url="https://idp.example.com/revoke", method="POST")
++
++    original_end_grant_put = proxy._ended_grant_store.put
++    failed_once = False
++
++    async def fail_once_on_end_grant(*args, **kwargs):
++        nonlocal failed_once
++        if not failed_once:
++            failed_once = True
++            raise RuntimeError("transient store error")
++        return await original_end_grant_put(*args, **kwargs)
++
++    app = Starlette(routes=proxy.get_routes("/mcp"))
++    async with httpx2.AsyncClient(
++        transport=httpx2.ASGITransport(app=app, raise_app_exceptions=False),
++        base_url="https://proxy.example.com",
++    ) as http_client:
++        with patch.object(
++            proxy._ended_grant_store, "put", side_effect=fail_once_on_end_grant
++        ):
++            first = await http_client.post(
++                "/revoke",
++                data={
++                    "token": refresh,
++                    "client_id": "dcr-client",
++                    "client_secret": "",
++                },
++            )
++            assert first.status_code == 500
++            # Retry after transient failure must still resolve the token and end the grant.
++            retry = await http_client.post(
++                "/revoke",
++                data={
++                    "token": refresh,
++                    "client_id": "dcr-client",
++                    "client_secret": "",
++                },
++            )
++            assert retry.status_code == 200
++
++    assert await proxy.verify_token(alice_access) is None
++
++
++async def test_ended_grant_marker_rejects_lingering_upstream_record(
++    proxy: OAuthProxy,
++    issue_token: Callable[[str], Awaitable[str]],
++) -> None:
++    """Access validation rejects an ended grant even if its upstream record lingers."""
++    alice_access = await issue_token("alice")
++    assert await proxy.verify_token(alice_access) is not None
++
++    # Simulate _store_upstream_token_set leaving the upstream record behind
++    # after the ended-grant marker was written (e.g. delete failed or raced).
++    await proxy._ended_grant_store.put(
++        key="alice",
++        value=EndedGrant(ended_at=time.time()),
++        ttl=3600,
++    )
++    assert await proxy._upstream_token_store.get(key="alice") is not None
++    assert await proxy.verify_token(alice_access) is None

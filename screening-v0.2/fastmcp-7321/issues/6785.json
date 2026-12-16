@@ -1,0 +1,42 @@
+{
+ "number": 6785,
+ "title": "OpenAPI: nested objects/arrays inside query parameters are sent as Python repr",
+ "body": "**Description**\r\n\r\n`RequestDirector._serialize_query_params` (`fastmcp/utilities/openapi/director.py`) turns values nested inside a query parameter into strings with `_query_scalar_to_str`, which is just `str()`, or passes them to httpx raw. A nested object or array therefore reaches the upstream API as Python repr (`{'b': 1}`, `['x', 'y']`), which no server can parse.\r\n\r\nPath, header, cookie and form-urlencoded/multipart bodies already had this kind of repr fixed (#5104, #5850, #6068). Query parameters look like the remaining case. #6575 is related, but it covers query params declared with `content: application/json`, which is a different branch.\r\n\r\n**Example**\r\n\r\n```python\r\nimport asyncio, httpx\r\nfrom fastmcp import FastMCP, Client\r\n\r\ndef spec(param):\r\n    return {\"openapi\": \"3.0.3\", \"info\": {\"title\": \"t\", \"version\": \"1\"},\r\n            \"servers\": [{\"url\": \"http://api\"}],\r\n            \"paths\": {\"/items\": {\"get\": {\"operationId\": \"op\", \"parameters\": [param],\r\n                \"responses\": {\"200\": {\"description\": \"ok\"}}}}}}\r\n\r\nCASES = [\r\n    ({\"name\": \"filter\", \"in\": \"query\", \"style\": \"deepObject\", \"explode\": True,\r\n      \"schema\": {\"type\": \"object\", \"properties\": {\r\n          \"a\": {\"type\": \"object\", \"properties\": {\"b\": {\"type\": \"integer\"}}},\r\n          \"tags\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}}}},\r\n     {\"filter\": {\"a\": {\"b\": 1}, \"tags\": [\"x\", \"y\"]}}),\r\n    ({\"name\": \"o\", \"in\": \"query\", \"schema\": {\"type\": \"object\", \"properties\": {\r\n          \"k\": {\"type\": \"array\", \"items\": {\"type\": \"integer\"}}}}},\r\n     {\"o\": {\"k\": [1, 2]}}),\r\n    ({\"name\": \"q\", \"in\": \"query\", \"schema\": {\"type\": \"array\",\r\n          \"items\": {\"type\": \"object\", \"properties\": {\"a\": {\"type\": \"integer\"}}}}},\r\n     {\"q\": [{\"a\": 1}]}),\r\n]\r\n\r\nasync def main():\r\n    for param, args in CASES:\r\n        seen = []\r\n        transport = httpx.MockTransport(lambda r: seen.append(r.url) or httpx.Response(200, json={}))\r\n        mcp = FastMCP.from_openapi(spec(param), client=httpx.AsyncClient(transport=transport, base_url=\"http://api\"))\r\n        async with Client(mcp) as c:\r\n            await c.call_tool(\"op\", args)\r\n        print(httpx.URL(str(seen[0])).params.multi_items())\r\n\r\nasyncio.run(main())\r\n```\r\n\r\nOn `main` (4c3713d), the decoded query values come out as:\r\n\r\n| Shape | Sent |\r\n|---|---|\r\n| deepObject with nested object/array | `filter[a]={'b': 1}`, `filter[tags]=['x', 'y']` |\r\n| form/explode object with an array property | `k=[1, 2]` |\r\n| array of objects | `q={'a': 1}` |\r\n\r\n**Expected**\r\n\r\nValid encodings instead of repr. JSON for the nested value would match what the form-urlencoded fix in #5851 does, e.g. `filter[a]={\"b\":1}`. I have a small fix with a parametrized regression test: it fails on `main` and passes with the fix, and the `tests/server/providers/openapi` suite still passes. I'm happy to open a PR if that approach works for you.\r\n\r\n**Version**\r\n\r\nfastmcp `main` @ 4c3713d, Python 3.12.\r\n\r\nI used Claude Code to help find and check this, and I reproduced it myself.\r\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6785",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-24T12:06:28Z"
+}

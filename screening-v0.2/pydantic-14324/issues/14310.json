@@ -1,0 +1,20 @@
+{
+ "number": 14310,
+ "title": "`ValueError: zip() argument 2 is shorter than argument 1` for a generic type alias with type parameter defaults used with fewer arguments (regression in 2.14)",
+ "body": "### Initial Checks\n\n- [x] I confirm that I'm using Pydantic V2\n\n### Description\n\nSince 2.14.0, a generic type alias (PEP 695 `type` statement or `typing_extensions.TypeAliasType`) whose trailing type parameter has a default (PEP 696) can no longer be subscripted with fewer arguments than it has type parameters. Schema generation fails with a bare `ValueError` raised by `zip()`. In 2.13.5 the same code works and the missing argument falls back to its default.\n\n```\nTraceback (most recent call last):\n  ...\n  File \".../pydantic/_internal/_generate_schema.py\", line 1464, in _type_alias_type_schema\n    typevars_map = get_standard_typevars_map(obj)\n  File \".../pydantic/_internal/_generics.py\", line 239, in get_standard_typevars_map\n    return dict(zip(parameters, args, strict=True))\nValueError: zip() argument 2 is shorter than argument 1\n```\n\nAt runtime `Pair[str].__args__` is `(str,)`, while `Pair.__type_params__` has two parameters, so the strict `zip()` raises. `strict=True` was added to `get_standard_typevars_map()` in #13070 (Drop support for Python 3.9), together with the other `zip()` calls in the code base, so this looks like an unintended side effect rather than a deliberate change.\n\nOn 2.14.3, the related cases still work:\n- a generic `BaseModel` with a type parameter default (`class Model[A, B = int](BaseModel)` used as `Model[str]`),\n- the bare alias without subscription (`TypeAdapter(Pair)`), which uses the default,\n- the fully parameterized alias (`Pair[str, int]`).\n\nExpected: missing trailing arguments are filled from the type parameters' `__default__`, as they are for generic models. If partially parameterized aliases are not meant to be supported, a `PydanticSchemaGenerationError` would be clearer than a bare `ValueError` from `zip()`.\n\n### Example Code\n\n```Python\nfrom pydantic import BaseModel, TypeAdapter\n\ntype Pair[A, B = int] = tuple[A, B]\n\nprint(TypeAdapter(Pair[str, int]).validate_python(('a', 1)))  # works\n\nprint(TypeAdapter(Pair[str]).validate_python(('a', 1)))\n# 2.13.5: ('a', 1)\n# 2.14.3: ValueError: zip() argument 2 is shorter than argument 1\n\n\nclass Model(BaseModel):\n    value: Pair[str]  # same error at class creation\n\n\n# typing_extensions.TypeAliasType with TypeVar defaults fails the same way:\nimport typing_extensions\n\nA = typing_extensions.TypeVar('A')\nB = typing_extensions.TypeVar('B', default=int)\nTEPair = typing_extensions.TypeAliasType('TEPair', tuple[A, B], type_params=(A, B))\nTypeAdapter(TEPair[str])  # 2.14.3: same ValueError\n```\n\n### Python, Pydantic & OS Version\n\n```Text\npydantic version: 2.14.3\n        pydantic-core version: 2.50.4\n          pydantic-core build: profile=release pgo=false\n               python version: 3.14.0 (v3.14.0:ebf955df7a8, Oct  7 2025, 08:20:14) [Clang 16.0.0 (clang-1600.0.26.6)]\n                     platform: macOS-27.2.1-arm64-arm-64bit-Mach-O\n             related packages: typing_extensions-4.16.0\n                       commit: unknown\n```",
+ "html_url": "https://github.com/pydantic/pydantic/issues/14310",
+ "labels": [
+  {
+   "id": 5233082176,
+   "node_id": "LA_kwDOBWBCuM8AAAABN-p_QA",
+   "url": "https://api.github.com/repos/pydantic/pydantic/labels/bug%20V2",
+   "name": "bug V2",
+   "color": "ee0701",
+   "default": false,
+   "description": "Bug related to Pydantic V2",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-18T18:21:54Z"
+}

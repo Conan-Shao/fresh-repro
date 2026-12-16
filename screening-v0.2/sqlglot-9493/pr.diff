@@ -1,0 +1,48 @@
+diff --git a/sqlglot/expressions/core.py b/sqlglot/expressions/core.py
+index 361f1a61a1..32452319d9 100644
+--- a/sqlglot/expressions/core.py
++++ b/sqlglot/expressions/core.py
+@@ -1782,7 +1782,7 @@ def number(cls, number: object) -> Literal | Neg:
+         try:
+             to_py = lit.to_py()
+             if not isinstance(to_py, str) and to_py < 0:
+-                lit.set("this", str(abs(to_py)))
++                lit.set("this", str(to_py.copy_abs() if isinstance(to_py, Decimal) else abs(to_py)))
+                 return Neg(this=lit)
+         except Exception:
+             pass
+diff --git a/tests/test_expressions.py b/tests/test_expressions.py
+index fb335c770c..9f4519cee3 100644
+--- a/tests/test_expressions.py
++++ b/tests/test_expressions.py
+@@ -2,7 +2,7 @@
+ import math
+ import sys
+ import unittest
+-from decimal import MAX_EMAX
++from decimal import MAX_EMAX, Decimal, localcontext
+ 
+ from sqlglot import ParseError, alias, exp, parse_one
+ from sqlglot.parser import logger as parser_logger
+@@ -1656,6 +1656,21 @@ def test_literal_number(self):
+ 
+                 self.assertEqual(this, expected_this)
+ 
++    def test_literal_number_decimal(self):
++        for precision in (3, 28):
++            with localcontext() as ctx:
++                ctx.prec = precision
++                for number in (
++                    "1.123456789012345678901234567890",
++                    "-1.123456789012345678901234567890",
++                    "-1.123456789012345678901234567890E+100",
++                ):
++                    for value in (number, Decimal(number)):
++                        with self.subTest(precision=precision, value=value):
++                            literal = exp.Literal.number(value)
++                            self.assertEqual(literal, parse_one(number))
++                            self.assertEqual(literal.sql(), number)
++
+     def test_update_positions_empty_meta(self):
+         expr1 = exp.Column(this="a")
+         expr2 = exp.Column(this="b")

@@ -1,0 +1,127 @@
+diff --git a/sqlglot-integration-tests b/sqlglot-integration-tests
+index c3d02f9c61..11d908d181 160000
+--- a/sqlglot-integration-tests
++++ b/sqlglot-integration-tests
+@@ -1 +1 @@
+-Subproject commit c3d02f9c6114d0147a7d3340e8217fd089c6d7cf
++Subproject commit 11d908d1814294b31081f561c9df04488db8dfa1
+diff --git a/sqlglot/parser.py b/sqlglot/parser.py
+index 37d7279233..7eb5844acc 100644
+--- a/sqlglot/parser.py
++++ b/sqlglot/parser.py
+@@ -95,7 +95,7 @@ def binary_range_parser(
+     expr_type: Type[exp.Expr], reverse_args: bool = False
+ ) -> t.Callable[[Parser, exp.Expr | None], exp.Expr | None]:
+     def _parse_binary_range(self: Parser, this: exp.Expr | None) -> exp.Expr | None:
+-        expression = self._parse_bitwise()
++        expression = self._parse_range_rhs()
+         if reverse_args:
+             this, expression = expression, this
+         return self._parse_escape(self.expression(expr_type(this=this, expression=expression)))
+@@ -6683,6 +6683,9 @@ def _parse_in(self, this: exp.Expr | None, alias: bool = False) -> exp.In:
+ 
+         return this
+ 
++    def _parse_range_rhs(self) -> exp.Expr | None:
++        return self._parse_bitwise()
++
+     def _parse_between(self, this: exp.Expr | None) -> exp.Between:
+         # Preserve grouping when BETWEEN is rewritten into comparisons.
+         if isinstance(this, (exp.Is, exp.NullSafeEQ, exp.NullSafeNEQ)):
+@@ -6694,9 +6697,9 @@ def _parse_between(self, this: exp.Expr | None) -> exp.Between:
+         elif self._match_text_seq("ASYMMETRIC"):
+             symmetric = False
+ 
+-        low = self._parse_bitwise()
++        low = self._parse_range_rhs()
+         self._match(TokenType.AND)
+-        high = self._parse_bitwise()
++        high = self._parse_range_rhs()
+ 
+         return self.expression(exp.Between(this=this, low=low, high=high, symmetric=symmetric))
+ 
+diff --git a/sqlglot/parsers/spark2.py b/sqlglot/parsers/spark2.py
+index 3da28085cd..3cc1798c33 100644
+--- a/sqlglot/parsers/spark2.py
++++ b/sqlglot/parsers/spark2.py
+@@ -33,6 +33,7 @@ def build_int_div(args: list) -> exp.IntDiv | exp.Paren:
+ 
+ class Spark2Parser(HiveParser):
+     IS_PREDICATE_PRECEDENCE = IsPredicatePrecedence.LOW
++    COMPARISON_OPERATORS = {**HiveParser.EQUALITY, **HiveParser.COMPARISON}
+ 
+     NORMALIZE_DECIMAL_LITERALS = False
+     DECIMAL_LITERALS_ALLOW_NEGATIVE_SCALE = True
+@@ -133,6 +134,33 @@ class Spark2Parser(HiveParser):
+         "SHUFFLE_REPLICATE_NL": lambda self: self._parse_join_hint("SHUFFLE_REPLICATE_NL"),
+     }
+ 
++    def _wrap_predicate_operand(self, this: exp.Expr | None) -> exp.Expr | None:
++        if isinstance(this, exp.Binary) and isinstance(this, (exp.Predicate, exp.Escape)):
++            return exp.Paren(this=this)
++        return this
++
++    def _parse_equality(self, parse_is: bool = True) -> exp.Expr | None:
++        # Spark groups comparisons left to right before applying a range predicate.
++        this = self._parse_bitwise()
++        while self._match_set(self.COMPARISON_OPERATORS):
++            comments = self._prev_comments
++            this = self._build_predicate(
++                self.COMPARISON_OPERATORS[self._prev.token_type],
++                self._wrap_predicate_operand(this),
++                self._wrap_predicate_operand(self._parse_bitwise()),
++                comments=comments,
++            )
++
++        if parse_is and (
++            self._curr.token_type in self.RANGE_PARSERS
++            or self._curr.token_type in self.IS_PREDICATE_TOKENS
++        ):
++            return self._parse_range(self._wrap_predicate_operand(this), parse_is=True)
++        return this
++
++    def _parse_range_rhs(self) -> exp.Expr | None:
++        return self._wrap_predicate_operand(self._parse_equality(parse_is=False))
++
+     def _parse_unary_plus(self) -> exp.Expr | None:
+         operand = self._parse_unary()
+         # In -+2147483648, the plus prevents the minus from being part of the integer literal.
+diff --git a/tests/dialects/test_spark.py b/tests/dialects/test_spark.py
+index c0ba56beda..873c43f674 100644
+--- a/tests/dialects/test_spark.py
++++ b/tests/dialects/test_spark.py
+@@ -9,6 +9,34 @@
+ class TestSpark(Validator):
+     dialect = "spark"
+ 
++    def test_predicate_precedence(self):
++        for sql, grouped in (
++            ("FALSE = TRUE < FALSE", "(FALSE = TRUE) < FALSE"),
++            ("1 <> 2 < TRUE", "(1 <> 2) < TRUE"),
++            ("1 < 2 == TRUE", "(1 < 2) == TRUE"),
++            ("FALSE <=> TRUE < FALSE", "(FALSE <=> TRUE) < FALSE"),
++            ("1 = 2 IN (FALSE)", "(1 = 2) IN (FALSE)"),
++            ("1 == 2 NOT IN (TRUE)", "(1 == 2) NOT IN (TRUE)"),
++            ("1 = 1 BETWEEN FALSE AND TRUE", "(1 = 1) BETWEEN FALSE AND TRUE"),
++            ("FALSE BETWEEN 1 = 2 AND 1 < 3", "FALSE BETWEEN (1 = 2) AND (1 < 3)"),
++            ("'a' = 'b' LIKE 'false'", "('a' = 'b') LIKE 'false'"),
++            ("'true' NOT LIKE 1 = 2", "'true' NOT LIKE (1 = 2)"),
++            ("1 = 2 RLIKE '^false$'", "(1 = 2) RLIKE '^false$'"),
++        ):
++            expected = self.parse_one(f"SELECT {grouped}")
++            for dialect in ("spark2", "spark", "databricks"):
++                with self.subTest(sql=sql, dialect=dialect):
++                    self.assertEqual(parse_one(f"SELECT {sql}", read=dialect), expected)
++
++        self.validate_identity("SELECT FALSE = (TRUE < FALSE)")
++        self.validate_identity("SELECT 1 = 2 ILIKE 'FALSE'", "SELECT (1 = 2) ILIKE 'FALSE'")
++        self.validate_identity(
++            "SELECT LIKE('1', '1') = TRUE < TRUE", "SELECT (('1' LIKE '1') = TRUE) < TRUE"
++        )
++        self.validate_identity(
++            "SELECT TRUE = ILIKE('a', 'A', '!')", "SELECT TRUE = ('a' ILIKE 'A' ESCAPE '!')"
++        )
++
+     def test_merge_schema_evolution(self):
+         sql = (
+             "MERGE WITH SCHEMA EVOLUTION INTO target AS t USING source AS s ON t.id = s.id "

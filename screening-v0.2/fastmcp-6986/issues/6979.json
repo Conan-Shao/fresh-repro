@@ -1,0 +1,42 @@
+{
+ "number": 6979,
+ "title": "fastmcp list fails on servers without every optional catalog capability",
+ "body": "### What happened?\n\n`fastmcp list --resources` fails against a valid resource-only MCP server because it sends `tools/list` before reading resources. A prompt-only server fails the same way, and requesting an unsupported optional section can also abort otherwise valid discovery. I expected absent categories to remain empty while the advertised requested catalogs are listed.\n\n### Example Code\n\nSave as `resource_server.py`:\n\n```python\nimport asyncio\nfrom mcp.server import Server\nfrom mcp.server.stdio import stdio_server\nfrom mcp_types import ListResourcesResult, Resource\n\nasync def list_resources(context, params):\n    return ListResourcesResult(resources=[Resource(uri=\"data://catalog\", name=\"catalog\")])\n\nasync def main():\n    server = Server(\"resources-only\", on_list_resources=list_resources)\n    async with stdio_server() as (read, write):\n        await server.run(read, write, server.create_initialization_options())\n\nasyncio.run(main())\n```\n\nRun `fastmcp list --command 'python resource_server.py' --resources --json`.\n\nActual: exit 1, `Error: Method not found`. Expected: exit 0, an empty tools list and the advertised catalog resource. The same connection works when calling `Client.list_resources()` directly.\n\n### Version Information\n\nUpstream main 55b1ece430e16274aa92d701906f9ea27765c0e8; MCP 2.3.0; Python 3.12.14; macOS arm64. Reproduced with actual stdio CLI subprocesses.\n\n🤖 Prepared with OpenAI Codex. A focused fix and modern/legacy regression tests are ready.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6979",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-02T16:44:40Z"
+}

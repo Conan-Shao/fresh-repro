@@ -1,0 +1,8 @@
+{
+ "number": 9302,
+ "title": "SQLite: month and year intervals overflow at month end",
+ "body": "SQLite's `DATE(x, 'N MONTH')` and `'N YEAR'` modifiers normalize an overflowing day into the next month, while PostgreSQL, DuckDB, MySQL and others clamp to the last day of the month. Since #9240, `x + INTERVAL` is written with these modifiers, so month-end dates give a different day:\n\n```python\nimport sqlglot\nsqlglot.transpile(\"SELECT DATE '2024-01-31' + INTERVAL '1 month'\", read=\"postgres\", write=\"sqlite\")\n# [\"SELECT DATE(DATE('2024-01-31'), '1 MONTH')\"]  -> '2024-03-02' on SQLite; PostgreSQL and DuckDB return 2024-02-29\nsqlglot.transpile(\"SELECT DATE '2024-02-29' + INTERVAL '1 year'\", read=\"postgres\", write=\"sqlite\")\n# [\"SELECT DATE(DATE('2024-02-29'), '1 YEAR')\"]  -> '2025-03-01'; PostgreSQL and DuckDB return 2025-02-28\n```\n\nThe same applies to `DATE_ADD`/`DATE_SUB` with MONTH, QUARTER and YEAR units. A day of month up to 28 can never overflow, so those inputs are safe as they are. For other inputs, one option is to clamp explicitly, for example `MIN(DATE(x, '+N months'), DATE(x, 'start of month', '+N+1 months', '-1 day'))`; another is to flag them as unsupported.\n\nI found this while running BenchBox benchmarks on SQLite. The issue was drafted with Claude.\n",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9302",
+ "labels": [],
+ "created_at": "2026-11-21T15:41:42Z"
+}

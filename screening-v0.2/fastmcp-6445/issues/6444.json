@@ -1,0 +1,42 @@
+{
+ "number": 6444,
+ "title": "generate-cli writes invalid skill names for URL and file targets",
+ "body": "The SKILL.md written by generate-cli has an invalid name for ordinary URL hostnames and Python filenames: weather.example.com produces \"weather.example.com-cli\", and weather_api.py produces \"weather_api-cli\". FastMCP’s own Skill reader rejects both. I expected the generated frontmatter name to be accepted by the reader.\r\n\r\nThis reproduces the generated content without an external server:\r\n\r\n```python\r\nfrom fastmcp.cli.generate import generate_skill_content\r\nfrom fastmcp.skills import Skill\r\n\r\ncontent = generate_skill_content(\"weather.example.com\", \"cli.py\", [])\r\nSkill.from_files({\"SKILL.md\": content})\r\n# ValidationError: name must be 1-64 lowercase letters, digits, or hyphens ...\r\n```\r\n\r\nReproduced on current main ac3c28d62b5e5823cfeef8fefaa6bb5566fa5d01, Windows, Python 3.12.16, MCP/mcp-types 2.3.0 (editable FastMCP version 0.0.1.dev1+ac3c28d). Also reproduced through the generation command with in-memory MCP discovery. Prepared with OpenAI Codex on behalf of anticipate218; no personal human review is claimed.\r\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6444",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-11T04:00:07Z"
+}

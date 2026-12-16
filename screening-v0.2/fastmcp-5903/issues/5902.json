@@ -1,0 +1,31 @@
+{
+ "number": 5902,
+ "title": "ctx.list_resources() and ctx.list_prompts() raise AttributeError when no MCP request is active",
+ "body": "Calling `ctx.list_resources()` or `ctx.list_prompts()` fails with `AttributeError: 'NoneType' object has no attribute '_fastmcp_state_prefix'` when the code is not running inside a client request. That happens to a tool run directly with `await mcp.call_tool(...)`, which is how tools are commonly exercised in tests or driven programmatically, and to a hand-entered `Context(fastmcp=mcp)`. The same tool works through a `Client`, and `await mcp.list_resources()` works in the same situation, so only the `Context` helpers are affected.\n\n```python\nimport asyncio\n\nfrom fastmcp import Context, FastMCP\n\nmcp = FastMCP(\"demo\")\n\n\n@mcp.resource(\"docs://readme\")\ndef readme() -> str:\n    return \"readme\"\n\n\n@mcp.tool\nasync def catalog(ctx: Context) -> list[str]:\n    return [str(r.uri) for r in await ctx.list_resources()]\n\n\nasync def main() -> None:\n    print([str(r.uri) for r in await mcp.list_resources()])\n    result = await mcp.call_tool(\"catalog\", {})\n    print(result.structured_content)\n\n\nasyncio.run(main())\n```\n\nRun it with `uv run python repro.py`.\n\nActual output:\n\n```\n['docs://readme']\nfastmcp.exceptions.ToolError: Error calling tool 'catalog': 'NoneType' object has no attribute '_fastmcp_state_prefix'\n```\n\nExpected: the tool returns `{'result': ['docs://readme']}`, the same list that `mcp.list_resources()` returns.\n\n`ctx.list_prompts()` and `async with Context(fastmcp=mcp) as ctx: await ctx.list_resources()` fail the same way. The traceback ends in `Context.session_id`, reached from the list handler's telemetry span.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5902",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T22:18:21Z"
+}

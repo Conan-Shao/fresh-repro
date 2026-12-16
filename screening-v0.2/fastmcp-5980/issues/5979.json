@@ -1,0 +1,31 @@
+{
+ "number": 5979,
+ "title": "Proxy relays URL-mode elicitation as an empty form",
+ "body": "### What happened?\n\nWhen a handshake-era backend behind `create_proxy` sends a URL-mode elicitation (`mode: \"url\"`, new in 2025-11-25), the proxy's elicitation relay forwards it to its own client as a form elicitation with an empty schema. The client never receives the URL or the elicitation ID, so it shows the user an empty form instead of the sign-in or payment link, and the out-of-band flow can't happen. Connected directly to the backend, the same client receives the URL request.\n\n`default_proxy_elicitation_handler` only calls `session.elicit(...)`, substituting `{\"type\": \"object\", \"properties\": {}}` when the params aren't form params. (The matching `notifications/elicitation/complete` isn't forwarded either, which looks like the same gap as #4161.)\n\nOutput of the example below:\n\n```\ndirect url https://example.com/oauth/start\nproxy form None\n```\n\nI used AI assistance to narrow this down and to build the reproduction; I ran it myself and can walk through the code path. If you'd like an outside PR for it, I'd like to take the fix.\n\n### Example Code\n\n```Python\nimport asyncio\n\nfrom fastmcp import Client, Context, FastMCP\nfrom fastmcp.client.elicitation import ElicitResult\nfrom fastmcp.server import create_proxy\n\nbackend = FastMCP(\"Backend\")\n\n\n@backend.tool\nasync def connect_account(context: Context) -> str:\n    # A handshake-era backend sending a URL-mode elicitation (spec 2025-11-25).\n    result = await context.session.elicit_url(\n        message=\"Sign in to continue\",\n        url=\"https://example.com/oauth/start\",\n        elicitation_id=\"elicit-1\",\n        related_request_id=context.origin_request_id,\n    )\n    return result.action\n\n\nasync def main():\n    for name, target in [(\"direct\", backend), (\"proxy\", create_proxy(backend))]:\n\n        async def elicitation_handler(message, response_type, params, context):\n            print(name, params.mode, getattr(params, \"url\", None))\n            return ElicitResult(action=\"accept\")\n\n        async with Client(\n            target, mode=\"legacy\", elicitation_handler=elicitation_handler\n        ) as client:\n            await client.call_tool(\"connect_account\", {})\n\n\nasyncio.run(main())\n```\n\n### Version Information\n\n```Text\nFastMCP version:                                         4.1.4.dev12+43594852\nMCP version:                                                            2.2.0\nPython version:                                                       3.12.13\nPlatform:                                        macOS-26.7.1-arm64-arm-64bit\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5979",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-21T23:11:42Z"
+}

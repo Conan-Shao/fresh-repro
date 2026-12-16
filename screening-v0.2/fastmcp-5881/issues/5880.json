@@ -1,0 +1,42 @@
+{
+ "number": 5880,
+ "title": "WorkOSProvider rejects every token when required_scopes is set",
+ "body": "WorkOSProvider configured with required_scopes, as in the WorkOS integration docs (`required_scopes=[\"openid\", \"profile\", \"email\"]`), finishes the sign-in flow but then answers every request to the MCP server with a 401. The same provider without required_scopes works. Anyone who follows the documented setup hits this.\r\n\r\nThe verifier reads the granted scopes from the `/oauth2/userinfo` response, which the WorkOS reference documents as identity claims only, so the granted scopes are always empty and the required-scope check can never pass.\r\n\r\n```python\r\nimport asyncio\r\n\r\nimport httpx\r\n\r\nfrom fastmcp.server.auth.providers.workos import WorkOSProvider\r\n\r\n# Example response from the WorkOS userinfo reference: identity claims only.\r\nUSERINFO = {\r\n    \"sub\": \"user_01JQ0E27VT3MH79RY0FVA4QBP9\",\r\n    \"email\": \"leroy.jenkins@example.com\",\r\n    \"email_verified\": True,\r\n}\r\n\r\n\r\ndef handler(request: httpx.Request) -> httpx.Response:\r\n    return httpx.Response(200, json=USERINFO)\r\n\r\n\r\nasync def main() -> None:\r\n    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:\r\n        for scopes in (None, [\"openid\", \"profile\", \"email\"]):\r\n            auth = WorkOSProvider(\r\n                client_id=\"client_123\",\r\n                client_secret=\"secret\",\r\n                authkit_domain=\"https://your-app.authkit.app\",\r\n                base_url=\"https://example.com\",\r\n                required_scopes=scopes,\r\n                http_client=http,\r\n                jwt_signing_key=\"k\" * 32,\r\n            )\r\n            # This is the verifier OAuthProxy.load_access_token calls on every request.\r\n            result = await auth._token_validator.verify_token(\"upstream-access-token\")\r\n            print(f\"required_scopes={scopes}: {'accepted' if result else 'rejected'}\")\r\n\r\n\r\nasyncio.run(main())\r\n```\r\n\r\nRun it with `uv run python repro.py`.\r\n\r\nActual output:\r\n\r\n```\r\nrequired_scopes=None: accepted\r\nrequired_scopes=['openid', 'profile', 'email']: rejected\r\n```\r\n\r\nExpected: a token that was granted the required scopes by WorkOS is accepted when the userinfo response has no scope field, and a token whose grant lacks a required scope is still rejected.\r\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5880",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 11760309236,
+   "node_id": "LA_kwDONWxnec8AAAACvPgT9A",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/high-priority",
+   "name": "high-priority",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T22:17:36Z"
+}

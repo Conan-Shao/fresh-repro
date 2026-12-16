@@ -1,0 +1,132 @@
+diff --git a/fastmcp_slim/fastmcp/server/providers/proxy.py b/fastmcp_slim/fastmcp/server/providers/proxy.py
+index 44fe2c712c..8d0aac18ec 100644
+--- a/fastmcp_slim/fastmcp/server/providers/proxy.py
++++ b/fastmcp_slim/fastmcp/server/providers/proxy.py
+@@ -1704,18 +1704,26 @@ async def default_proxy_elicitation_handler(
+     context: ServerRequestContext[Any, Any],
+ ) -> ElicitResult:
+     """Forward elicitation request from remote server to proxy's connected clients."""
+-    ctx = get_context()
+-    # requestedSchema only exists on ElicitRequestFormParams, not ElicitRequestURLParams
+-    requested_schema = (
+-        params.requested_schema
+-        if isinstance(params, ElicitRequestFormParams)
+-        else {"type": "object", "properties": {}}
+-    )
+-    result = await ctx.session.elicit(
+-        message=message,
+-        requested_schema=requested_schema,
+-        related_request_id=ctx.request_id,
+-    )
++    if isinstance(params, ElicitRequestFormParams):
++        ctx = get_context()
++        result = await ctx.session.elicit(
++            message=message,
++            requested_schema=params.requested_schema,
++            related_request_id=ctx.request_id,
++        )
++    else:
++        if params.elicitation_id is None:
++            raise ValueError(
++                "URL-mode elicitation request from the remote server has no "
++                "elicitationId; the proxy cannot forward it."
++            )
++        ctx = get_context()
++        result = await ctx.session.elicit_url(
++            message=message,
++            url=params.url,
++            elicitation_id=params.elicitation_id,
++            related_request_id=ctx.request_id,
++        )
+     return ElicitResult(action=result.action, content=result.content)
+ 
+ 
+diff --git a/tests/server/providers/proxy/test_proxy_client.py b/tests/server/providers/proxy/test_proxy_client.py
+index c8a6eee452..3a39a3590c 100644
+--- a/tests/server/providers/proxy/test_proxy_client.py
++++ b/tests/server/providers/proxy/test_proxy_client.py
+@@ -6,6 +6,7 @@
+ from mcp import CreateMessageResult
+ from mcp_types import (
+     ElicitRequestFormParams,
++    ElicitRequestURLParams,
+     ImageContent,
+     LoggingLevel,
+     ModelHint,
+@@ -22,7 +23,11 @@
+ from fastmcp.exceptions import ToolError
+ from fastmcp.server import create_proxy
+ from fastmcp.server.elicitation import AcceptedElicitation
+-from fastmcp.server.providers.proxy import ProxyClient, _create_client_factory
++from fastmcp.server.providers.proxy import (
++    ProxyClient,
++    _create_client_factory,
++    default_proxy_elicitation_handler,
++)
+ 
+ 
+ class TestProxyClientEraDefault:
+@@ -144,6 +149,17 @@ async def elicit(context: Context) -> str:
+         else:
+             return "No name provided."
+ 
++    @mcp.tool
++    async def elicit_url(context: Context) -> str:
++        # Handshake-era URL-mode elicitation, sent through the SDK session.
++        result = await context.session.elicit_url(
++            message="Sign in to continue",
++            url="https://example.com/oauth/start",
++            elicitation_id="elicit-1",
++            related_request_id=context.origin_request_id,
++        )
++        return result.action
++
+     @mcp.tool
+     async def log(
+         message: str, level: LoggingLevel, logger: str, context: Context
+@@ -340,6 +356,45 @@ async def elicitation_handler(
+ 
+         assert elicitation_handler_called
+ 
++    async def test_elicit_url_request(self, proxy_server: FastMCP):
++        """
++        Test that the proxy client forwards a URL-mode `elicit` request as URL mode.
++        """
++        received: list[ElicitRequestParams] = []
++
++        async def elicitation_handler(
++            message, response_type, params: ElicitRequestParams, ctx
++        ):
++            received.append(params)
++            return ElicitResult(action="accept")
++
++        async with Client(
++            proxy_server, mode="legacy", elicitation_handler=elicitation_handler
++        ) as client:
++            result = await client.call_tool("elicit_url", {})
++            assert result.data == "accept"
++
++        assert len(received) == 1
++        assert isinstance(received[0], ElicitRequestURLParams)
++        assert received[0].message == "Sign in to continue"
++        assert received[0].url == "https://example.com/oauth/start"
++        assert received[0].elicitation_id == "elicit-1"
++
++    async def test_elicit_url_request_without_elicitation_id(self):
++        """
++        Test that the proxy rejects a URL-mode request that has no elicitation ID.
++        """
++        params = ElicitRequestURLParams(
++            mode="url", message="Sign in", url="https://example.com/oauth/start"
++        )
++        with pytest.raises(ValueError, match="no elicitationId"):
++            await default_proxy_elicitation_handler(
++                "Sign in",
++                dict,
++                params,
++                None,  # ty: ignore[invalid-argument-type]
++            )
++
+     async def test_elicit_accept_response(self, proxy_server: FastMCP):
+         """
+         Test that the proxy client correctly forwards the `elicit` accept response.

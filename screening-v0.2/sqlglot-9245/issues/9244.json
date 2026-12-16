@@ -1,0 +1,8 @@
+{
+ "number": 9244,
+ "title": "Postgres: @ (absolute value) is parsed as a parameter and written as $x",
+ "body": "In Postgres, `@` is the prefix absolute value operator. sqlglot tokenizes it as a parameter, so it's written back as `$x`, and `@ -5.0`, the example in the Postgres docs, fails to parse.\n\n```python\nfrom sqlglot import parse_one\nparse_one(\"SELECT @ x FROM t\", read=\"postgres\").sql(\"postgres\")\n# 'SELECT $x FROM t'      expected: 'SELECT ABS(x) FROM t'\nparse_one(\"SELECT @ -5.0\", read=\"postgres\")\n# ParseError: Required keyword: 'this' missing for <class 'sqlglot.expressions.core.Parameter'>\n```\n\nOn Postgres 17:\n- `SELECT @ x FROM (VALUES (-3)) t(x)` returns `3`.\n- `SELECT @ -3 + 1` returns `2`, the same as `ABS(-3 + 1)`.\n- `SELECT $x FROM (VALUES (-3)) AS t(x)` fails with `syntax error at or near \"$\"`.\n\nDuckDB's parser already handles `@` this way.\n\nDocs: https://www.postgresql.org/docs/current/functions-math.html (Table 9.4, `@ numeric_type`)\n",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9244",
+ "labels": [],
+ "created_at": "2026-11-19T16:42:22Z"
+}

@@ -1,0 +1,8 @@
+{
+ "number": 9481,
+ "title": "Snowflake's max_by gets wrongly translated to DuckDB's arg_max instead of arg_max_null",
+ "body": "Hi,\nthanks for this great product. I've come across a small bug:\n\nSnowflake:\n```sql\nSELECT MAX_BY(value, ts)\nFROM (\n  SELECT NULL AS value, 2 AS ts\n  UNION ALL\n  SELECT 'old', 1\n) AS t;\n```\noutputs `NULL`.\n\nThis is transpiled by sqlglot to `SELECT ARG_MAX(...` for DuckDB. But it should be translated to `SELECT ARG_MAX_NULL(...` to more closely resemble Snowflake, cf. DuckDB:\n\n```sql\nSELECT ARG_MAX(value, ts), ARG_MAX_NULL(value, ts)\nFROM (\n  SELECT NULL AS value, 2 AS ts\n  UNION ALL\n  SELECT 'old', 1\n) AS t;\n```\n\ngives `'old'` in the first case and the correct `NULL` in the latter case.\n\nThanks for taking a look!\n",
+ "html_url": "https://github.com/tobymao/sqlglot/issues/9481",
+ "labels": [],
+ "created_at": "2026-12-03T10:43:45Z"
+}

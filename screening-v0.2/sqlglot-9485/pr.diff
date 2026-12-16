@@ -1,0 +1,120 @@
+diff --git a/sqlglot/optimizer/simplify.py b/sqlglot/optimizer/simplify.py
+index 88bfdaf251..e30d4685ca 100644
+--- a/sqlglot/optimizer/simplify.py
++++ b/sqlglot/optimizer/simplify.py
+@@ -1395,28 +1395,39 @@ def _simplify_binary(self, expression, a, b):
+ 
+             if boolean:
+                 return boolean
+-        elif isinstance(b, exp.Interval) and _is_date_literal(a):
+-            date, b = extract_date(a), extract_interval(b)
+-            if date and b:
+-                target_type = (
+-                    expression.type
+-                    if expression.is_type(*exp.DataType.TEMPORAL_TYPES)
+-                    else extract_type(a)
+-                )
+-                if isinstance(expression, (exp.Add, exp.DateAdd, exp.DatetimeAdd)):
+-                    return date_literal(date + b, target_type)
+-                if isinstance(expression, (exp.Sub, exp.DateSub, exp.DatetimeSub)):
+-                    return date_literal(date - b, target_type)
+-        elif isinstance(a, exp.Interval) and _is_date_literal(b):
+-            a, date = extract_interval(a), extract_date(b)
+-            # you cannot subtract a date from an interval
+-            if a and b and isinstance(expression, exp.Add):
+-                target_type = (
+-                    expression.type
+-                    if expression.is_type(*exp.DataType.TEMPORAL_TYPES)
+-                    else extract_type(b)
+-                )
+-                return date_literal(a + date, target_type)
++        elif isinstance(b, exp.Interval) or (
++            isinstance(a, exp.Interval) and isinstance(expression, exp.Add)
++        ):
++            if isinstance(a, exp.Interval):
++                a, b = b, a
++
++            if (date := extract_date(a)) is None or not (delta := extract_interval(b)):
++                return None
++
++            if isinstance(expression, (exp.Add, exp.DateAdd, exp.DatetimeAdd)):
++                result = date + delta
++            elif isinstance(expression, (exp.Sub, exp.DateSub, exp.DatetimeSub)):
++                result = date - delta
++            else:
++                return None
++
++            # DATE arithmetic can return a timestamp even when the result falls at midnight.
++            if not isinstance(date, datetime):
++                self._annotator.annotate_expression(expression)
++            target_type = (
++                expression.type
++                if expression.is_type(*exp.DataType.TEMPORAL_TYPES)
++                else extract_type(a)
++            )
++            # A plain DATETIME cast can lose the interval's fractional precision, e.g. in MySQL.
++            if (
++                b.text("unit").upper() in ("MILLISECOND", "MICROSECOND")
++                and target_type
++                and target_type.is_type(exp.DType.DATETIME)
++                and not target_type.expressions
++            ):
++                return None
++            return date_literal(result, target_type)
+         elif isinstance(expression, self.COMPARISONS) and (
+             datetimes := _comparable_datetimes(a, b, self.dialect)
+         ):
+diff --git a/tests/test_optimizer.py b/tests/test_optimizer.py
+index d74ec59b33..729dc444ee 100644
+--- a/tests/test_optimizer.py
++++ b/tests/test_optimizer.py
+@@ -2345,6 +2345,49 @@ def test_simplify_interval_addition_without_types(self):
+             self.conn.execute(simplified).fetchall(), self.conn.execute(sql).fetchall()
+         )
+ 
++    def test_simplify_date_interval_without_types(self):
++        for dialect, sql, expected in (
++            (
++                "duckdb",
++                "DATE '2024-01-31' + INTERVAL 12 HOUR",
++                "CAST('2024-01-31 12:00:00' AS TIMESTAMP)",
++            ),
++            (
++                "duckdb",
++                "INTERVAL 1 MINUTE + DATE '2024-01-31'",
++                "CAST('2024-01-31 00:01:00' AS TIMESTAMP)",
++            ),
++            ("duckdb", "DATE '2024-01-31' - INTERVAL 24 HOUR", "CAST('2024-01-30' AS TIMESTAMP)"),
++            (
++                "mysql",
++                "DATE_SUB(DATE '2024-01-31', INTERVAL 1 SECOND)",
++                "CAST('2024-01-30 23:59:59' AS DATETIME)",
++            ),
++            (
++                "mysql",
++                "DATE_ADD(DATE '2024-01-31', INTERVAL 1 MICROSECOND)",
++                "DATE_ADD(CAST('2024-01-31' AS DATE), INTERVAL '1' MICROSECOND)",
++            ),
++            (
++                "snowflake",
++                "DATEADD(HOUR, 12, TO_DATE('2024-01-31'))",
++                "CAST('2024-01-31 12:00:00' AS TIMESTAMPNTZ)",
++            ),
++        ):
++            with self.subTest(dialect=dialect, sql=sql):
++                simplified = optimizer.simplify.simplify(
++                    parse_one(sql, read=dialect), dialect=dialect
++                )
++                self.assertEqual(simplified.sql(dialect), expected)
++
++        sql = (
++            "SELECT ts FROM (VALUES (TIMESTAMP '2024-01-31 06:00:00'), "
++            "(TIMESTAMP '2024-01-31 18:00:00')) AS t(ts) "
++            "WHERE ts < DATE '2024-01-31' + INTERVAL 12 HOUR"
++        )
++        optimized = optimizer.optimize(sql, dialect="duckdb").sql("duckdb")
++        self.assertEqual(self.conn.execute(optimized).fetchall(), self.conn.execute(sql).fetchall())
++
+     def test_simplify_temporal_comparison_without_types(self):
+         expr = parse_one("TO_DATE('2024-02-01') < TO_DATE('2024-02-02')", read="databricks")
+         self.assertEqual(optimizer.simplify.simplify(expr.copy(), dialect="databricks"), expr)

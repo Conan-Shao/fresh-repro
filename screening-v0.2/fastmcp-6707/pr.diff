@@ -1,0 +1,280 @@
+diff --git a/docs/servers/auth/oauth-proxy.mdx b/docs/servers/auth/oauth-proxy.mdx
+index 7cb1b876fc..3838bd5d7c 100644
+--- a/docs/servers/auth/oauth-proxy.mdx
++++ b/docs/servers/auth/oauth-proxy.mdx
+@@ -374,6 +374,10 @@ auth = OAuthProxy(..., client_storage=MemoryStore())
+   so a token that is about to expire is refreshed before use.
+ </ParamField>
+ 
++<ParamField body="client_registration_ttl_seconds" type="int | None" default="None">
++  How long a dynamically registered client stays in `client_storage` without getting tokens. Each successful token exchange or refresh renews it, so active clients keep their registration and abandoned ones expire. Registration is unauthenticated, so with a persistent store and no lifetime, every registration is kept forever. Set this when `client_storage` is Redis or another shared store.
++</ParamField>
++
+ <ParamField body="consent_csp_policy" type="str | None" default="None">
+   Content Security Policy for the consent page.
+ 
+diff --git a/fastmcp_slim/fastmcp/server/auth/oauth_proxy/proxy.py b/fastmcp_slim/fastmcp/server/auth/oauth_proxy/proxy.py
+index fb6be7fe97..6583fe6384 100644
+--- a/fastmcp_slim/fastmcp/server/auth/oauth_proxy/proxy.py
++++ b/fastmcp_slim/fastmcp/server/auth/oauth_proxy/proxy.py
+@@ -365,6 +365,8 @@ def __init__(
+         fastmcp_access_token_expiry_seconds: int | None = None,
+         # Token refresh threshold
+         token_expiry_threshold_seconds: int = 0,
++        # Dynamic client registration lifetime
++        client_registration_ttl_seconds: int | None = None,
+         # CIMD (Client ID Metadata Document) support
+         enable_cimd: bool = True,
+         # Identity assertion (SEP-990 ID-JAG) support
+@@ -442,6 +444,12 @@ def __init__(
+                 protections unless the deployment supplies an equivalent CSP header.
+                 This allows organizations with their own CSP policies to override or disable
+                 the built-in CSP directives.
++            client_registration_ttl_seconds: How long a dynamically registered client
++                is kept in `client_storage` without getting tokens. Each successful
++                token exchange or refresh renews it, so active clients keep their
++                registration while abandoned ones expire. Registration is
++                unauthenticated, so without a lifetime every registration stays in a
++                persistent store forever. Defaults to None (never expire).
+             fallback_access_token_expiry_seconds: Expiry time to use when upstream provider
+                 doesn't return `expires_in` in the token response. If not set, uses smart
+                 defaults: 1 hour if a refresh token is available (since we can refresh),
+@@ -572,6 +580,14 @@ def __init__(
+         self._extra_authorize_params: dict[str, str] = extra_authorize_params or {}
+         self._extra_token_params: dict[str, str] = extra_token_params or {}
+ 
++        if client_registration_ttl_seconds is not None and (
++            client_registration_ttl_seconds <= 0
++        ):
++            raise ValueError("client_registration_ttl_seconds must be positive")
++        self._client_registration_ttl_seconds: int | None = (
++            client_registration_ttl_seconds
++        )
++
+         # Token expiry fallback (None means use smart default based on refresh token)
+         self._fallback_access_token_expiry_seconds: int | None = (
+             fallback_access_token_expiry_seconds
+@@ -1174,6 +1190,7 @@ async def register_client(self, client_info: OAuthClientInformationFull) -> None
+         await self._client_store.put(
+             key=client_info.client_id,
+             value=proxy_client,
++            ttl=self._client_registration_ttl_seconds,
+         )
+ 
+         # The SDK's RegistrationHandler serializes this same `client_info` object
+@@ -1388,6 +1405,21 @@ async def load_authorization_code(
+             code_challenge=code_model.code_challenge or "",
+         )
+ 
++    async def _renew_client_registration(
++        self, client: OAuthClientInformationFull
++    ) -> None:
++        """Restart a stored registration's lifetime after the client got tokens."""
++        if self._client_registration_ttl_seconds is None or client.client_id is None:
++            return
++        stored = await self._client_store.get(key=client.client_id)
++        if stored is None or stored.cimd_document is not None:
++            return
++        await self._client_store.put(
++            key=client.client_id,
++            value=stored,
++            ttl=self._client_registration_ttl_seconds,
++        )
++
+     @override
+     async def exchange_authorization_code(
+         self,
+@@ -1611,6 +1643,8 @@ async def exchange_authorization_code(
+             refresh_jti[:8] if refresh_jti else "none",
+         )
+ 
++        await self._renew_client_registration(client)
++
+         # Return FastMCP-issued tokens (NOT upstream tokens!)
+         return OAuthToken(
+             access_token=fastmcp_access_token,
+@@ -1737,6 +1771,8 @@ async def exchange_identity_assertion(
+             access_jti[:8],
+         )
+ 
++        await self._renew_client_registration(client)
++
+         # SEP-990: no refresh token — the IdP controls session lifetime.
+         return OAuthToken(
+             access_token=access_token,
+@@ -2222,6 +2258,8 @@ async def exchange_refresh_token(
+             new_refresh_jti[:8],
+         )
+ 
++        await self._renew_client_registration(client)
++
+         # Return new FastMCP tokens (both access AND refresh are new)
+         return OAuthToken(
+             access_token=new_fastmcp_access,
+diff --git a/fastmcp_slim/fastmcp/server/auth/oidc_proxy.py b/fastmcp_slim/fastmcp/server/auth/oidc_proxy.py
+index 68d107649d..ca697be5dd 100644
+--- a/fastmcp_slim/fastmcp/server/auth/oidc_proxy.py
++++ b/fastmcp_slim/fastmcp/server/auth/oidc_proxy.py
+@@ -303,6 +303,8 @@ def __init__(
+         fastmcp_access_token_expiry_seconds: int | None = None,
+         # Token refresh threshold
+         token_expiry_threshold_seconds: int = 0,
++        # Dynamic client registration lifetime
++        client_registration_ttl_seconds: int | None = None,
+         # CIMD configuration
+         enable_cimd: bool = True,
+         # Identity assertion (SEP-990 ID-JAG) support
+@@ -382,6 +384,9 @@ def __init__(
+                 Example: {"prompt": "consent", "access_type": "offline"}
+             extra_token_params: Additional parameters to forward to the upstream token endpoint.
+                 Useful for provider-specific parameters during token exchange.
++            client_registration_ttl_seconds: How long a dynamically registered client is
++                kept without getting tokens; each token exchange or refresh renews it.
++                Defaults to None (never expire). See OAuthProxy.
+             fallback_access_token_expiry_seconds: Expiry time to use when upstream provider
+                 doesn't return `expires_in` in the token response. If not set, uses smart
+                 defaults: 1 hour if a refresh token is available (since we can refresh),
+@@ -499,6 +504,7 @@ def __init__(
+             "fallback_refresh_token_expiry_seconds": fallback_refresh_token_expiry_seconds,
+             "fastmcp_access_token_expiry_seconds": fastmcp_access_token_expiry_seconds,
+             "token_expiry_threshold_seconds": token_expiry_threshold_seconds,
++            "client_registration_ttl_seconds": client_registration_ttl_seconds,
+             "enable_cimd": enable_cimd,
+             "identity_assertion": identity_assertion,
+         }
+diff --git a/tests/server/auth/oauth_proxy/test_identity_assertion.py b/tests/server/auth/oauth_proxy/test_identity_assertion.py
+index 8a9ba1f81f..65de6cfb64 100644
+--- a/tests/server/auth/oauth_proxy/test_identity_assertion.py
++++ b/tests/server/auth/oauth_proxy/test_identity_assertion.py
+@@ -8,6 +8,7 @@
+ import subprocess
+ import sys
+ import time
++from unittest.mock import patch
+ 
+ import httpx2
+ import pytest
+@@ -292,6 +293,29 @@ async def test_happy_path_issues_token(
+         assert body.get("refresh_token") is None
+         assert body["expires_in"] == config.access_token_expiry_seconds
+ 
++    async def test_exchange_renews_client_registration_ttl(
++        self,
++        idp_key: RSAKeyPair,
++        config: IdentityAssertion,
++        httpx_mock: HTTPXMock,
++    ):
++        httpx_mock.add_response(url=JWKS_URI, json=_idp_jwks(idp_key))
++        proxy = _make_proxy(config)
++        proxy._client_registration_ttl_seconds = 3600
++        await _register_client(proxy)
++
++        with patch.object(
++            proxy._client_store, "put", wraps=proxy._client_store.put
++        ) as put:
++            resp = await _post_token(
++                proxy, _mint_id_jag(idp_key, scope="read"), register=False
++            )
++
++        assert resp.status_code == 200
++        assert put.call_count == 1
++        assert put.call_args.kwargs["key"] == "mcp-client"
++        assert put.call_args.kwargs["ttl"] == 3600
++
+     async def test_issued_token_carries_subject(
+         self,
+         idp_key: RSAKeyPair,
+diff --git a/tests/server/auth/oauth_proxy/test_registration_ttl.py b/tests/server/auth/oauth_proxy/test_registration_ttl.py
+new file mode 100644
+index 0000000000..10db639f50
+--- /dev/null
++++ b/tests/server/auth/oauth_proxy/test_registration_ttl.py
+@@ -0,0 +1,88 @@
++"""Dynamic client registrations can expire when unused (#6036)."""
++
++from unittest.mock import patch
++
++import pytest
++from key_value.aio.stores.memory import MemoryStore
++
++from fastmcp.server.auth.oauth_proxy import OAuthProxy
++
++from .test_single_use import (
++    as_refresh_token,
++    non_rotating_upstream,
++    register_client,
++    store_code,
++)
++
++
++def make_proxy(jwt_verifier, ttl: int | None) -> OAuthProxy:
++    proxy = OAuthProxy(
++        upstream_authorization_endpoint="https://idp.example.com/authorize",
++        upstream_token_endpoint="https://idp.example.com/token",
++        upstream_client_id="test-client",
++        upstream_client_secret="test-secret",
++        token_verifier=jwt_verifier,
++        base_url="https://proxy.example.com",
++        jwt_signing_key="test-secret-key",
++        client_storage=MemoryStore(),
++        client_registration_ttl_seconds=ttl,
++    )
++    proxy.set_mcp_path("/mcp")
++    return proxy
++
++
++def _client_puts(proxy: OAuthProxy):
++    return patch.object(proxy._client_store, "put", wraps=proxy._client_store.put)
++
++
++class TestClientRegistrationTTL:
++    async def test_default_registration_never_expires(self, jwt_verifier):
++        proxy = make_proxy(jwt_verifier, None)
++        with _client_puts(proxy) as put:
++            await register_client(proxy)
++        assert put.call_args.kwargs["ttl"] is None
++
++    async def test_registration_is_stored_with_ttl(self, jwt_verifier):
++        proxy = make_proxy(jwt_verifier, 3600)
++        with _client_puts(proxy) as put:
++            await register_client(proxy)
++        assert put.call_args.kwargs["ttl"] == 3600
++
++    async def test_token_exchange_and_refresh_renew_registration(self, jwt_verifier):
++        proxy = make_proxy(jwt_verifier, 3600)
++        client = await register_client(proxy)
++
++        with _client_puts(proxy) as put:
++            tokens = await proxy.exchange_authorization_code(
++                client, await store_code(proxy)
++            )
++        assert put.call_count == 1
++        assert put.call_args.kwargs["key"] == "test-client"
++        assert put.call_args.kwargs["ttl"] == 3600
++
++        assert tokens.refresh_token is not None
++        with (
++            _client_puts(proxy) as put,
++            patch.object(
++                proxy,
++                "_create_upstream_oauth_client",
++                return_value=non_rotating_upstream(),
++            ),
++        ):
++            await proxy.exchange_refresh_token(
++                client, as_refresh_token(tokens.refresh_token), ["read"]
++            )
++        assert put.call_count == 1
++        assert put.call_args.kwargs["ttl"] == 3600
++
++    async def test_no_renewal_without_ttl(self, jwt_verifier):
++        proxy = make_proxy(jwt_verifier, None)
++        client = await register_client(proxy)
++        with _client_puts(proxy) as put:
++            await proxy.exchange_authorization_code(client, await store_code(proxy))
++        assert put.call_count == 0
++
++    @pytest.mark.parametrize("ttl", [0, -1])
++    def test_ttl_must_be_positive(self, jwt_verifier, ttl):
++        with pytest.raises(ValueError):
++            make_proxy(jwt_verifier, ttl)

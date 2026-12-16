@@ -1,0 +1,31 @@
+{
+ "number": 6115,
+ "title": "Tool function caches keep the tools of dropped servers alive",
+ "body": "`without_injected_parameters` (`fastmcp/server/dependencies.py`) and `get_cached_typeadapter` (`fastmcp/utilities/types.py`) are `@lru_cache(maxsize=5000)` and keyed by the tool function. A server that is dropped keeps up to 5,000 of its tool functions alive, with everything their closures hold. `remove_tool` does not clear them, and FastMCP has no public call that does.\n\nThis matters for a server that builds its tools as closures per request or per user, for example to give each user their own tool list. Each rebuilt server adds entries, and the old servers' tool data stays in memory until the LRU pushes them out.\n\nThe functions are also keys of the unbounded dicts of `uncalled_for` (`_signature_cache`, `_parameter_cache`): https://github.com/chrisguidry/uncalled-for/issues/21.\n\n## Reproduction\n\nfastmcp 3.3.1, uncalled-for 0.2.0, Python 3.12.\n\n```python\nimport asyncio\nimport gc\nimport weakref\n\nfrom fastmcp import Client, FastMCP\nfrom uncalled_for import introspection\n\n\nasync def build_and_call() -> weakref.ref:\n    mcp = FastMCP(\"demo\")\n    index = list(range(100_000))\n\n    def search(query: str) -> int:\n        return len(index)\n\n    mcp.tool(search)\n    async with Client(mcp) as client:\n        await client.call_tool(\"search\", {\"query\": \"q\"})\n    return weakref.ref(search)\n\n\nasync def main() -> None:\n    refs = [await build_and_call() for _ in range(50)]\n    gc.collect()\n    print(f\"tool functions still alive: {sum(ref() is not None for ref in refs)} of 50\")\n\n\nasyncio.run(main())\n```\n\n| Run | Tool functions still alive |\n|---|---|\n| As released | 50 of 50 |\n| `uncalled_for`'s two dicts made `WeakKeyDictionary` | 50 of 50: the two LRU caches still hold them |\n| Weak dicts, and the two LRU caches cleared before `gc.collect()` | 0 of 50 |\n\nIn our backend, 300 rebuilds of one 64-tool server grew the process by 54 MB. Today we free a dropped server's functions with `_clear_signature_caches(fn)` for each tool and resource, then `cache_clear()` on the two LRU caches. That calls a private name and empties the caches of every server in the process.\n\n## Suggested change\n\nAny of these would let a dropped server's functions go:\n\n- Key the two caches weakly, for example by a `WeakKeyDictionary` in place of `lru_cache`, or store the result on the function object.\n- Remove a tool's entries when `remove_tool` runs, or when the server shuts down.\n- A public `forget(fn)` beside `_clear_signature_caches`, which clears every cache that FastMCP and `uncalled_for` keep for one function.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6115",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8466753996,
+   "node_id": "LA_kwDONWxnec8AAAAB-KhpzA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/server",
+   "name": "server",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP server implementation or server-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-27T23:40:48Z"
+}

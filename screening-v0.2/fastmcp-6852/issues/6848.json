@@ -1,0 +1,42 @@
+{
+ "number": 6848,
+ "title": "fastmcp list shows -> dict for tools that return int, str or list",
+ "body": "### What happened?\n\n`fastmcp list` shows `-> dict` as the return type of every tool whose result FastMCP wraps in `{\"result\": ...}`. That covers tools returning non-object types like `int`, `str`, `list[str]` and `int | None`.\n\n```console\n$ fastmcp list inventory.py\nTools (5)\n  count(sku: str) -> dict\n  label(sku: str) -> dict\n  skus() -> dict\n  find(sku: str) -> dict\n  item(sku: str) -> dict\n```\n\nExpected the signatures to show the real return types:\n\n```console\n  count(sku: str) -> int\n  label(sku: str) -> str\n  skus() -> list\n  find(sku: str) -> int | None\n  item(sku: str) -> dict\n```\n\n`item` returns a Pydantic model, so `-> dict` is right for that one. `Client.call_tool()` already unwraps these results, so `.data` for `count` is `3`, not a dict.\n\n\n### Example Code\n\n```Python\n# inventory.py\nfrom pydantic import BaseModel\nfrom fastmcp import FastMCP\n\nmcp = FastMCP(\"inventory\")\n\n\nclass Item(BaseModel):\n    sku: str\n    qty: int\n\n\n@mcp.tool\ndef count(sku: str) -> int:\n    return 3\n\n\n@mcp.tool\ndef label(sku: str) -> str:\n    return f\"SKU {sku}\"\n\n\n@mcp.tool\ndef skus() -> list[str]:\n    return [\"a1\", \"b2\"]\n\n\n@mcp.tool\ndef find(sku: str) -> int | None:\n    return None\n\n\n@mcp.tool\ndef item(sku: str) -> Item:\n    return Item(sku=sku, qty=3)\n```\n\n### Version Information\n\n```Text\nFastMCP version:     4.2.6 (also on main at fbdb50f)\nMCP version:         2.3.0\nPython version:      3.12.12\nPlatform:            Windows-11-10.0.22631-SP0\n```",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6848",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8904164541,
+   "node_id": "LA_kwDONWxnec8AAAACErrEvQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/cli",
+   "name": "cli",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to FastMCP CLI commands (run, dev, install) or CLI functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 13184930745,
+   "node_id": "LA_kwDONWxnec8AAAADEeITuQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/needs:triage",
+   "name": "needs:triage",
+   "color": "d4c5f9",
+   "default": false,
+   "description": "Waiting on a maintainer decision. Applied by the triage workflow.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-26T19:24:23Z"
+}

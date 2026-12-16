@@ -1,0 +1,60 @@
+diff --git a/fastmcp_slim/fastmcp/server/providers/aggregate.py b/fastmcp_slim/fastmcp/server/providers/aggregate.py
+index a0c11ef168..d5f7068abc 100644
+--- a/fastmcp_slim/fastmcp/server/providers/aggregate.py
++++ b/fastmcp_slim/fastmcp/server/providers/aggregate.py
+@@ -460,7 +460,8 @@ async def get_tasks(self) -> Sequence[FastMCPComponent]:
+             (p.get_tasks() for p in self.providers),
+             return_exceptions=True,
+         )
+-        return self._collect_list_results(results, "get_tasks")
++        components = self._collect_list_results(results, "get_tasks")
++        return await self._apply_task_transforms(components)
+ 
+     # -------------------------------------------------------------------------
+     # Lifecycle
+diff --git a/fastmcp_slim/fastmcp/server/server.py b/fastmcp_slim/fastmcp/server/server.py
+index f3074c4195..6d7d3d14c6 100644
+--- a/fastmcp_slim/fastmcp/server/server.py
++++ b/fastmcp_slim/fastmcp/server/server.py
+@@ -987,10 +987,9 @@ def resolve(identity: str) -> str | None:
+     async def get_tasks(self) -> Sequence[FastMCPComponent]:
+         """Get task-eligible components with server-level transforms applied.
+ 
+-        Overrides AggregateProvider.get_tasks() to apply server-level transforms
+-        after aggregation. AggregateProvider handles provider-level namespacing.
++        AggregateProvider.get_tasks() aggregates the providers' components and
++        applies this server's transforms; this override adds injected tools.
+         """
+-        # Get tasks from AggregateProvider (handles aggregation and namespacing)
+         components = list(await super().get_tasks())
+ 
+         # An injected tool owns its name, as in `list_tools()` and
+@@ -1003,7 +1002,7 @@ async def get_tasks(self) -> Sequence[FastMCPComponent]:
+             *[t for t in injected if t.task_config.supports_tasks()],
+             *[
+                 c
+-                for c in await self._apply_task_transforms(components)
++                for c in components
+                 if c.task_config.supports_tasks()
+                 and not (isinstance(c, Tool) and c.name in claimed)
+             ],
+diff --git a/tests/server/providers/test_base_provider.py b/tests/server/providers/test_base_provider.py
+index 035dec6d7b..e81b36d5d0 100644
+--- a/tests/server/providers/test_base_provider.py
++++ b/tests/server/providers/test_base_provider.py
+@@ -98,6 +98,15 @@ async def test_get_tasks_applies_transforms(self):
+         assert len(tasks) == 1
+         assert tasks[0].name == "api_my_tool"
+ 
++    async def test_aggregate_get_tasks_applies_own_transforms(self):
++        tool = CustomTool(name="my_tool", description="A tool")
++        aggregate = AggregateProvider([SimpleProvider(tools=[tool])])
++        aggregate.add_transform(Namespace("api"))
++
++        tasks = await aggregate.get_tasks()
++
++        assert [t.key for t in tasks] == ["tool:api_my_tool@"]
++
+ 
+ class TestAggregateProviderErrors:
+     async def test_provider_errors_warn_by_default(self):

@@ -1,0 +1,39 @@
+diff --git a/sqlglot/parser.py b/sqlglot/parser.py
+index 815c5781f3..86c682728c 100644
+--- a/sqlglot/parser.py
++++ b/sqlglot/parser.py
+@@ -6058,11 +6058,13 @@ def _parse_limit(
+                     expression = self._parse_term(parse_mod=False)
+             limit_options = self._parse_limit_options()
+ 
++            offset = None
+             if self._match(TokenType.COMMA):
+-                offset = expression
+-                expression = self._parse_term()
+-            else:
+-                offset = None
++                if top:
++                    self.raise_error("Unexpected comma after TOP", self._prev)
++                else:
++                    offset = expression
++                    expression = self._parse_term()
+ 
+             limit_exp = self.expression(
+                 exp.Limit(
+diff --git a/tests/test_parser.py b/tests/test_parser.py
+index df0ce055d0..5eb9c1aba4 100644
+--- a/tests/test_parser.py
++++ b/tests/test_parser.py
+@@ -459,6 +459,12 @@ def test_is_precedence(self):
+         self.assertIsInstance(expression.this.this.this.this, exp.Paren)
+         self.assertIsInstance(expression.this.this.this.this.this, exp.EQ)
+ 
++    def test_top_with_comma(self):
++        for dialect in ("redshift", "teradata", "tsql"):
++            for sql in ("SELECT top, x FROM t", "SELECT TOP 1, x FROM t"):
++                with self.subTest(dialect=dialect, sql=sql), self.assertRaises(ParseError):
++                    parse_one(sql, read=dialect)
++
+     def test_limit_percent_parses_without_modulo(self):
+         expression = parse_one("SELECT * FROM range(1000) LIMIT 1 / 10% OFFSET 5")
+         limit = expression.args["limit"]

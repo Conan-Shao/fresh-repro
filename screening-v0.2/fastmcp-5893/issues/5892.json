@@ -1,0 +1,31 @@
+{
+ "number": 5892,
+ "title": "OpenAPI request body is sent wrapped as {\"body\": ...} when a $ref body with sibling properties cannot be flattened",
+ "body": "For an OpenAPI 3.1 operation whose request body is a `$ref` with sibling `properties` (or `allOf`), where the referenced schema cannot be flattened into separate arguments (it has `additionalProperties: false`, `anyOf`, `patternProperties`, or a `oneOf` without a discriminator mapping), FastMCP advertises a single whole-body `body` argument. When that tool is called, the upstream API receives the payload nested one level too deep, as `{\"body\": {...}}`, instead of the payload itself.\r\n\r\nAnyone importing a spec with this body shape through `FastMCP.from_openapi` sends a request the upstream rejects, because the object it receives has a single unknown `body` key.\r\n\r\n```python\r\nimport asyncio\r\nimport json\r\n\r\nimport httpx2\r\n\r\nfrom fastmcp import Client, FastMCP\r\n\r\nspec = {\r\n    \"openapi\": \"3.1.0\",\r\n    \"info\": {\"title\": \"API\", \"version\": \"1\"},\r\n    \"paths\": {\r\n        \"/things\": {\r\n            \"post\": {\r\n                \"operationId\": \"make_thing\",\r\n                \"requestBody\": {\r\n                    \"required\": True,\r\n                    \"content\": {\r\n                        \"application/json\": {\r\n                            \"schema\": {\r\n                                \"$ref\": \"#/components/schemas/Base\",\r\n                                \"properties\": {\"local\": {\"type\": \"string\"}},\r\n                            }\r\n                        }\r\n                    },\r\n                },\r\n                \"responses\": {\"200\": {\"description\": \"OK\"}},\r\n            }\r\n        }\r\n    },\r\n    \"components\": {\r\n        \"schemas\": {\r\n            \"Base\": {\r\n                \"type\": \"object\",\r\n                \"properties\": {\"name\": {\"type\": \"string\"}},\r\n                \"required\": [\"name\"],\r\n                \"additionalProperties\": False,\r\n            }\r\n        }\r\n    },\r\n}\r\n\r\n\r\ndef handler(request: httpx2.Request) -> httpx2.Response:\r\n    print(\"sent body:\", json.loads(request.content))\r\n    return httpx2.Response(200, json={\"ok\": True})\r\n\r\n\r\nasync def main() -> None:\r\n    async with httpx2.AsyncClient(\r\n        base_url=\"https://api.example.com\", transport=httpx2.MockTransport(handler)\r\n    ) as http:\r\n        server = FastMCP.from_openapi(openapi_spec=spec, client=http)\r\n        async with Client(server) as client:\r\n            tool = (await client.list_tools())[0]\r\n            print(\"arguments:\", list(tool.input_schema[\"properties\"]))\r\n            await client.call_tool(\"make_thing\", {\"body\": {\"name\": \"n\", \"local\": \"l\"}})\r\n\r\n\r\nasyncio.run(main())\r\n```\r\n\r\nRun with `uv run python repro.py`.\r\n\r\nActual output:\r\n\r\n```\r\narguments: ['body']\r\nsent body: {'body': {'name': 'n', 'local': 'l'}}\r\n```\r\n\r\nExpected: the request body is `{'name': 'n', 'local': 'l'}`, the value of the `body` argument.\r\n\r\nThe existing `test_ref_to_*_target_keeps_the_ref` tests build these shapes but only assert the advertised schema, not the body that is sent. The parsed route's stored request schema has already lost its `$ref` by the time the request is built.\r\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5892",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614380113,
+   "node_id": "LA_kwDONWxnec8AAAACAXUCUQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/openapi",
+   "name": "openapi",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to OpenAPI integration, parsing, or code generation features.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T22:18:00Z"
+}

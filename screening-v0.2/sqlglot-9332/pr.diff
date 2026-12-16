@@ -1,0 +1,159 @@
+diff --git a/sqlglot/dialects/clickhouse.py b/sqlglot/dialects/clickhouse.py
+index d393fee3b3..181a563735 100644
+--- a/sqlglot/dialects/clickhouse.py
++++ b/sqlglot/dialects/clickhouse.py
+@@ -16,6 +16,7 @@ class ClickHouse(Dialect):
+     INDEX_OFFSET = 1
+     NORMALIZE_FUNCTIONS: bool | str = False
+     NULL_ORDERING = "nulls_are_last"
++    SUPPORTS_ORDER_BY_ALL = True
+     SUPPORTS_USER_DEFINED_TYPES = False
+     LOG_BASE_FIRST: bool | None = None
+     FORCE_EARLY_ALIAS_REF_EXPANSION = True
+diff --git a/sqlglot/dialects/snowflake.py b/sqlglot/dialects/snowflake.py
+index 5b3ad341d4..c16368bbf1 100644
+--- a/sqlglot/dialects/snowflake.py
++++ b/sqlglot/dialects/snowflake.py
+@@ -23,6 +23,7 @@ class Snowflake(Dialect):
+     UNESCAPED_SEQUENCES = {"\\a": "a", "\\v": "v"}
+     NULL_ORDERING = "nulls_are_large"
+     TIME_FORMAT = "'YYYY-MM-DD HH24:MI:SS'"
++    SUPPORTS_ORDER_BY_ALL = True
+     SUPPORTS_USER_DEFINED_TYPES = False
+     PREFER_CTE_ALIAS_COLUMN = True
+     COLUMN_ALIAS_PRECEDENCE = {
+diff --git a/sqlglot/parser.py b/sqlglot/parser.py
+index e525646a11..fa2db79dca 100644
+--- a/sqlglot/parser.py
++++ b/sqlglot/parser.py
+@@ -1163,7 +1163,7 @@ class Parser:
+         exp.Limit: lambda self: self._parse_limit(),
+         exp.Offset: lambda self: self._parse_offset(),
+         exp.Order: lambda self: self._parse_order(),
+-        exp.Ordered: lambda self: self._parse_ordered(),
++        exp.Ordered: lambda self: self._parse_ordered_with_all(),
+         exp.Properties: lambda self: self._parse_properties(),
+         exp.PartitionedByProperty: lambda self: self._parse_partitioned_by(),
+         exp.Qualify: lambda self: self._parse_qualify(),
+@@ -1398,7 +1398,7 @@ class Parser:
+         "MULTISET": lambda self: self.expression(exp.SetProperty(multi=True)),
+         "NO": lambda self: self._parse_no_property(),
+         "ON": lambda self: self._parse_on_property(),
+-        "ORDER BY": lambda self: self._parse_order(skip_order_token=True),
++        "ORDER BY": lambda self: self._parse_order(skip_order_token=True, allow_all=False),
+         "OUTPUT": lambda self: self.expression(exp.OutputModelProperty(this=self._parse_schema())),
+         "PARTITION": lambda self: self._parse_partitioned_of(),
+         "PARTITION BY": lambda self: self._parse_partitioned_by(),
+@@ -5938,7 +5938,7 @@ def _parse_interpolate(self) -> list[exp.Expr] | None:
+         return None
+ 
+     def _parse_order(
+-        self, this: exp.Expr | None = None, skip_order_token: bool = False
++        self, this: exp.Expr | None = None, skip_order_token: bool = False, allow_all: bool = True
+     ) -> exp.Expr | None:
+         siblings = None
+         if not skip_order_token and not self._match(TokenType.ORDER_BY):
+@@ -5951,7 +5951,9 @@ def _parse_order(
+         return self.expression(
+             exp.Order(
+                 this=this,
+-                expressions=self._parse_csv(self._parse_ordered),
++                expressions=self._parse_csv(
++                    self._parse_ordered_with_all if allow_all else self._parse_ordered
++                ),
+                 siblings=siblings,
+             ),
+             comments=comments,
+@@ -5962,6 +5964,25 @@ def _parse_sort(self, exp_class: type[E], token: TokenType) -> E | None:
+             return None
+         return self.expression(exp_class(expressions=self._parse_csv(self._parse_ordered)))
+ 
++    def _parse_ordered_with_all(self) -> exp.Ordered | None:
++        token = self._curr
++        starts_with_all = (
++            token.token_type == TokenType.ALL and self._prev.token_type != TokenType.COMMA
++        )
++        ordered = self._parse_ordered()
++        if (
++            starts_with_all
++            and self.dialect.SUPPORTS_ORDER_BY_ALL
++            and ordered
++            and isinstance(ordered.this, exp.Column)
++            and not ordered.this.table
++            and self._curr.token_type != TokenType.COMMA
++        ):
++            ordered.set(
++                "this", self.expression(exp.var("ALL"), token, comments=ordered.this.comments)
++            )
++        return ordered
++
+     def _parse_ordered(
+         self, parse_method: t.Callable[[], exp.Expr | None] | None = None
+     ) -> exp.Ordered | None:
+@@ -5969,9 +5990,6 @@ def _parse_ordered(
+         if not this:
+             return None
+ 
+-        if this.name.upper() == "ALL" and self.dialect.SUPPORTS_ORDER_BY_ALL:
+-            this = exp.var("ALL")
+-
+         asc = self._match(TokenType.ASC)
+         desc: bool | None = True if self._match(TokenType.DESC) else (False if asc else None)
+ 
+@@ -9226,7 +9244,7 @@ def _parse_window(self, this: exp.Expr | None, alias: bool = False) -> exp.Expr
+     def _parse_partition_and_order(
+         self,
+     ) -> tuple[list[exp.Expr], exp.Expr | None]:
+-        return self._parse_partition_by(), self._parse_order()
++        return self._parse_partition_by(), self._parse_order(allow_all=False)
+ 
+     def _parse_window_spec(self) -> dict[str, str | exp.Expr | None]:
+         self._match(TokenType.BETWEEN)
+diff --git a/tests/dialects/test_dialect.py b/tests/dialects/test_dialect.py
+index 12f79f256b..f8936a09f9 100644
+--- a/tests/dialects/test_dialect.py
++++ b/tests/dialects/test_dialect.py
+@@ -2213,7 +2213,7 @@ def test_order_by(self):
+         order_by_all_sql = "SELECT * FROM t ORDER BY ALL"
+         self.validate_identity(order_by_all_sql).find(exp.Ordered).this.assert_is(exp.Column)
+ 
+-        for dialect in ("duckdb", "spark", "databricks"):
++        for dialect in ("clickhouse", "databricks", "duckdb", "snowflake", "spark"):
+             with self.subTest(f"Testing ORDER BY ALL in {dialect}"):
+                 parse_one(order_by_all_sql, read=dialect).find(exp.Ordered).this.assert_is(exp.Var)
+ 
+diff --git a/tests/dialects/test_duckdb.py b/tests/dialects/test_duckdb.py
+index b29cce35eb..4e6204de93 100644
+--- a/tests/dialects/test_duckdb.py
++++ b/tests/dialects/test_duckdb.py
+@@ -10,6 +10,30 @@
+ class TestDuckDB(Validator):
+     dialect = "duckdb"
+ 
++    def test_order_by_all(self):
++        self.validate_identity("SELECT ARRAY_AGG(x ORDER BY ALL) FROM t")
++        self.validate_all(
++            "SELECT x, y FROM t ORDER BY ALL DESC",
++            read={
++                "clickhouse": "SELECT x, y FROM t ORDER BY all DESC",
++                "snowflake": "SELECT x, y FROM t ORDER BY all DESC NULLS LAST",
++            },
++        )
++        for dialect, sort_key, expected in (
++            ("snowflake", '"ALL"', '"ALL"'),
++            ("clickhouse", "t.ALL", 't."ALL"'),
++            ("clickhouse", "ALL DESC, x", '"ALL" DESC, x'),
++            ("clickhouse", "x, ALL", 'x, "ALL"'),
++        ):
++            self.validate_all(
++                f"SELECT * FROM t ORDER BY {expected}",
++                read={dialect: f"SELECT * FROM t ORDER BY {sort_key}"},
++            )
++        self.validate_all(
++            'SELECT ROW_NUMBER() OVER (ORDER BY "ALL") FROM t',
++            read={"clickhouse": "SELECT ROW_NUMBER() OVER (ORDER BY ALL) FROM t"},
++        )
++
+     def test_format(self):
+         for sql in (
+             "FORMAT('{}-{}', 1, 2)",

@@ -1,0 +1,60 @@
+diff --git a/docs/cli/client.mdx b/docs/cli/client.mdx
+index 3cbee4cb20..42bf04f7c3 100644
+--- a/docs/cli/client.mdx
++++ b/docs/cli/client.mdx
+@@ -166,6 +166,8 @@ When the watch ends, on Ctrl-C or after `--count` events, it prints the cursor i
+ 
+ Goose discovery includes enabled `stdio` and `streamable_http` extensions, as well as legacy `sse` entries. Streamable HTTP extensions retain their configured `headers` when resolved by name.
+ 
++If a Cursor or project `mcp.json` isn't valid UTF-8, discovery warns and continues checking other sources. Save the file as UTF-8 to include its servers.
++
+ ```bash
+ fastmcp discover
+ ```
+diff --git a/fastmcp_slim/fastmcp/cli/discovery.py b/fastmcp_slim/fastmcp/cli/discovery.py
+index 28934ace69..6e17fe3dc0 100644
+--- a/fastmcp_slim/fastmcp/cli/discovery.py
++++ b/fastmcp_slim/fastmcp/cli/discovery.py
+@@ -140,6 +140,9 @@ def _parse_mcp_config(path: Path, source: str) -> list[DiscoveredServer]:
+     except OSError as exc:
+         logger.debug("Could not read %s: %s", path, exc)
+         return []
++    except UnicodeDecodeError as exc:
++        logger.warning("Invalid UTF-8 in %s: %s", path, exc)
++        return []
+ 
+     try:
+         data: dict[str, Any] = json.loads(text)
+diff --git a/tests/cli/test_discovery.py b/tests/cli/test_discovery.py
+index b49127bd79..38e0955217 100644
+--- a/tests/cli/test_discovery.py
++++ b/tests/cli/test_discovery.py
+@@ -697,6 +697,28 @@ def _suppress_user_scanners(monkeypatch: pytest.MonkeyPatch) -> None:
+ 
+ 
+ class TestDiscoverServers:
++    def test_skips_non_utf8_cursor_config(
++        self,
++        tmp_path: Path,
++        monkeypatch: pytest.MonkeyPatch,
++        caplog: pytest.LogCaptureFixture,
++    ) -> None:
++        _write_config(tmp_path / "mcp.json", _STDIO_CONFIG)
++        cursor_config = tmp_path / ".cursor" / "mcp.json"
++        cursor_config.parent.mkdir()
++        cursor_config.write_text(
++            '{"mcpServers": {"café": {"command": "python"}}}', encoding="cp1252"
++        )
++        _suppress_user_scanners(monkeypatch)
++
++        servers = discover_servers(start_dir=tmp_path)
++
++        assert f"Invalid UTF-8 in {cursor_config}" in caplog.text
++        assert {(server.source, server.name) for server in servers} == {
++            ("project", "weather"),
++            ("project", "github"),
++        }
++
+     def test_combines_sources(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+         # Set up project mcp.json
+         project_config = tmp_path / "mcp.json"

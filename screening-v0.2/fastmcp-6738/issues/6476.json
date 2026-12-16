@@ -1,0 +1,31 @@
+{
+ "number": 6476,
+ "title": "MCPConfigTransport.get_session_id() returns None for a single-server config",
+ "body": "### What happened?\n\n`MCPConfigTransport.get_session_id()` always returns `None`, even for a single-server config whose underlying HTTP transport has a session.\n\nA single-server config \"creates a direct transport to that server\", and `MCPConfigTransport` already delegates `connect_session`, `close` and `legacy_only` to that one transport (\"A single-server config delegates directly to the underlying transport\"). It has no `get_session_id`, so it inherits `ClientTransport.get_session_id()`, which returns `None`. So `client.transport.get_session_id()`, which the docs suggest for reading the session ID, gives nothing for a client built from a config. Client spans built with `session_id=self.transport.get_session_id()` also lose the session ID.\n\n### Example Code\n\n```python\nimport asyncio\n\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.utilities.tests import run_server_async\n\nserver = FastMCP(\"s\")\n\n\n@server.tool\ndef ping() -> str:\n    return \"pong\"\n\n\nasync def main() -> None:\n    async with run_server_async(server) as url:\n        async with Client(url, mode=\"legacy\") as c:\n            print(\"URL client   :\", c.transport.get_session_id())\n        async with Client({\"mcpServers\": {\"only\": {\"url\": url}}}, mode=\"legacy\") as c:\n            t = c.transport\n            print(\"config client:\", t.get_session_id(), \"| inner:\", t.transport.get_session_id())\n\n\nasyncio.run(main())\n```\n\n```\nURL client   : ab07594e45834d7191bd81570f85905e\nconfig client: None | inner: f46fbbf936db47a4b0739927e948c017\n```\n\nExpected: the config client reports the inner transport's session ID. A multi-server config is an in-memory composite with no session of its own, so `None` stays correct there.\n\n### Version Information\n\n```Text\nmain at 55780f73, Python 3.12.14, Windows 11\n```\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6476",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8614382378,
+   "node_id": "LA_kwDONWxnec8AAAACAXULKg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/client",
+   "name": "client",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to the FastMCP client SDK or client-side functionality.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-13T07:34:13Z"
+}

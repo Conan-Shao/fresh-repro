@@ -1,0 +1,175 @@
+diff --git a/sqlglot/generators/clickhouse.py b/sqlglot/generators/clickhouse.py
+index 1f15754b1c..039bc9ba3d 100644
+--- a/sqlglot/generators/clickhouse.py
++++ b/sqlglot/generators/clickhouse.py
+@@ -6,6 +6,7 @@
+ from sqlglot import exp, generator
+ from sqlglot.dialects.dialect import (
+     arg_max_or_min_no_count,
++    array_sort_order,
+     inline_array_sql,
+     jarowinkler_similarity,
+     json_extract_segments,
+@@ -30,6 +31,19 @@
+ DATETIME_DELTA = t.Union[exp.DateAdd, exp.DateDiff, exp.DateSub, exp.TimestampSub, exp.TimestampAdd]
+ 
+ 
++@unsupported_args(("expression", "ClickHouse's arraySort does not support a comparator."))
++def _array_sort_sql(self: ClickHouseGenerator, expression: exp.ArraySort) -> str:
++    order = array_sort_order(expression)
++    if order is None:
++        self.unsupported("arraySort only takes literal orders")
++        return self.func("arraySort", expression.this)
++
++    asc, nulls_first = order
++    if nulls_first:
++        self.unsupported("arraySort and arrayReverseSort put NULLs last")
++    return self.func("arraySort" if asc else "arrayReverseSort", expression.this)
++
++
+ def _unix_to_time_sql(self: ClickHouseGenerator, expression: exp.UnixToTime) -> str:
+     scale = expression.args.get("scale")
+     timestamp = expression.this
+@@ -290,6 +304,7 @@ class ClickHouseGenerator(generator.Generator):
+         exp.Transform: lambda self, e: self.func("arrayMap", e.expression, e.this),
+         exp.ArrayRemove: remove_from_array_using_filter,
+         exp.ArrayReverse: rename_func("arrayReverse"),
++        exp.ArraySort: _array_sort_sql,
+         exp.ArraySlice: rename_func("arraySlice"),
+         exp.ArraySum: rename_func("arraySum"),
+         exp.ArrayMax: rename_func("arrayMax"),
+@@ -333,6 +348,8 @@ class ClickHouseGenerator(generator.Generator):
+         exp.JSONPathKey: json_path_key_only_name,
+         exp.JSONPathRoot: lambda *_: "",
+         exp.Length: length_or_char_length_sql,
++        exp.LogicalAnd: rename_func("min"),
++        exp.LogicalOr: rename_func("max"),
+         exp.Map: _map_sql,
+         exp.Median: rename_func("median"),
+         exp.Nullif: rename_func("nullIf"),
+diff --git a/sqlglot/parsers/clickhouse.py b/sqlglot/parsers/clickhouse.py
+index 8560d565af..ba4b3d6e36 100644
+--- a/sqlglot/parsers/clickhouse.py
++++ b/sqlglot/parsers/clickhouse.py
+@@ -57,6 +57,15 @@ def _build_timestamp_trunc(unit: str) -> t.Callable[[list], exp.TimestampTrunc]:
+     )
+ 
+ 
++def _build_array_sort(name: str, asc: bool) -> t.Callable[[list], exp.Func]:
++    # Both sorts put NULLs last; the lambda form sorts by a key, which ArraySort can't represent
++    return lambda args: (
++        exp.ArraySort(this=args[0], asc=None if asc else exp.false(), nulls_first=exp.false())
++        if len(args) == 1
++        else exp.Anonymous(this=name, expressions=args)
++    )
++
++
+ def _build_without_extra_args(expr_type: type[exp.Func], name: str) -> t.Callable[[list], exp.Func]:
+     # The optional mode / timezone arguments have no counterpart in expr_type
+     return lambda args: (
+@@ -291,7 +300,9 @@ class ClickHouseParser(parser.Parser):
+         "ARRAYMAX": exp.ArrayMax.from_arg_list,
+         "ARRAYMIN": exp.ArrayMin.from_arg_list,
+         "ARRAYREVERSE": exp.ArrayReverse.from_arg_list,
++        "ARRAYREVERSESORT": _build_array_sort("arrayReverseSort", asc=False),
+         "ARRAYSLICE": exp.ArraySlice.from_arg_list,
++        "ARRAYSORT": _build_array_sort("arraySort", asc=True),
+         "ARRAYFILTER": _build_array_lambda_func(exp.ArrayFilter, "arrayFilter"),
+         "ARRAYMAP": _build_array_lambda_func(exp.Transform, "arrayMap"),
+         "CURRENTDATABASE": exp.CurrentDatabase.from_arg_list,
+diff --git a/tests/dialects/test_clickhouse.py b/tests/dialects/test_clickhouse.py
+index 0473b116c9..cf78ab604a 100644
+--- a/tests/dialects/test_clickhouse.py
++++ b/tests/dialects/test_clickhouse.py
+@@ -2295,6 +2295,19 @@ def test_to_start_of(self):
+             },
+         )
+ 
++    def test_array_sort(self):
++        self.validate_identity("SELECT arraySort(y -> -y, x), arrayReverseSort(y -> -y, x)")
++
++    def test_logical_and_or(self):
++        self.validate_all(
++            "SELECT min(x), max(x) FROM t",
++            read={
++                "duckdb": "SELECT BOOL_AND(x), BOOL_OR(x) FROM t",
++                "postgres": "SELECT BOOL_AND(x), BOOL_OR(x) FROM t",
++                "snowflake": "SELECT BOOLAND_AGG(x), BOOLOR_AGG(x) FROM t",
++            },
++        )
++
+     def test_string_split(self):
+         self.validate_all(
+             "splitByString('s', x)",
+diff --git a/tests/dialects/test_dialect.py b/tests/dialects/test_dialect.py
+index 43c8ee0612..b43446ad8f 100644
+--- a/tests/dialects/test_dialect.py
++++ b/tests/dialects/test_dialect.py
+@@ -1639,7 +1639,9 @@ def test_array(self):
+             "ARRAY_SORT can't sort ascending with NULLs first or descending with NULLs last"
+         )
+         risingwave = ("ARRAY_SORT(x)", "ARRAY_SORT only sorts ascending with NULLs last")
++        clickhouse_nulls = "arraySort and arrayReverseSort put NULLs last"
+         asc_nulls_last = {
++            "clickhouse": "arraySort(x)",
+             "duckdb": "LIST_SORT(x)",
+             "hive": hive,
+             "risingwave": "ARRAY_SORT(x)",
+@@ -1648,6 +1650,7 @@ def test_array(self):
+             "trino": "ARRAY_SORT(x)",
+         }
+         asc_nulls_first = {
++            "clickhouse": ("arraySort(x)", clickhouse_nulls),
+             "duckdb": "LIST_SORT(x, 'ASC', 'NULLS FIRST')",
+             "hive": "SORT_ARRAY(x)",
+             "risingwave": risingwave,
+@@ -1656,6 +1659,7 @@ def test_array(self):
+             "trino": ("ARRAY_SORT(x)", trino_order),
+         }
+         desc_nulls_last = {
++            "clickhouse": "arrayReverseSort(x)",
+             "duckdb": "ARRAY_REVERSE_SORT(x)",
+             "hive": hive,
+             "risingwave": risingwave,
+@@ -1664,6 +1668,7 @@ def test_array(self):
+             "trino": ("REVERSE(ARRAY_SORT(x))", trino_order),
+         }
+         desc_nulls_first = {
++            "clickhouse": ("arrayReverseSort(x)", clickhouse_nulls),
+             "duckdb": "LIST_SORT(x, 'DESC', 'NULLS FIRST')",
+             "hive": hive,
+             "risingwave": risingwave,
+@@ -1676,12 +1681,14 @@ def test_array(self):
+             ("spark", "ARRAY_SORT(x)", asc_nulls_last),
+             ("snowflake", "ARRAY_SORT(x)", asc_nulls_last),
+             ("duckdb", "LIST_SORT(x)", asc_nulls_last),
++            ("clickhouse", "arraySort(x)", asc_nulls_last),
+             ("spark", "SORT_ARRAY(x)", asc_nulls_first),
+             ("hive", "SORT_ARRAY(x)", asc_nulls_first),
+             ("duckdb", "LIST_SORT(x, 'ASC', 'NULLS FIRST')", asc_nulls_first),
+             ("spark", "SORT_ARRAY(x, FALSE)", desc_nulls_last),
+             ("duckdb", "LIST_SORT(x, 'DESC')", desc_nulls_last),
+             ("duckdb", "ARRAY_REVERSE_SORT(x)", desc_nulls_last),
++            ("clickhouse", "arrayReverseSort(x)", desc_nulls_last),
+             ("snowflake", "ARRAY_SORT(x, FALSE)", desc_nulls_first),
+             ("duckdb", "LIST_SORT(x, 'DESC', 'NULLS FIRST')", desc_nulls_first),
+         ):
+@@ -1689,6 +1696,7 @@ def test_array(self):
+ 
+         # A non-literal order is only kept where the target reads it the same way
+         unsupported = {
++            "clickhouse": ("arraySort(x)", "arraySort only takes literal orders"),
+             "duckdb": ("LIST_SORT(x)", "LIST_SORT only takes literal orders"),
+             "hive": hive,
+             "risingwave": risingwave,
+@@ -1731,6 +1739,10 @@ def test_array(self):
+             "trino",
+             "ARRAY_SORT(x, (a, b) -> a - b)",
+             {
++                "clickhouse": (
++                    "arraySort(x)",
++                    "ClickHouse's arraySort does not support a comparator.",
++                ),
+                 "duckdb": ("LIST_SORT(x)", "DuckDB's LIST_SORT does not support a comparator."),
+                 "hive": ("SORT_ARRAY(x)", "Hive's SORT_ARRAY does not support a comparator."),
+                 "snowflake": (

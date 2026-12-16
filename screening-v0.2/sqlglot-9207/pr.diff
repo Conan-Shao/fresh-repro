@@ -1,0 +1,65 @@
+diff --git a/sqlglot/parsers/sqlite.py b/sqlglot/parsers/sqlite.py
+index 7ce5673c26..9eff4eb64a 100644
+--- a/sqlglot/parsers/sqlite.py
++++ b/sqlglot/parsers/sqlite.py
+@@ -291,6 +291,23 @@ def _parse_unique(self) -> exp.UniqueColumnConstraint:
+ 
+         return super()._parse_unique()
+ 
++    def _parse_limit(
++        self,
++        this: exp.Expr | None = None,
++        top: bool = False,
++        skip_limit_token: bool = False,
++    ) -> exp.Expr | None:
++        limit = super()._parse_limit(this=this, top=top, skip_limit_token=skip_limit_token)
++
++        # A negative LIMIT means there is no upper bound on the number of rows returned
++        # https://www.sqlite.org/lang_select.html#limitoffset
++        if isinstance(limit, exp.Limit):
++            expression = limit.args.get("expression")
++            if expression and expression.is_int and expression.to_py() < 0:
++                limit.set("expression", exp.var("ALL"))
++
++        return limit
++
+     def _parse_without_rowid(self) -> exp.WithoutRowidProperty | None:
+         index = self._index
+         if self._match_text_seq("ROWID"):
+diff --git a/tests/dialects/test_sqlite.py b/tests/dialects/test_sqlite.py
+index 11882504bd..087558ffe7 100644
+--- a/tests/dialects/test_sqlite.py
++++ b/tests/dialects/test_sqlite.py
+@@ -548,6 +548,32 @@ def test_subquery_modifier_conflicts(self):
+             with self.subTest(source=source):
+                 self.validate_all(expected, read={"mysql": source})
+ 
++    def test_negative_limit(self):
++        # A negative LIMIT means "no limit" in SQLite
++        self.validate_all(
++            "SELECT x FROM t LIMIT -1 OFFSET 5",
++            write={
++                "sqlite": "SELECT x FROM t LIMIT -1 OFFSET 5",
++                "duckdb": "SELECT x FROM t LIMIT ALL OFFSET 5",
++                "postgres": "SELECT x FROM t LIMIT ALL OFFSET 5",
++                "tsql": "SELECT x FROM t ORDER BY (SELECT NULL) OFFSET 5 ROWS",
++            },
++        )
++        self.validate_all(
++            "SELECT x FROM t LIMIT 5, -2",
++            write={
++                "sqlite": "SELECT x FROM t LIMIT -1 OFFSET 5",
++                "duckdb": "SELECT x FROM t LIMIT ALL OFFSET 5",
++            },
++        )
++        self.validate_all(
++            "SELECT x FROM t LIMIT -1",
++            write={
++                "sqlite": "SELECT x FROM t",
++                "duckdb": "SELECT x FROM t LIMIT ALL",
++            },
++        )
++
+     def test_cast(self):
+         for dtype, func in (
+             ("DATETIME", "DATETIME"),

@@ -1,0 +1,184 @@
+diff --git a/sqlglot/dialects/dialect.py b/sqlglot/dialects/dialect.py
+index a0d0841389..35d2395f35 100644
+--- a/sqlglot/dialects/dialect.py
++++ b/sqlglot/dialects/dialect.py
+@@ -2002,11 +2002,13 @@ def encode_decode_sql(
+     return self.func(name, expression.this, expression.args.get("replace") if replace else None)
+ 
+ 
++@unsupported_args("count")
+ def min_or_least(self: Generator, expression: exp.Min) -> str:
+     name = "LEAST" if expression.expressions else "MIN"
+     return rename_func(name)(self, expression)
+ 
+ 
++@unsupported_args("count")
+ def max_or_greatest(self: Generator, expression: exp.Max) -> str:
+     name = "GREATEST" if expression.expressions else "MAX"
+     return rename_func(name)(self, expression)
+diff --git a/sqlglot/expressions/aggregate.py b/sqlglot/expressions/aggregate.py
+index 7dad9a4ba5..6bf636942e 100644
+--- a/sqlglot/expressions/aggregate.py
++++ b/sqlglot/expressions/aggregate.py
+@@ -180,7 +180,7 @@ class LogicalOr(Expression, AggFunc):
+ 
+ 
+ class Max(Expression, AggFunc):
+-    arg_types = {"this": True, "expressions": False}
++    arg_types = {"this": True, "expressions": False, "count": False}
+     is_var_len_args = True
+ 
+ 
+@@ -189,7 +189,7 @@ class Median(Expression, AggFunc):
+ 
+ 
+ class Min(Expression, AggFunc):
+-    arg_types = {"this": True, "expressions": False}
++    arg_types = {"this": True, "expressions": False, "count": False}
+     is_var_len_args = True
+ 
+ 
+diff --git a/sqlglot/generator.py b/sqlglot/generator.py
+index 98ddfd3355..db559d7601 100644
+--- a/sqlglot/generator.py
++++ b/sqlglot/generator.py
+@@ -6053,6 +6053,14 @@ def _add_arrayagg_null_filter(
+ 
+         return array_agg_sql
+ 
++    @unsupported_args("count")
++    def min_sql(self, expression: exp.Min) -> str:
++        return self.function_fallback_sql(expression)
++
++    @unsupported_args("count")
++    def max_sql(self, expression: exp.Max) -> str:
++        return self.function_fallback_sql(expression)
++
+     def arrayagg_sql(self, expression: exp.ArrayAgg) -> str:
+         array_agg = self.function_fallback_sql(expression)
+         column_expr = expression.this
+diff --git a/sqlglot/generators/duckdb.py b/sqlglot/generators/duckdb.py
+index 10628e8c0d..9491233d8f 100644
+--- a/sqlglot/generators/duckdb.py
++++ b/sqlglot/generators/duckdb.py
+@@ -1770,6 +1770,8 @@ class DuckDBGenerator(generator.Generator):
+         exp.MakeInterval: lambda self, e: no_make_interval_sql(self, e, sep=" "),
+         exp.Initcap: _initcap_sql,
+         exp.MD5Digest: lambda self, e: self.func("UNHEX", self.func("MD5", e.this)),
++        exp.Max: rename_func("MAX"),
++        exp.Min: rename_func("MIN"),
+         exp.SHA: lambda self, e: _sha_sql(self, e, "SHA1"),
+         exp.SHA1Digest: lambda self, e: _sha_sql(self, e, "SHA1", is_binary=True),
+         exp.SHA2: lambda self, e: _sha_sql(self, e, "SHA256"),
+diff --git a/sqlglot/parsers/duckdb.py b/sqlglot/parsers/duckdb.py
+index f7ea40182e..db677238d0 100644
+--- a/sqlglot/parsers/duckdb.py
++++ b/sqlglot/parsers/duckdb.py
+@@ -262,6 +262,8 @@ class DuckDBParser(parser.Parser):
+             ("GROUP_CONCAT", "LISTAGG", "STRINGAGG"), lambda self: self._parse_string_agg()
+         ),
+         "APPROX_QUANTILE": lambda self: self._parse_distinct_arg_function(exp.ApproxQuantile),
++        "MAX": lambda self: self._parse_min_max(exp.Max),
++        "MIN": lambda self: self._parse_min_max(exp.Min),
+         "QUANTILE": lambda self: self._parse_distinct_arg_function(exp.Quantile),
+         "QUANTILE_CONT": lambda self: self._parse_distinct_arg_function(exp.PercentileCont),
+         "QUANTILE_DISC": lambda self: self._parse_distinct_arg_function(exp.PercentileDisc),
+@@ -316,6 +318,14 @@ class DuckDBParser(parser.Parser):
+     SHOW_TRIE = new_trie(key.split(" ") for key in SHOW_PARSERS)
+     SET_TRIE = new_trie(key.split(" ") for key in SET_PARSERS)
+ 
++    def _parse_min_max(self, func: type[exp.Min] | type[exp.Max]) -> exp.Min | exp.Max:
++        expression = self._parse_distinct_arg_function(func)
++        if len(expression.expressions) > 1:
++            self.raise_error(f"Expected at most 2 arguments for {func.__name__}")
++        expression.set("count", seq_get(expression.expressions, 0))
++        expression.set("expressions", None)
++        return expression
++
+     def _parse_tilde(self, this: exp.Expr | None) -> exp.Expr | None:
+         # ~ and !~ match anywhere in the string since DuckDB 2.0, and the whole string before it
+         # https://duckdb.org/docs/2.0/sql/functions/pattern_matching
+diff --git a/sqlglot/typing/__init__.py b/sqlglot/typing/__init__.py
+index 9ed6f87c50..e620e24765 100644
+--- a/sqlglot/typing/__init__.py
++++ b/sqlglot/typing/__init__.py
+@@ -329,10 +329,16 @@ def annotate_int_as_double(self: TypeAnnotator, expression: exp.Expr) -> exp.Exp
+             exp.Coalesce,
+             exp.Greatest,
+             exp.Least,
+-            exp.Max,
+-            exp.Min,
+         }
+     },
++    **{
++        expr_type: {
++            "annotator": lambda self, e: self._annotate_by_args(
++                e, "this", "expressions", array=e.args.get("count") is not None
++            )
++        }
++        for expr_type in {exp.Max, exp.Min}
++    },
+     **{
+         expr_type: {"annotator": lambda self, e: self._annotate_by_array_element(e)}
+         for expr_type in {
+diff --git a/tests/dialects/test_duckdb.py b/tests/dialects/test_duckdb.py
+index 3e0c756b0c..247632efed 100644
+--- a/tests/dialects/test_duckdb.py
++++ b/tests/dialects/test_duckdb.py
+@@ -10,6 +10,56 @@
+ class TestDuckDB(Validator):
+     dialect = "duckdb"
+ 
++    def test_min_max(self):
++        for name, func in (("MIN", exp.Min), ("MAX", exp.Max)):
++            with self.subTest(name=name):
++                self.validate_all(
++                    f"SELECT {name}(x) FROM t",
++                    write={
++                        "duckdb": f"SELECT {name}(x) FROM t",
++                        "postgres": f"SELECT {name}(x) FROM t",
++                        "snowflake": f"SELECT {name}(x) FROM t",
++                    },
++                )
++                sql = f"SELECT {name}(x, 2) FROM t"
++                self.validate_all(
++                    sql,
++                    write={
++                        "duckdb": sql,
++                        "postgres": UnsupportedError,
++                        "snowflake": UnsupportedError,
++                        "sqlite": UnsupportedError,
++                    },
++                )
++                expression = self.validate_identity(sql)
++                aggregate = expression.find(func)
++                self.assertEqual(aggregate.args["count"], exp.Literal.number(2))
++                self.assertFalse(aggregate.expressions)
++                for dialect in ("postgres", "snowflake", "sqlite"):
++                    with self.assertLogs(generator_logger, level="WARNING") as logs:
++                        self.assertEqual(expression.sql(dialect), sql)
++                    self.assertIn("Argument 'count' is not supported", logs.output[0])
++
++                for args, suffix in (
++                    ("DISTINCT x", ""),
++                    ("DISTINCT x, 2", ""),
++                    ("x, 2 ORDER BY x", ""),
++                    ("x, 2", " FILTER(WHERE x > 1)"),
++                    ("x, 2", " OVER ()"),
++                ):
++                    expression = self.validate_identity(f"SELECT {name}({args}){suffix} FROM t")
++                    self.assertEqual(self.parse_one(expression.sql("duckdb")), expression)
++
++                for arg, dtype in (("1", "INT"), ("'a'", "VARCHAR")):
++                    for count in ("", ", 2"):
++                        expression = annotate_types(
++                            self.parse_one(f"{name}({arg}{count})"), dialect="duckdb"
++                        )
++                        self.assertEqual(
++                            expression.type,
++                            exp.DataType.build(f"ARRAY<{dtype}>" if count else dtype),
++                        )
++
+     def test_date_trunc(self):
+         for unit in ("MONTH", "HOUR"):
+             self.validate_identity(f"DATE_TRUNC('{unit}', CAST('2024-05-09' AS DATE))")

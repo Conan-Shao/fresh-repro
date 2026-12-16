@@ -1,0 +1,191 @@
+diff --git a/sqlglot/expressions/ddl.py b/sqlglot/expressions/ddl.py
+index a9e15d42fd..dfc95fbadd 100644
+--- a/sqlglot/expressions/ddl.py
++++ b/sqlglot/expressions/ddl.py
+@@ -221,6 +221,7 @@ class Show(Expression):
+         "position": False,
+         "types": False,
+         "privileges": False,
++        "for_metric": False,
+         "for_table": False,
+         "for_group": False,
+         "for_user": False,
+diff --git a/sqlglot/generators/snowflake.py b/sqlglot/generators/snowflake.py
+index a082716c0e..4121c01969 100644
+--- a/sqlglot/generators/snowflake.py
++++ b/sqlglot/generators/snowflake.py
+@@ -28,7 +28,7 @@
+     var_map_sql,
+ )
+ from sqlglot.generator import unsupported_args
+-from sqlglot.helper import find_new_name, flatten, seq_get
++from sqlglot.helper import csv, find_new_name, flatten, seq_get
+ from sqlglot.optimizer.scope import build_scope, find_all_in_scope
+ from sqlglot.parsers.snowflake import (
+     RANKING_WINDOW_FUNCTIONS_WITH_FRAME,
+@@ -867,12 +867,11 @@ def show_sql(self, expression: exp.Show) -> str:
+         like = self.sql(expression, "like")
+         like = f" LIKE {like}" if like else ""
+ 
+-        scope = self.sql(expression, "scope")
+-        scope = f" {scope}" if scope else ""
++        scope = csv(self.sql(expression, "scope_kind"), self.sql(expression, "scope"), sep=" ")
++        scope = f" IN {scope}" if scope else ""
+ 
+-        scope_kind = self.sql(expression, "scope_kind")
+-        if scope_kind:
+-            scope_kind = f" IN {scope_kind}"
++        for_metric = self.sql(expression, "for_metric")
++        for_metric = f" FOR METRIC {for_metric}" if for_metric else ""
+ 
+         starts_with = self.sql(expression, "starts_with")
+         if starts_with:
+@@ -887,7 +886,7 @@ def show_sql(self, expression: exp.Show) -> str:
+         privileges = self.expressions(expression, key="privileges", flat=True)
+         privileges = f" WITH PRIVILEGES {privileges}" if privileges else ""
+ 
+-        return f"SHOW {terse}{iceberg}{expression.name}{history}{like}{scope_kind}{scope}{starts_with}{limit}{from_}{privileges}"
++        return f"SHOW {terse}{iceberg}{expression.name}{history}{like}{scope}{for_metric}{starts_with}{limit}{from_}{privileges}"
+ 
+     def rowaccessproperty_sql(self, expression: exp.RowAccessProperty) -> str:
+         if not expression.this:
+diff --git a/sqlglot/parsers/snowflake.py b/sqlglot/parsers/snowflake.py
+index 0f64326573..5d7018c657 100644
+--- a/sqlglot/parsers/snowflake.py
++++ b/sqlglot/parsers/snowflake.py
+@@ -877,6 +877,10 @@ class SnowflakeParser(parser.Parser):
+         "OBJECTS": _show_parser("OBJECTS"),
+         "TABLES": _show_parser("TABLES"),
+         "VIEWS": _show_parser("VIEWS"),
++        "SEMANTIC VIEWS": _show_parser("SEMANTIC VIEWS"),
++        "SEMANTIC DIMENSIONS": _show_parser("SEMANTIC DIMENSIONS"),
++        "SEMANTIC METRICS": _show_parser("SEMANTIC METRICS"),
++        "SEMANTIC FACTS": _show_parser("SEMANTIC FACTS"),
+         "INDEXES": _show_parser("INDEXES"),
+         "PRIMARY KEYS": _show_parser("PRIMARY KEYS"),
+         "IMPORTED KEYS": _show_parser("IMPORTED KEYS"),
+@@ -896,6 +900,7 @@ class SnowflakeParser(parser.Parser):
+         "TERSE OBJECTS": _show_parser("OBJECTS", terse=True),
+         "TERSE TABLES": _show_parser("TABLES", terse=True),
+         "TERSE VIEWS": _show_parser("VIEWS", terse=True),
++        "TERSE SEMANTIC VIEWS": _show_parser("SEMANTIC VIEWS", terse=True),
+         "TERSE INDEXES": _show_parser("INDEXES", terse=True),
+         "TERSE SEQUENCES": _show_parser("SEQUENCES", terse=True),
+         "TERSE USERS": _show_parser("USERS", terse=True),
+@@ -929,11 +934,19 @@ class SnowflakeParser(parser.Parser):
+         "OBJECTS",
+         "TABLES",
+         "VIEWS",
++        "SEMANTIC VIEWS",
+         "SEQUENCES",
+         "UNIQUE KEYS",
+         "IMPORTED KEYS",
+     }
+ 
++    SEMANTIC_KINDS: t.ClassVar = {
++        "SEMANTIC VIEWS",
++        "SEMANTIC DIMENSIONS",
++        "SEMANTIC METRICS",
++        "SEMANTIC FACTS",
++    }
++
+     NON_TABLE_CREATABLES: t.ClassVar = {"STORAGE INTEGRATION", "TAG", "WAREHOUSE", "STREAMLIT"}
+ 
+     UNDROP_OBJECTS: t.ClassVar[parser.OPTIONS_TYPE] = {
+@@ -1279,6 +1292,15 @@ def _parse_id_var(
+ 
+         return super()._parse_id_var(any_token=any_token, tokens=tokens)
+ 
++    def _parse_show(self) -> exp.Expr | None:
++        start = self._prev
++        show = self._try_parse(super()._parse_show)
++
++        if not show or self._curr:
++            return self._parse_as_command(start)
++
++        return show
++
+     def _parse_show_snowflake(
+         self, this: str, terse: bool = False, iceberg: bool = False
+     ) -> exp.Show:
+@@ -1300,6 +1322,13 @@ def _parse_show_snowflake(
+                 if self._match_text_seq("PACKAGE"):
+                     scope_kind += " PACKAGE"
+                 scope = self._parse_table_parts()
++            elif this in self.SEMANTIC_KINDS and self._curr.token_type not in (
++                TokenType.DATABASE,
++                TokenType.SCHEMA,
++            ):
++                if this in self.SCHEMA_KINDS:
++                    scope_kind = "SCHEMA"
++                scope = self._parse_table_parts()
+             elif self._match_set(self.DB_CREATABLES):
+                 scope_kind = self._prev.text.upper()
+                 if (
+@@ -1321,6 +1350,7 @@ def _parse_show_snowflake(
+                 like=like,
+                 scope=scope,
+                 scope_kind=scope_kind,
++                for_metric=self._match_text_seq("FOR", "METRIC") and self._parse_column(),
+                 starts_with=self._match_text_seq("STARTS", "WITH") and self._parse_string(),
+                 limit=self._parse_limit(),
+                 from_=self._parse_string() if self._match(TokenType.FROM) else None,
+diff --git a/tests/dialects/test_snowflake.py b/tests/dialects/test_snowflake.py
+index ee24e5d686..038d6002f5 100644
+--- a/tests/dialects/test_snowflake.py
++++ b/tests/dialects/test_snowflake.py
+@@ -6039,6 +6039,10 @@ def test_show_databases(self):
+             "SHOW TERSE DATABASES HISTORY LIKE 'foo' STARTS WITH 'bla' LIMIT 5 FROM 'bob' WITH PRIVILEGES USAGE, MODIFY"
+         )
+ 
++        self.validate_identity(
++            "SHOW DATABASES LIMIT 1 ->> SELECT COUNT(*) AS c FROM $1", check_command_warning=True
++        ).assert_is(exp.Command)
++
+         ast = parse_one("SHOW DATABASES IN ACCOUNT", read="snowflake")
+         self.assertEqual(ast.this, "DATABASES")
+         self.assertEqual(ast.args.get("scope_kind"), "ACCOUNT")
+@@ -6235,6 +6239,43 @@ def test_show_views(self):
+         ast = parse_one("SHOW VIEWS IN db1.schema1", read="snowflake")
+         self.assertEqual(ast.find(exp.Table).sql(dialect="snowflake"), "db1.schema1")
+ 
++    def test_show_semantic_views(self):
++        self.validate_identity("SHOW SEMANTIC VIEWS IN APPLICATION app").assert_is(exp.Show)
++        self.validate_identity("SHOW SEMANTIC VIEWS IN APPLICATION PACKAGE pkg").assert_is(exp.Show)
++        self.validate_identity(
++            "SHOW TERSE SEMANTIC VIEWS LIKE '%sales%' IN DATABASE db STARTS WITH 'sales' LIMIT 5 FROM 'sales_q1'"
++        ).assert_is(exp.Show)
++        self.validate_identity(
++            "SHOW SEMANTIC VIEWS IN db.sch", "SHOW SEMANTIC VIEWS IN SCHEMA db.sch"
++        )
++        self.validate_identity(
++            "SHOW SEMANTIC VIEWS IN ACCOUNT ->> SELECT COUNT(*) AS c FROM $1",
++            check_command_warning=True,
++        ).assert_is(exp.Command)
++
++    def test_show_semantic_dimensions_metrics_facts(self):
++        self.validate_identity("SHOW SEMANTIC FACTS IN ACCOUNT").assert_is(exp.Show)
++        self.validate_identity("SHOW SEMANTIC FACTS IN db.sch.my_view").assert_is(exp.Show)
++        self.validate_identity("SHOW SEMANTIC METRICS IN db.sch.my_view").assert_is(exp.Show)
++        self.validate_identity(
++            "SHOW SEMANTIC METRICS IN SCHEMA STARTS WITH 'sales' LIMIT 2"
++        ).assert_is(exp.Show)
++
++        ast = self.validate_identity("SHOW SEMANTIC DIMENSIONS IN db.sch.my_view")
++        self.assertEqual(ast.args["scope"], exp.to_table("db.sch.my_view"))
++
++        ast = self.validate_identity(
++            "SHOW SEMANTIC DIMENSIONS LIKE 'order%' "
++            'IN db.sch."Sales" FOR METRIC orders."Total Revenue" '
++            "STARTS WITH 'order' LIMIT 5"
++        )
++        self.assertEqual(ast.args["for_metric"], exp.to_column('orders."Total Revenue"'))
++
++        self.validate_identity(
++            "SHOW SEMANTIC DIMENSIONS IN db.sch.my_view FOR METRIC m ->> SELECT COUNT(*) AS c FROM $1",
++            check_command_warning=True,
++        ).assert_is(exp.Command)
++
+     def test_show_unique_keys(self):
+         self.validate_identity("SHOW UNIQUE KEYS")
+         self.validate_identity("SHOW UNIQUE KEYS IN ACCOUNT")

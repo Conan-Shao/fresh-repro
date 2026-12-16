@@ -1,0 +1,31 @@
+{
+ "number": 6336,
+ "title": "CIMD documents with private-use scheme redirect_uris are rejected",
+ "body": "### What happened?\n\n`CIMDDocument` rejects any `redirect_uris` entry without a host, so a client document that lists an RFC 8252 section 7.1 private-use scheme (for example `com.example.app:/oauth`) is invalid as a whole. `OAuthProxy` logs \"CIMD fetch failed\", `get_client` returns `None`, and `/authorize` answers that the client is not registered. The server still advertises `client_id_metadata_document_supported`.\n\nRaycast's published client document (`https://www.raycast.com/.well-known/oauth-client-metadata/raycast.json`) lists `com.raycast:/oauth` among its redirect URIs, so an `OIDCProxy` or `OAuthProxy` with CIMD enabled (the default) cannot be used from Raycast.\n\nI expected the document to validate. The `application_type=\"native\"` section of the OAuth proxy docs already lists `com.example.app:/callback` as an allowed redirect URI, and RFC 8252 section 7.1 describes private-use scheme URIs as having no authority.\n\n### Example Code\n\n```python\nfrom fastmcp.server.auth.cimd import CIMDDocument\n\nCIMDDocument(\n    client_id=\"https://example.com/client.json\",\n    redirect_uris=[\"com.example.app:/oauth\"],\n)\n# ValidationError: CIMD redirect_uri must have a host: 'com.example.app:/oauth'\n```\n\n### Version Information\n\n```Text\nFastMCP version:   reproduces on main (6884153b) and on 3.2.4\n```\n\nThis report was written with AI assistance (Claude); I reproduced it myself.\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/6336",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 8621692036,
+   "node_id": "LA_kwDONWxnec8AAAACAeSUhA",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/auth",
+   "name": "auth",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to authentication (Bearer, JWT, OAuth, WorkOS) for client or server.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-11-06T19:26:09Z"
+}

@@ -1,0 +1,31 @@
+{
+ "number": 5904,
+ "title": "ctx.report_progress() fails a task=True tool when total is 0",
+ "body": "Calling `ctx.report_progress()` with a total below 1 raises inside a background task (`task=True`), and the task's result is an error. In a foreground tool the same call is simply forwarded as a progress notification. This affects anyone following the progress docs (`total=len(items)`) whose tool is a background task and can receive an empty batch: the tool works for every non-empty input and fails only when there is nothing to process.\r\n\r\nReproduction:\r\n\r\n```python\r\nimport asyncio\r\n\r\nfrom fastmcp_tasks import TasksExtension\r\n\r\nfrom fastmcp import Client, Context, FastMCP\r\n\r\nmcp = FastMCP(\"progress\")\r\nmcp.add_extension(TasksExtension())\r\n\r\n\r\nasync def process_body(items: list[str], ctx: Context) -> str:\r\n    total = len(items)\r\n    for i, item in enumerate(items):\r\n        await ctx.report_progress(progress=i, total=total, message=item)\r\n    await ctx.report_progress(progress=total, total=total)\r\n    return f\"processed {total}\"\r\n\r\n\r\n@mcp.tool\r\nasync def process_fg(items: list[str], ctx: Context) -> str:\r\n    return await process_body(items, ctx)\r\n\r\n\r\n@mcp.tool(task=True)\r\nasync def process_bg(items: list[str], ctx: Context) -> str:\r\n    return await process_body(items, ctx)\r\n\r\n\r\nasync def main() -> None:\r\n    async with Client(mcp) as client:\r\n        for name in [\"process_fg\", \"process_bg\"]:\r\n            try:\r\n                result = await client.call_tool(name, {\"items\": []})\r\n                print(f\"{name} -> {result.data!r}\")\r\n            except Exception as e:\r\n                print(f\"{name} -> {type(e).__name__}: {e}\")\r\n\r\n\r\nasyncio.run(main())\r\n```\r\n\r\nRun with `uv run python repro.py`.\r\n\r\nActual output:\r\n\r\n```\r\nprocess_fg -> 'processed 0'\r\nprocess_bg -> ToolError: Error calling tool 'process_bg': Total must be at least 1\r\n```\r\n\r\nExpected: both tools return `processed 0`, since `Context.report_progress` is documented to work in both foreground and background contexts.\r\n\r\nThe error comes from the background branch of `Context.report_progress`, which passes the total on to Docket's `set_total()`, and that rejects any total below 1.\r\n",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/5904",
+ "labels": [
+  {
+   "id": 7818657019,
+   "node_id": "LA_kwDONWxnec8AAAAB0gc8-w",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/bug",
+   "name": "bug",
+   "color": "d73a4a",
+   "default": true,
+   "description": "Something isn't working. Reports of errors, unexpected behavior, or broken functionality.",
+   "archived_at": null,
+   "archived_by": null
+  },
+  {
+   "id": 10681511338,
+   "node_id": "LA_kwDONWxnec8AAAACfKrtqg",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/tasks",
+   "name": "tasks",
+   "color": "D4C5F9",
+   "default": false,
+   "description": "Related to background tasks, Docket, SEP-1686.",
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-10-19T22:18:25Z"
+}

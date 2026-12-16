@@ -1,0 +1,113 @@
+diff --git a/sqlglot/expressions/core.py b/sqlglot/expressions/core.py
+index 81a153d4a2..79a4e8f181 100644
+--- a/sqlglot/expressions/core.py
++++ b/sqlglot/expressions/core.py
+@@ -2294,6 +2294,10 @@ def output_name(self) -> str:
+         return self.this.name
+ 
+ 
++class Pos(Unary):
++    pass
++
++
+ class Neg(Unary):
+     def to_py(self) -> int | Decimal:
+         if self.is_number:
+diff --git a/sqlglot/generator.py b/sqlglot/generator.py
+index 31d0f54b25..ae6ddaf38b 100644
+--- a/sqlglot/generator.py
++++ b/sqlglot/generator.py
+@@ -4299,6 +4299,9 @@ def paren_sql(self, expression: exp.Paren) -> str:
+         sql = self.seg(self.indent(self.sql(expression, "this")), sep="")
+         return f"({sql}{self.seg(')', sep='')}"
+ 
++    def pos_sql(self, expression: exp.Pos) -> str:
++        return f"+{self.sql(expression, 'this')}"
++
+     def neg_sql(self, expression: exp.Neg) -> str:
+         # This makes sure we don't convert "- - 5" to "--5", which is a comment
+         this_sql = self.sql(expression, "this")
+diff --git a/sqlglot/optimizer/simplify.py b/sqlglot/optimizer/simplify.py
+index a7b8792a55..3ebee9eef0 100644
+--- a/sqlglot/optimizer/simplify.py
++++ b/sqlglot/optimizer/simplify.py
+@@ -1868,6 +1868,9 @@ def mod_sql(self, e: exp.Mod) -> None:
+     def mul_sql(self, e: exp.Mul) -> None:
+         self._binary(e, " * ")
+ 
++    def pos_sql(self, e: exp.Pos) -> None:
++        self._unary(e, "+")
++
+     def neg_sql(self, e: exp.Neg) -> None:
+         self._unary(e, "-")
+ 
+diff --git a/sqlglot/parsers/sqlite.py b/sqlglot/parsers/sqlite.py
+index 56cd46c2cc..b181eee4cf 100644
+--- a/sqlglot/parsers/sqlite.py
++++ b/sqlglot/parsers/sqlite.py
+@@ -57,6 +57,13 @@ def _build_json_extract(args: list, dialect: t.Any) -> exp.JSONExtract | exp.JSO
+ class SQLiteParser(parser.Parser):
+     IS_PREDICATE_PRECEDENCE = IsPredicatePrecedence.EQUALITY
+ 
++    # Unary + removes SQLite column affinity and must survive SQL generation.
++    # https://www.sqlite.org/datatype3.html#affinity_of_expressions
++    UNARY_PARSERS = {
++        **parser.Parser.UNARY_PARSERS,
++        TokenType.PLUS: lambda self: self.expression(exp.Pos(this=self._parse_unary())),
++    }
++
+     PRIMARY_PARSERS = {
+         **parser.Parser.PRIMARY_PARSERS,
+         TokenType.HEX_STRING: lambda self, token: self._parse_hex_string(token),
+diff --git a/tests/dialects/test_sqlite.py b/tests/dialects/test_sqlite.py
+index 9a307a8be9..478981afdd 100644
+--- a/tests/dialects/test_sqlite.py
++++ b/tests/dialects/test_sqlite.py
+@@ -1,3 +1,5 @@
++import sqlite3
++
+ from sqlglot import ErrorLevel, UnsupportedError, exp, parse_one
+ from sqlglot.generator import logger as generator_logger
+ from sqlglot.helper import logger as helper_logger
+@@ -8,6 +10,41 @@
+ class TestSQLite(Validator):
+     dialect = "sqlite"
+ 
++    def test_unary_plus(self):
++        for sql in (
++            "SELECT +x FROM t",
++            "SELECT +t.x FROM t",
++            "SELECT +(x + 1) FROM t",
++            "SELECT ++x, +-x, -+x FROM t",
++            "SELECT +x COLLATE NOCASE FROM t",
++            "SELECT 5 IS +TRUE, 5 IS NOT +TRUE, 0 IS +FALSE",
++        ):
++            with self.subTest(sql=sql):
++                self.validate_identity(sql)
++
++    def test_unary_plus_preserves_affinity(self):
++        connection = sqlite3.connect(":memory:")
++        try:
++            connection.executescript(
++                "CREATE TABLE t (x TEXT); INSERT INTO t VALUES ('1'), ('2'), ('01'), (NULL);"
++            )
++            for sql in (
++                "SELECT x FROM t WHERE +x = 1",
++                "SELECT x FROM t WHERE +x IN (1, 2)",
++                "SELECT x FROM t WHERE +x < 2 ORDER BY x",
++                "SELECT x FROM t WHERE +x IS 1",
++                "SELECT x FROM t WHERE +x = '1'",
++                "SELECT 5 IS +TRUE, 5 IS TRUE, 0 IS +FALSE",
++            ):
++                with self.subTest(sql=sql):
++                    generated = self.parse_one(sql).sql("sqlite")
++                    self.assertEqual(
++                        connection.execute(sql).fetchall(),
++                        connection.execute(generated).fetchall(),
++                    )
++        finally:
++            connection.close()
++
+     def test_pragma_quoted_names(self):
+         for source, expected in (
+             ('PRAGMA "a b"', 'PRAGMA "a b"'),

@@ -1,0 +1,291 @@
+diff --git a/docs/integrations/openapi.mdx b/docs/integrations/openapi.mdx
+index cc8075ebb7..da3b22ff98 100644
+--- a/docs/integrations/openapi.mdx
++++ b/docs/integrations/openapi.mdx
+@@ -438,6 +438,8 @@ mcp = FastMCP.from_openapi(
+ 
+ Tool arguments map to the parameters and request body that the operation declares. By default, FastMCP logs a warning and drops any other arguments. With [strict input validation](/servers/tools#validation-modes) enabled, the call fails instead, with an error naming the unknown arguments and the accepted ones, and no request is sent.
+ 
++The exception is a JSON request body whose schema allows `additionalProperties`, such as a Pydantic model with `extra="allow"`. Its tool schema allows additional properties too, and any argument that is not a declared parameter or body property is sent as an extra field of the body, in both modes.
++
+ A header parameter that the operation declares takes the value the tool call supplies. Otherwise, headers you configure on the HTTP client are sent with each request, except `Host`, which FastMCP takes from the request URL. When the MCP server runs over HTTP, FastMCP also forwards headers from the incoming MCP request. Only `Authorization`, `Cookie`, connection headers such as `Host`, and MCP transport headers (`Mcp-Session-Id`, `Mcp-Protocol-Version`, ...) are left out, so any other header the client sends, including a custom credential like `X-Api-Key`, reaches the API. Forwarded headers only fill in headers that the outgoing request does not already set.
+ 
+ Set `forward_client_headers` on `FastMCP.from_openapi`, `FastMCP.from_fastapi` or `OpenAPIProvider` to narrow this: `False` forwards no client headers, and a list of names forwards only those.
+diff --git a/fastmcp_slim/fastmcp/server/providers/openapi/components.py b/fastmcp_slim/fastmcp/server/providers/openapi/components.py
+index b5e262cc64..5dee7be98d 100644
+--- a/fastmcp_slim/fastmcp/server/providers/openapi/components.py
++++ b/fastmcp_slim/fastmcp/server/providers/openapi/components.py
+@@ -31,6 +31,7 @@
+     _missing_path_arguments,
+     _prepare_parameter_map,
+ )
++from fastmcp.utilities.openapi.schemas import _json_body_accepts_extra_properties
+ from fastmcp.utilities.tasks import TaskConfig
+ 
+ if TYPE_CHECKING:
+@@ -269,9 +270,12 @@ def __repr__(self) -> str:
+     async def run(self, arguments: dict[str, Any]) -> ToolResult:
+         """Execute the HTTP request using RequestDirector."""
+         _, parameter_map = _prepare_parameter_map(self._route)
+-        # The director drops arguments outside its parameter map; strict
+-        # servers reject them instead, using the same key set.
+-        if _strict_input_validation():
++        # The director drops arguments outside its parameter map unless the
++        # JSON body accepts extra fields; strict servers reject them instead,
++        # using the same key set.
++        if _strict_input_validation() and not _json_body_accepts_extra_properties(
++            self._route
++        ):
+             accepted = {*self.parameters.get("properties", {}), *parameter_map}
+             if unknown := sorted(arguments.keys() - accepted):
+                 raise ValidationError(
+diff --git a/fastmcp_slim/fastmcp/utilities/openapi/director.py b/fastmcp_slim/fastmcp/utilities/openapi/director.py
+index 3e25e685a0..5d00c1b748 100644
+--- a/fastmcp_slim/fastmcp/utilities/openapi/director.py
++++ b/fastmcp_slim/fastmcp/utilities/openapi/director.py
+@@ -15,7 +15,11 @@
+ from fastmcp.utilities.logging import get_logger
+ 
+ from .models import HTTPRoute, ParameterInfo
+-from .schemas import _combine_schemas_and_map_params, _ref_is_mergeable_object
++from .schemas import (
++    _combine_schemas_and_map_params,
++    _json_body_accepts_extra_properties,
++    _ref_is_mergeable_object,
++)
+ 
+ logger = get_logger(__name__)
+ 
+@@ -540,9 +544,11 @@ def _unflatten_arguments(
+         """
+         Maps flat arguments back to their OpenAPI locations using the parameter map.
+ 
+-        The parameter map is the only source of argument locations. Arguments
+-        that are not in the map are dropped, so a route that declares no
+-        parameters and no request body sends none.
++        The parameter map is the source of argument locations. Arguments that
++        are not in the map are dropped, so a route that declares no parameters
++        and no request body sends none. The exception is a flattened JSON body
++        whose schema allows `additionalProperties`: unmapped arguments are sent
++        as extra fields of that body.
+ 
+         Args:
+             route: HTTPRoute with parameter_map containing location mappings
+@@ -560,15 +566,20 @@ def _unflatten_arguments(
+         route, parameter_map = _prepare_parameter_map(route)
+         null_validator: Validator | None = None
+         null_properties: dict[str, Any] = {}
++        null_extra: Any = False
++        extra_body_fields = _json_body_accepts_extra_properties(route)
+ 
+         for arg_name, value in flat_args.items():
+-            if arg_name not in parameter_map:
++            if arg_name in parameter_map:
++                mapping = parameter_map[arg_name]
++            elif extra_body_fields:
++                mapping = {"location": "body", "openapi_name": arg_name}
++            else:
+                 logger.warning(
+                     f"Argument '{arg_name}' not found in parameter map for {route.operation_id}"
+                 )
+                 continue
+ 
+-            mapping = parameter_map[arg_name]
+             location = mapping["location"]
+             openapi_name = mapping["openapi_name"]
+ 
+@@ -590,7 +601,8 @@ def _unflatten_arguments(
+                         schema, _ = _combine_schemas_and_map_params(route)
+                     null_validator = Draft202012Validator(schema)
+                     null_properties = schema.get("properties", {})
+-                property_schema = null_properties.get(arg_name, False)
++                    null_extra = schema.get("additionalProperties", False)
++                property_schema = null_properties.get(arg_name, null_extra)
+                 if not null_validator.evolve(schema=property_schema).is_valid(None):
+                     continue
+ 
+diff --git a/fastmcp_slim/fastmcp/utilities/openapi/schemas.py b/fastmcp_slim/fastmcp/utilities/openapi/schemas.py
+index 55db8bc713..346ddfe5e4 100644
+--- a/fastmcp_slim/fastmcp/utilities/openapi/schemas.py
++++ b/fastmcp_slim/fastmcp/utilities/openapi/schemas.py
+@@ -413,6 +413,29 @@ def _ref_is_mergeable_object(
+     )
+ 
+ 
++def _json_body_accepts_extra_properties(route: HTTPRoute) -> bool:
++    """Whether arguments outside the parameter map belong in the JSON body.
++
++    True for a JSON body flattened into one argument per property whose own
++    schema allows `additionalProperties` (as `true` or as a schema). Extra
++    fields allowed only by a referenced or composed schema are not covered.
++    """
++    request_body = route.request_body
++    if request_body is None or not request_body.content_schema:
++        return False
++    content_type = next(iter(request_body.content_schema))
++    media_type = content_type.split(";")[0].strip().lower()
++    if media_type != "application/json" and not media_type.endswith("+json"):
++        return False
++    body_schema = request_body.content_schema[content_type]
++    if not isinstance(body_schema, dict) or not body_schema.get("properties"):
++        return False
++    if not _ref_is_mergeable_object(body_schema, route.request_schemas):
++        return False
++    extra = body_schema.get("additionalProperties")
++    return extra is True or isinstance(extra, dict)
++
++
+ def _discriminator_target_name(target: str) -> str | None:
+     """Resolve a ``discriminator.mapping`` value to a local schema name.
+ 
+@@ -826,6 +849,10 @@ def _combine_schemas_and_map_params(
+         "properties": properties,
+         "required": required,
+     }
++    # Arguments beyond the declared ones are sent as extra body fields when
++    # the flattened JSON body allows them, so the tool accepts them too.
++    if body_props and _json_body_accepts_extra_properties(route):
++        result["additionalProperties"] = body_schema["additionalProperties"]
+     # Add schema definitions if available
+     schema_defs = _flatten_discriminator_definitions(
+         {**route.request_schemas, **body_defs}
+@@ -857,8 +884,9 @@ def find_refs_in_value(value):
+                     for item in value:
+                         find_refs_in_value(item)
+ 
+-            # Find refs in properties
++            # Find refs in properties and in the extra body field schema
+             find_refs_in_value(properties)
++            find_refs_in_value(result.get("additionalProperties"))
+ 
+             # Collect transitive dependencies
+             if used_refs:
+@@ -930,6 +958,11 @@ def convert(sub_schema: Any) -> Any:
+             if name not in body_property_names or name in body.get("required", [])
+         ],
+     }
++    additional_properties = schema.get("additionalProperties")
++    if isinstance(additional_properties, dict):
++        result["additionalProperties"] = convert(additional_properties)
++    elif additional_properties is not None:
++        result["additionalProperties"] = additional_properties
+     if definitions is not None:
+         result["$defs"] = {name: convert(d) for name, d in definitions.items()}
+     return result
+diff --git a/tests/server/providers/openapi/test_undeclared_arguments.py b/tests/server/providers/openapi/test_undeclared_arguments.py
+index d445cd8c62..7412898fed 100644
+--- a/tests/server/providers/openapi/test_undeclared_arguments.py
++++ b/tests/server/providers/openapi/test_undeclared_arguments.py
+@@ -391,3 +391,112 @@ async def test_strict_validation_accepts_suffix_on_manual_route() -> None:
+                 await client.call_tool("get_user", {"id": 1, "debug": True})
+ 
+     assert [str(r.url) for r in requests] == [f"{BASE_URL}/users/123"]
++
++
++def _extra_fields_spec(body_schema: dict[str, Any]) -> dict[str, Any]:
++    limit = {"name": "limit", "in": "query", "schema": {"type": "integer"}}
++    request_body = {
++        "required": True,
++        "content": {"application/json": {"schema": body_schema}},
++    }
++    return _spec(
++        "/settings", "put", {"parameters": [limit], "requestBody": request_body}
++    )
++
++
++@pytest.mark.parametrize(
++    "additional_properties",
++    [
++        pytest.param(True, id="true"),
++        pytest.param({"type": "string"}, id="schema"),
++    ],
++)
++async def test_body_allowing_additional_properties_receives_extra_arguments(
++    additional_properties: bool | dict[str, Any],
++) -> None:
++    body_schema = {
++        "type": "object",
++        "properties": {"name": {"type": "string"}},
++        "required": ["name"],
++        "additionalProperties": additional_properties,
++    }
++    spec = _extra_fields_spec(body_schema)
++    requests: list[httpx2.Request] = []
++
++    async with _upstream_client(requests) as http_client:
++        server = FastMCP.from_openapi(openapi_spec=spec, client=http_client)
++        async with Client(server) as client:
++            [tool] = await client.list_tools()
++            await client.call_tool(
++                "operation",
++                {
++                    "name": "build",
++                    "limit": 5,
++                    "team": "infra",
++                    "Authorization__header": "body data",
++                },
++            )
++
++    assert tool.input_schema["additionalProperties"] == additional_properties
++    [request] = requests
++    _assert_sent_as_configured(request)
++    assert dict(request.url.params) == {"limit": "5"}
++    assert json.loads(request.content) == {
++        "name": "build",
++        "team": "infra",
++        "Authorization__header": "body data",
++    }
++
++
++async def test_body_allowing_additional_properties_receives_extra_null() -> None:
++    body_schema = {
++        "type": "object",
++        "properties": {"name": {"type": "string"}},
++        "additionalProperties": True,
++    }
++
++    [request] = await _call_tool(
++        _extra_fields_spec(body_schema), {"name": "build", "team": None}
++    )
++
++    assert json.loads(request.content) == {"name": "build", "team": None}
++
++
++async def test_body_forbidding_additional_properties_drops_extra_arguments() -> None:
++    body_schema = {
++        "type": "object",
++        "properties": {"name": {"type": "string"}},
++        "additionalProperties": False,
++    }
++    spec = _extra_fields_spec(body_schema)
++    requests: list[httpx2.Request] = []
++
++    async with _upstream_client(requests) as http_client:
++        server = FastMCP.from_openapi(openapi_spec=spec, client=http_client)
++        async with Client(server) as client:
++            [tool] = await client.list_tools()
++            await client.call_tool("operation", {"name": "build", "team": "infra"})
++
++    assert "additionalProperties" not in tool.input_schema
++    [request] = requests
++    assert json.loads(request.content) == {"name": "build"}
++
++
++async def test_strict_validation_accepts_extra_body_arguments() -> None:
++    body_schema = {
++        "type": "object",
++        "properties": {"name": {"type": "string"}},
++        "additionalProperties": True,
++    }
++    spec = _extra_fields_spec(body_schema)
++    requests: list[httpx2.Request] = []
++
++    async with _upstream_client(requests) as http_client:
++        server = FastMCP.from_openapi(
++            openapi_spec=spec, client=http_client, strict_input_validation=True
++        )
++        async with Client(server) as client:
++            await client.call_tool("operation", {"name": "build", "team": "infra"})
++
++    [request] = requests
++    assert json.loads(request.content) == {"name": "build", "team": "infra"}

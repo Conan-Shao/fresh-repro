@@ -1,0 +1,20 @@
+{
+ "number": 7303,
+ "title": "Upgrade checks failing on main branch",
+ "body": "## Upgrade Checks Failure on Main Branch\n\nThe upgrade checks workflow has failed on the main branch.\n\n**Workflow Run**: [#983](https://github.com/PrefectHQ/fastmcp/actions/runs/49195772740)\n**Commit**: bfec79100f4ffd5b2389a5136615ea1a377d3034\n**Branch**: refs/heads/main\n**Event**: schedule\n\n### Common causes\n\n- **ty (type checker)**: New ty releases frequently add stricter checks that flag previously-accepted code. Run `uv run ty check` locally with the latest ty to reproduce. Fix the type errors or bump the ty version floor in `pyproject.toml`.\n- **ruff**: New lint rules or stricter defaults in a ruff upgrade.\n- **MCP SDK**: Breaking changes in the `mcp` package (new method signatures, renamed types).\n\n### What to do\n\n1. Check the workflow logs to identify which job failed (static analysis vs tests)\n2. Reproduce locally with `uv sync --upgrade && uv run prek run --all-files && uv run pytest -n auto`\n3. Fix the code or adjust dependency constraints as needed\n\n---\n*This issue was automatically created by a GitHub Action.*",
+ "html_url": "https://github.com/PrefectHQ/fastmcp/issues/7303",
+ "labels": [
+  {
+   "id": 10086491505,
+   "node_id": "LA_kwDONWxnec8AAAACWTOlcQ",
+   "url": "https://api.github.com/repos/PrefectHQ/fastmcp/labels/build%20failed",
+   "name": "build failed",
+   "color": "ededed",
+   "default": false,
+   "description": null,
+   "archived_at": null,
+   "archived_by": null
+  }
+ ],
+ "created_at": "2026-12-14T02:09:11Z"
+}

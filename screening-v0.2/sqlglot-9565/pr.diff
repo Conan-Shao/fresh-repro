@@ -1,0 +1,96 @@
+diff --git a/sqlglot/expressions/properties.py b/sqlglot/expressions/properties.py
+index 4bc27f4b6c..43bbe04fb4 100644
+--- a/sqlglot/expressions/properties.py
++++ b/sqlglot/expressions/properties.py
+@@ -129,6 +129,10 @@ class DatabaseProperty(Property):
+     arg_types = {}
+ 
+ 
++class DeferBindingProperty(Property):
++    arg_types = {"this": False}
++
++
+ class DefinerProperty(Property):
+     arg_types = {"this": True}
+     _hash_raw_args = True
+diff --git a/sqlglot/generator.py b/sqlglot/generator.py
+index de033f177c..afdb1e4804 100644
+--- a/sqlglot/generator.py
++++ b/sqlglot/generator.py
+@@ -770,6 +770,7 @@ class Generator:
+         exp.DataBlocksizeProperty: exp.Properties.Location.POST_NAME,
+         exp.DatabaseProperty: exp.Properties.Location.POST_CREATE,
+         exp.DataDeletionProperty: exp.Properties.Location.POST_SCHEMA,
++        exp.DeferBindingProperty: exp.Properties.Location.UNSUPPORTED,
+         exp.DefinerProperty: exp.Properties.Location.POST_CREATE,
+         exp.DictRange: exp.Properties.Location.POST_SCHEMA,
+         exp.DictProperty: exp.Properties.Location.POST_SCHEMA,
+diff --git a/sqlglot/generators/duckdb.py b/sqlglot/generators/duckdb.py
+index 698c802c68..72f7e38a38 100644
+--- a/sqlglot/generators/duckdb.py
++++ b/sqlglot/generators/duckdb.py
+@@ -2085,6 +2085,7 @@ class DuckDBGenerator(generator.Generator):
+         exp.SequenceProperties: exp.Properties.Location.POST_EXPRESSION,
+         exp.TriggerProperties: exp.Properties.Location.POST_EXPRESSION,
+         exp.IcebergProperty: exp.Properties.Location.POST_CREATE,
++        exp.DeferBindingProperty: exp.Properties.Location.POST_WITH,
+     }
+ 
+     IGNORE_RESPECT_NULLS_WINDOW_FUNCTIONS: t.ClassVar = _IGNORE_RESPECT_NULLS_WINDOW_FUNCTIONS
+@@ -2818,6 +2819,10 @@ def lambda_sql(self, expression: exp.Lambda, arrow_sep: str = "->", wrap: bool =
+         lambda_sql = super().lambda_sql(expression, arrow_sep=arrow_sep, wrap=wrap)
+         return f"{prefix}{lambda_sql}"
+ 
++    def deferbindingproperty_sql(self, expression: exp.DeferBindingProperty) -> str:
++        value = self.sql(expression, "this")
++        return f"DEFER_BINDING = {value}" if value else "DEFER_BINDING"
++
+     def show_sql(self, expression: exp.Show) -> str:
+         from_ = self.sql(expression, "from_")
+         from_ = f" FROM {from_}" if from_ else ""
+diff --git a/sqlglot/parsers/duckdb.py b/sqlglot/parsers/duckdb.py
+index b9c6a8c046..7efa9c20cf 100644
+--- a/sqlglot/parsers/duckdb.py
++++ b/sqlglot/parsers/duckdb.py
+@@ -366,6 +366,13 @@ def _parse_trigger_execute(self) -> exp.Expr | None:
+         body = self._try_parse(self._parse_statement)
+         return body if not self._curr else None
+ 
++    def _parse_property(self) -> exp.Expr | list[exp.Expr] | None:
++        if self._curr.text.upper() == "DEFER_BINDING" and self._match_set(
++            (TokenType.VAR, TokenType.IDENTIFIER)
++        ):
++            return self._parse_property_assignment(exp.DeferBindingProperty)
++        return super()._parse_property()
++
+     def _parse_function_properties(self) -> exp.Properties | None:
+         if self._match(TokenType.TABLE):
+             return exp.Properties(
+diff --git a/tests/dialects/test_duckdb.py b/tests/dialects/test_duckdb.py
+index a9c2898a89..efefa2a96d 100644
+--- a/tests/dialects/test_duckdb.py
++++ b/tests/dialects/test_duckdb.py
+@@ -3822,6 +3822,23 @@ def test_map_struct(self):
+         self.validate_identity("MAP {'1': 'a', '2': 'b'}")
+         self.validate_identity("MAP {[1, 2]: 'a', [3, 4]: 'b'}")
+ 
++    def test_defer_binding(self):
++        self.validate_identity("CREATE VIEW v (a) WITH (DEFER_BINDING) AS SELECT * FROM t")
++        self.validate_identity("CREATE VIEW v WITH (DEFER_BINDING = TRUE) AS SELECT * FROM t")
++        self.validate_identity("CREATE VIEW v WITH (DEFER_BINDING = FALSE) AS SELECT * FROM t")
++        self.validate_identity(
++            'CREATE VIEW v WITH ("defer_binding") AS SELECT * FROM t',
++            "CREATE VIEW v WITH (DEFER_BINDING) AS SELECT * FROM t",
++        )
++        self.validate_identity(
++            'CREATE VIEW v WITH ("defer_binding" = TRUE) AS SELECT * FROM t',
++            "CREATE VIEW v WITH (DEFER_BINDING = TRUE) AS SELECT * FROM t",
++        )
++        self.validate_identity(
++            'CREATE VIEW v WITH ("defer_binding" = FALSE) AS SELECT * FROM t',
++            "CREATE VIEW v WITH (DEFER_BINDING = FALSE) AS SELECT * FROM t",
++        )
++
+     def test_create_sequence(self):
+         self.validate_identity(
+             "CREATE SEQUENCE serial START 101", "CREATE SEQUENCE serial START WITH 101"

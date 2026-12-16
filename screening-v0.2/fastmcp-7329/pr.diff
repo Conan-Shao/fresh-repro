@@ -1,0 +1,91 @@
+diff --git a/fastmcp_slim/fastmcp/cli/apps_dev.py b/fastmcp_slim/fastmcp/cli/apps_dev.py
+index 4f68fd033f..31007830b6 100644
+--- a/fastmcp_slim/fastmcp/cli/apps_dev.py
++++ b/fastmcp_slim/fastmcp/cli/apps_dev.py
+@@ -1586,7 +1586,7 @@ async def api_logs(request: Request) -> Response:
+         since = int(request.query_params.get("since", "0"))
+         entries = message_log.get_since(since)
+         return Response(
+-            content=json.dumps(entries),
++            content=json.dumps(entries, allow_nan=False),
+             media_type="application/json",
+         )
+ 
+diff --git a/fastmcp_slim/fastmcp/cli/apps_dev_log.py b/fastmcp_slim/fastmcp/cli/apps_dev_log.py
+index c199e4073b..dab88d3efe 100644
+--- a/fastmcp_slim/fastmcp/cli/apps_dev_log.py
++++ b/fastmcp_slim/fastmcp/cli/apps_dev_log.py
+@@ -63,10 +63,14 @@ def _method_name(body: dict[str, Any]) -> str:
+         return method[:64]
+ 
+     def _bounded_body(self, body: dict[str, Any]) -> dict[str, Any]:
+-        """Copy JSON bodies and replace unusually large payloads with a marker."""
++        """Copy JSON bodies and replace unusually large payloads with a marker.
++
++        Non-finite numbers are rejected: Python would write them as bare
++        ``NaN``/``Infinity``, which the panel's ``JSON.parse`` cannot read.
++        """
+         try:
+             encoded = json.dumps(
+-                body, ensure_ascii=False, separators=(",", ":")
++                body, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+             ).encode("utf-8")
+         except (TypeError, ValueError, RecursionError, UnicodeEncodeError):
+             return {"_fastmcp_log_truncated": True, "reason": "not JSON serializable"}
+diff --git a/tests/cli/test_apps_dev_server.py b/tests/cli/test_apps_dev_server.py
+index 176fc32c4b..887b5d4e48 100644
+--- a/tests/cli/test_apps_dev_server.py
++++ b/tests/cli/test_apps_dev_server.py
+@@ -1,6 +1,7 @@
+ """Sessions, launches, and app frames in the `fastmcp dev apps` server."""
+ 
+ import html
++import json
+ from collections.abc import AsyncIterator
+ from typing import Any
+ from unittest.mock import AsyncMock
+@@ -94,6 +95,22 @@ def test_unanswered_request_correlation_is_bounded(self):
+         assert len(log._request_times) == 2
+         assert set(log._request_times) == {3, 4}
+ 
++    @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
++    def test_non_finite_body_is_replaced_with_a_marker(self, value: float):
++        """GH-7049: bare NaN/Infinity would make /api/logs unparsable."""
++        log = apps_dev._MessageLog()
++
++        log.log_request({"id": 1, "method": "tools/call"})
++        log.log_response({"id": 1, "result": {"score": value}})
++
++        entries = log.get_since()
++        assert entries[1]["body"] == {
++            "_fastmcp_log_truncated": True,
++            "reason": "not JSON serializable",
++        }
++        assert entries[1]["method"] == "tools/call"
++        json.dumps(entries, allow_nan=False)
++
+ 
+ def create_launch(client: TestClient, tool: str = "ping") -> str:
+     response = client.post("/api/launch", json={"tool": tool, "value": "x"})
+@@ -536,6 +553,21 @@ def test_log_endpoints_work_for_the_session(self):
+         assert "legitimate" in logged
+         assert "legitimate" not in client.get("/api/logs").text
+ 
++    def test_log_endpoint_stays_strict_json_after_non_finite_body(self):
++        """GH-7049: the panel's JSON.parse rejects NaN, freezing its poll."""
++        message_log = apps_dev._MessageLog()
++        message_log.log_response({"id": 1, "result": {"score": float("nan")}})
++        message_log.log_bridge({"method": "after"})
++        client = build_client(session=True, log_panel=True, message_log=message_log)
++
++        response = client.get("/api/logs")
++
++        def reject(constant: str) -> None:
++            raise ValueError(f"non-standard {constant}")
++
++        entries = json.loads(response.text, parse_constant=reject)
++        assert [entry["direction"] for entry in entries] == ["response", "bridge"]
++
+ 
+ class TestLaunch:
+     def test_launch_url_from_picker_opens_launch_page(self):
