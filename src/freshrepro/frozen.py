@@ -241,11 +241,21 @@ def cleanup_fingerprint(scenarios_dir: str | Path) -> str:
     return h.hexdigest()
 
 
-def dataset_fingerprint(tasks_dir: str | Path) -> tuple[int, str]:
-    """(真实题目的数量, 它们所有文件的 sha256)。玩具题不算。"""
+def _version(v: str) -> tuple[int, ...]:
+    """v0.10 这样的版本号按数字比（v0.10 在 v0.2 后面）。"""
+    return tuple(int(n) for n in v.removeprefix("v").split("."))
+
+
+def dataset_fingerprint(tasks_dir: str | Path, version: str | None = None) -> tuple[int, str]:
+    """(真实题目的数量, 它们所有文件的 sha256)。玩具题不算。
+
+    version 给了就只算 added 不晚于它的题：冻结的是 v0.1 时，9.10 加的 v0.2 题不改 v0.1 的
+    指纹，v0.1 的报告也还是 v0.1 的设置（12.17 本人定）。没给（版本还没定）就全算。"""
     tasks_dir = Path(tasks_dir)
     h = hashlib.sha256()
     tds = real(load_tasks(tasks_dir))
+    if version is not None:
+        tds = [td for td in tds if _version(td.task.added) <= _version(version)]
     for td in tds:
         for path in sorted(p for p in td.path.rglob("*") if p.is_file()):
             h.update(path.relative_to(tasks_dir).as_posix().encode("utf-8") + b"\0")
@@ -667,11 +677,13 @@ def check(f: Frozen, root: str | Path) -> tuple[list[str], list[str]]:
         prompt = prompt_fingerprint(track)
         if prompt != getattr(f.prompt, key):
             changed.append(f"prompt.{key}: the {name} prompt template is now {prompt}")
-    count, digest = dataset_fingerprint(root / "tasks")
+    version = f.dataset.version
+    count, digest = dataset_fingerprint(root / "tasks", version)
+    scope = f"tasks/ (up to {version})" if version else "tasks/"
     if count != f.dataset.tasks:
-        changed.append(f"dataset.tasks: there are now {count} real tasks")
+        changed.append(f"dataset.tasks: {scope} now has {count} real tasks")
     if digest != f.dataset.sha256:
-        changed.append(f"dataset.sha256: tasks/ is now {digest}")
+        changed.append(f"dataset.sha256: {scope} is now {digest}")
     cleanup_errors, cleanup_changed = check_cleanup(f, root)
     errors += cleanup_errors
     changed += cleanup_changed
