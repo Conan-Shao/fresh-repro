@@ -297,6 +297,8 @@ budget: {max_usd: 0.5, max_minutes: 20}
 
 来源：v0.1 正式结果和报告初稿的局限（report/draft.md 第 8 节）、12.08 收尾时发现的问题；12.08 列完后另起一个 Claude 会话评审过一遍，按评审改了。v0.1 的结果已冻结，下面的改动不回头改 v0.1 的结论；改了判分或 frozen.yaml 的按规则写“需要重跑”。建议顺序：9.0 → 9.1 → 9.2–9.3 → 9.4–9.6 → 9.10–9.11；9.17、9.18 不改数字，可以并进 8.1 先做。
 
+12.17：要开云主机的步骤（9.0 日志包、9.10 建镜像和自检、9.2、9.4–9.6 的验证和重算、9.8 抽样和负样本、9.15 镜像里自检）串成一份开机清单，从快照起机器一次做完：[docs/v0.2-cloud-batch.md](docs/v0.2-cloud-batch.md)。开机前要先补 9.4、9.6 用 v0.1 测试补丁在镜像里重判的命令，本人确认 9.8 的门槛、准备新的 DeepSeek key。
+
 **删机器之前**
 
 - [ ] **9.0 留住镜像和日志**（0.5h，本人，删云主机之前）：9.4–9.7 要在题目镜像里重新判分，9.5 还要 agent 的补丁（只在 Inspect 日志里，runs.jsonl 里没有）。题目镜像在云主机上（约 69 GB），v0.1 不发镜像（R1–R3），按 4.1 重建时 apt 等依赖不保证逐字一样。三选一：只停机不删（硬盘照收钱）；给硬盘做快照再删；把题目镜像 `docker save` 到 Cloud Storage 再删。12.08 本人定：给硬盘做快照（fresh-repro-20261208）再删机器。日志和轨迹在云主机的 worktree `~/fresh-repro/.claude/worktrees/bridge-cse_013p84CKQPU8Do6bjHJESUD7/` 下（logs/ 17M、52 个目录，trajectories/ 848M），不在 `~/fresh-repro/` 下。**完成**：选定的做法做完，日志包下载到本人电脑并核对过 sha256。12.08 做完（本人确认）：硬盘快照 fresh-repro-20261208 做好（READY），云主机已删，硬盘跟着删了（instances、disks 都是空的，只剩这个快照）；当时记成日志包已下载、sha256 核对过，12.12 查实没有：本人电脑上找不到 fresh-repro-logs-20261208.tar.gz，快照恢复的机器上也没有这个包，完整的日志和轨迹只在快照里，所以快照不能删。12.12 从快照起了一台 e2-standard-4，只带走了 dsh-code 两组轨迹（formal-dsh-code-test、formal-dsh-code-fix，dsh-code-traj.tar.gz，32M，sha256 60c7c2a2724d0245425daccba1b69c00a81731dabdfbc1137e0370a77b5ea6bb，打包前 grep `sk-` 长串 0 处），机器和硬盘随后删了（disks 为空）。还差：下次从快照起机器时，在上面那个 worktree 里打完整日志包（logs、trajectories），下载到本人电脑并核对 sha256。要用题目镜像时，从快照新建硬盘和云主机再开机，按 9.1 里的试用额度到期日（2027-03-06）安排
