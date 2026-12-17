@@ -1,0 +1,67 @@
+diff --git a/tests/unit/test_regressions.py b/tests/unit/test_regressions.py
+index 33928ce14..8df7a2b01 100644
+--- a/tests/unit/test_regressions.py
++++ b/tests/unit/test_regressions.py
+@@ -3191,3 +3191,40 @@ def test_a_bare_hash_survives_on_a_star_import() -> None:
+     assert isort.code("from sys import *  #\n") == "from sys import *  #\n"
+     expected = "from some.really.long.module.name import \\\n    *  #\n"
+     assert isort.code("from some.really.long.module.name import *  #\n", line_length=30) == expected
++
++
++@pytest.mark.parametrize("use_parentheses", [False, True])
++def test_grid_wrap_with_trailing_comma_keeps_a_dotted_from_import_valid(
++    use_parentheses: bool,
++) -> None:
++    """``force_grid_wrap`` and ``include_trailing_comma`` must not produce invalid Python.
++
++    The grid formatter does not account for the trailing comma it appends, so a statement
++    whose grid form is one character over the line length was handed back to the generic
++    wrapper, which parenthesised the rest of the statement behind the dot of the module
++    path: ``from mymodule.sub import (long_name, y2,)`` became
++    ``from mymodule.(\\n    sub import (long_name, y2,),)``, a syntax error.
++    """
++    to_sort = "from mymodule.sub import y2, long_name\n"
++    expected = "from mymodule.sub import (\n    long_name, y2,)\n"
++
++    result = isort.code(
++        to_sort,
++        force_grid_wrap=2,
++        include_trailing_comma=True,
++        use_parentheses=use_parentheses,
++        line_length=40,
++    )
++
++    assert ast.parse(result)
++    assert result == expected
++    assert (
++        isort.code(
++            result,
++            force_grid_wrap=2,
++            include_trailing_comma=True,
++            use_parentheses=use_parentheses,
++            line_length=40,
++        )
++        == result
++    )
+diff --git a/tests/unit/test_wrap.py b/tests/unit/test_wrap.py
+index d3d4bce0d..168fbf8aa 100644
+--- a/tests/unit/test_wrap.py
++++ b/tests/unit/test_wrap.py
+@@ -52,6 +52,17 @@ def test_line__comment_with_brackets__expects_unchanged_comment(
+     assert wrap.line(content=content, line_separator="\n", config=config) == expected
+ 
+ 
++@pytest.mark.parametrize(
++    "multi_line_output",
++    [WrapModes.VERTICAL_HANGING_INDENT, WrapModes.VERTICAL, WrapModes.GRID],
++)
++def test_line_already_wrapped_statement_is_left_alone(multi_line_output: WrapModes) -> None:
++    content = "from package.module import (alpha, beta, gamma, delta)"
++    config = Config(line_length=35, multi_line_output=multi_line_output)
++
++    assert wrap.line(content=content, line_separator="\n", config=config) == content
++
++
+ def test_line_star_import_wrapped_with_backslash() -> None:
+     """Star imports should use backslashes when parentheses were not requested."""
+     content = "from very.very.very.very.very.very.very.very.very.long.line import *"

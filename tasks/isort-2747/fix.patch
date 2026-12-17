@@ -1,0 +1,26 @@
+diff --git a/isort/wrap.py b/isort/wrap.py
+index cc7845366..7fdb5de31 100644
+--- a/isort/wrap.py
++++ b/isort/wrap.py
+@@ -7,6 +7,11 @@
+ from .wrap_modes import formatter_from_string, vertical_hanging_indent
+ 
+ 
++def _is_wrapped(statement: str) -> bool:
++    """Whether ``statement`` already wraps its import list in parentheses."""
++    return "(" in statement.split("#", 1)[0]
++
++
+ def import_statement(
+     import_start: str,
+     from_imports: list[str],
+@@ -79,6 +84,9 @@ def line(content: str, line_separator: str, config: Config = DEFAULT_CONFIG) ->
+             return f"{content}{config.comment_prefix} NOQA"
+         return content
+ 
++    if _is_wrapped(content):
++        return content
++
+     line_without_comment = content
+     comment = None
+     if "#" in content:

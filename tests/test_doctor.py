@@ -119,7 +119,8 @@ def test_later_stages_show_as_todo(ready, monkeypatch):
         checks["egress network"].status == "todo" and "egress up" in checks["egress network"].detail
     )
     task_images = checks["task images"]
-    assert task_images.status == "todo" and task_images.detail.startswith("0 of 55 built")
+    total = len(list((Path(__file__).resolve().parent.parent / "tasks").glob("*/task.yaml")))
+    assert task_images.status == "todo" and task_images.detail.startswith(f"0 of {total} built")
     assert doctor.exit_code(list(checks.values())) == 0  # 后面阶段的事不算失败
 
 

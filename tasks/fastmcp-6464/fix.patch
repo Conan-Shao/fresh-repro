@@ -1,0 +1,107 @@
+diff --git a/fastmcp_slim/fastmcp/server/providers/openapi/components.py b/fastmcp_slim/fastmcp/server/providers/openapi/components.py
+index 8fb09b2c27..b5e262cc64 100644
+--- a/fastmcp_slim/fastmcp/server/providers/openapi/components.py
++++ b/fastmcp_slim/fastmcp/server/providers/openapi/components.py
+@@ -291,7 +291,9 @@ async def run(self, arguments: dict[str, Any]) -> ToolResult:
+         # not HTTP failures, so we catch them separately.
+         try:
+             base_url = str(self._client.base_url) or "http://localhost"
+-            directed_request = self._director.build(self._route, arguments, base_url)
++            directed_request = self._director.build(
++                self._route, arguments, base_url, client_cookies=self._client.cookies
++            )
+ 
+             # Rebuild through the configured client so its default headers are
+             # merged with the directed headers taking priority.
+@@ -390,7 +392,9 @@ def __repr__(self) -> str:
+     async def read(self) -> ResourceResult:
+         """Fetch the resource data by making an HTTP request."""
+         base_url = str(self._client.base_url) or "http://localhost"
+-        directed_request = self._director.build(self._route, self._arguments, base_url)
++        directed_request = self._director.build(
++            self._route, self._arguments, base_url, client_cookies=self._client.cookies
++        )
+         # Build through the configured client so its defaults are applied.
+         request = self._client.build_request(
+             method=directed_request.method,
+diff --git a/fastmcp_slim/fastmcp/utilities/openapi/director.py b/fastmcp_slim/fastmcp/utilities/openapi/director.py
+index 116718d42a..93893862cd 100644
+--- a/fastmcp_slim/fastmcp/utilities/openapi/director.py
++++ b/fastmcp_slim/fastmcp/utilities/openapi/director.py
+@@ -319,6 +319,8 @@ def build(
+         route: HTTPRoute,
+         flat_args: dict[str, Any],
+         base_url: str = "http://localhost",
++        *,
++        client_cookies: httpx2.Cookies | None = None,
+     ) -> httpx2.Request:
+         """
+         Constructs a final httpx2.Request object, handling all OpenAPI serialization.
+@@ -327,6 +329,7 @@ def build(
+             route: HTTPRoute containing OpenAPI operation details
+             flat_args: Flattened arguments from LLM (may include suffixed parameters)
+             base_url: Base URL for the request
++            client_cookies: Client cookies to merge with declared cookie parameters
+ 
+         Returns:
+             httpx2.Request: Properly formatted HTTP request
+@@ -397,24 +400,6 @@ def build(
+             raw_content_type = next(iter(route.request_body.content_schema))
+             declared_content_type = raw_content_type.split(";")[0].strip().lower()
+ 
+-        # Cookie parameters always use the OpenAPI "form" style. Build the
+-        # Cookie header directly so exploded arrays and objects can repeat
+-        # names, which httpx's cookies= mapping cannot express.
+-        cookie_pairs = self._serialize_cookie_params(route, cookie_params)
+-        if cookie_pairs:
+-            headers = dict(headers) if headers else {}
+-            cookie_value = "; ".join(f"{name}={value}" for name, value in cookie_pairs)
+-            existing_cookie = next(
+-                (name for name in headers if name.lower() == "cookie"), None
+-            )
+-            if existing_cookie is None:
+-                headers["Cookie"] = cookie_value
+-            else:
+-                existing = str(headers[existing_cookie])
+-                headers[existing_cookie] = (
+-                    f"{existing}; {cookie_value}" if existing else cookie_value
+-                )
+-
+         # Step 6: Handle request body — dispatch on declared content type.
+         # httpx body kwargs (json, content, data, files) are mutually exclusive
+         # but all accept None, so we set exactly one and pass all to Request().
+@@ -512,7 +497,7 @@ def build(
+                         )
+ 
+         # Step 7: Create httpx2.Request
+-        return httpx2.Request(
++        request = httpx2.Request(
+             method=method,
+             url=url,
+             params=params,
+@@ -523,6 +508,25 @@ def build(
+             files=files,
+         )
+ 
++        cookie_pairs = self._serialize_cookie_params(route, cookie_params)
++        if cookie_pairs:
++            if client_cookies and "cookie" not in request.headers:
++                # Request cookies replace only jar entries with the same name,
++                # empty domain and root path, matching httpx2.build_request.
++                names = {name for name, _ in cookie_pairs}
++                defaults = httpx2.Cookies()
++                for cookie in client_cookies.jar:
++                    if cookie.domain or cookie.path != "/" or cookie.name not in names:
++                        defaults.jar.set_cookie(cookie)
++                defaults.set_cookie_header(request)
++
++            # Exploded arrays may repeat names, which a cookie mapping loses.
++            values = [f"{name}={value}" for name, value in cookie_pairs]
++            if existing := request.headers.get("cookie"):
++                values.insert(0, existing)
++            request.headers["Cookie"] = "; ".join(values)
++        return request
++
+     def _unflatten_arguments(
+         self, route: HTTPRoute, flat_args: dict[str, Any]
+     ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], Any]:

@@ -20,6 +20,7 @@ from freshrepro.frozen import (
     load_frozen,
     settings_markdown,
 )
+from freshrepro.task import load_tasks
 
 ROOT = Path(__file__).resolve().parent.parent
 FROZEN = ROOT / "configs" / "frozen.yaml"
@@ -305,6 +306,39 @@ def test_dataset_fingerprint_covers_real_tasks_only(tmp_path):
     assert dataset_fingerprint(tasks) == first
     (tasks / "babel-1259" / "issue.md").write_text("changed\n")
     assert dataset_fingerprint(tasks)[1] != first[1]
+
+
+def _added_in(task_dir: Path, version: str) -> None:
+    path = task_dir / "task.yaml"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("\nimage:", f"\nadded: {version}\nimage:", 1), encoding="utf-8")
+
+
+def test_dataset_fingerprint_covers_only_tasks_up_to_the_frozen_version(tmp_path):
+    """9.10：冻结的是 v0.1，v0.2 加的题不算进 v0.1 的指纹，也不改它（12.17 本人定）。"""
+    tasks = tmp_path / "tasks"
+    shutil.copytree(ROOT / "tasks" / "babel-1259", tasks / "babel-1259")
+    v01 = dataset_fingerprint(tasks, "v0.1")
+    shutil.copytree(ROOT / "tasks" / "babel-1293", tasks / "babel-1293")
+    _added_in(tasks / "babel-1293", "v0.2")
+    assert dataset_fingerprint(tasks, "v0.1") == v01
+    assert dataset_fingerprint(tasks, "v0.2")[0] == 2
+    assert dataset_fingerprint(tasks, "v0.10")[0] == 2  # 按数字比，不按字符串
+    assert dataset_fingerprint(tasks)[0] == 2  # 版本还没定：全算
+    (tasks / "babel-1293" / "issue.md").write_text("changed\n")
+    assert dataset_fingerprint(tasks, "v0.1") == v01
+
+
+def test_v02_tasks_leave_the_frozen_v01_dataset_alone():
+    frozen = load_frozen(FROZEN)
+    later = [td for td in load_tasks(ROOT / "tasks") if td.task.added != "v0.1"]
+    assert frozen.dataset.version == "v0.1" and later  # tasks/ 里已经有 v0.2 的题
+    assert dataset_fingerprint(ROOT / "tasks", "v0.1") == (
+        frozen.dataset.tasks,
+        frozen.dataset.sha256,
+    )
+    errors, warnings = check(frozen, ROOT)
+    assert not [m for m in errors + warnings if m.startswith("dataset.")]
 
 
 def test_cli(tmp_path, capsys):

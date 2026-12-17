@@ -1,0 +1,28 @@
+diff --git a/pint/delegates/formatter/html.py b/pint/delegates/formatter/html.py
+index 0a00fd1aa..95e801099 100644
+--- a/pint/delegates/formatter/html.py
++++ b/pint/delegates/formatter/html.py
+@@ -74,7 +74,8 @@ def format_magnitude(
+                         + "</pre>"
+                     )
+ 
+-        m = _EXP_PATTERN.match(mstr)
++        signed_real = mstr[:1] in "+ " and "j" not in mstr
++        m = _EXP_PATTERN.match(mstr[1:] if signed_real else mstr)
+         _exp_formatter = lambda s: f"<sup>{s}</sup>"
+ 
+         if m:
+diff --git a/pint/delegates/formatter/plain.py b/pint/delegates/formatter/plain.py
+index 3657ffc63..757209fa0 100644
+--- a/pint/delegates/formatter/plain.py
++++ b/pint/delegates/formatter/plain.py
+@@ -319,7 +319,8 @@ def format_magnitude(
+             else:
+                 mstr = format_number(magnitude)
+ 
+-            m = _EXP_PATTERN.match(mstr)
++            signed_real = mstr[:1] in "+ " and "j" not in mstr
++            m = _EXP_PATTERN.match(mstr[1:] if signed_real else mstr)
+ 
+             if m:
+                 exp = int(m.group(2) + m.group(3))
